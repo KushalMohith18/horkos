@@ -1,0 +1,87 @@
+"""Host-side helpers for the traffic scripts. Reads secrets/client/ only.
+
+Never prints or stores tokens, OTP codes, passwords, emails or bodies. Errors name the request, not its data.
+"""
+import json
+import os
+from pathlib import Path
+
+import httpx
+
+ROOT = Path(__file__).resolve().parents[1]
+CLIENT_SECRETS = ROOT / "secrets" / "client"
+TIMEOUT = 10.0
+
+
+class ApiError(RuntimeError):
+    def __init__(self, label: str, status: int):
+        super().__init__(f"{label} -> {status}")
+        self.status = status
+
+
+def gateway_url() -> str:
+    return f"http://127.0.0.1:{os.environ.get('HORKOS_GATEWAY_PORT', '8080')}"
+
+
+def dashboard_url() -> str:
+    return f"http://127.0.0.1:{os.environ.get('HORKOS_DASHBOARD_PORT', '8081')}"
+
+
+def _secret(name: str) -> str:
+    value = (CLIENT_SECRETS / name).read_text(encoding="utf-8").strip()
+    if not value:
+        raise RuntimeError(f"empty client secret file: {name}")
+    return value
+
+
+def check(response: httpx.Response, label: str) -> dict | None:
+    """Returns the JSON body (None for 204) or raises ApiError. Only the label and status are reported."""
+    if response.status_code >= 300:
+        raise ApiError(label, response.status_code)
+    return response.json() if response.content else None
+
+
+def login(email: str, *, resend: bool = False) -> str:
+    """Password, optional OTP resend (a customer who did not get the code), then OTP. Returns the access token."""
+    passwords = json.loads(_secret("demo_users.json"))
+    if email not in passwords:
+        raise ValueError("no demo account for this email")
+    with httpx.Client(base_url=gateway_url(), timeout=TIMEOUT) as c:
+        challenge = check(c.post("/auth/login", json={"email": email, "password": passwords[email]}),
+                          "POST /auth/login")["challenge_id"]
+        if resend:
+            challenge = check(c.post("/auth/otp/resend", json={"challenge_id": challenge}),
+                              "POST /auth/otp/resend")["challenge_id"]
+        code = check(c.get(f"/test/otp/{challenge}", headers={"X-Test-Key": _secret("test_key")}),
+                     "GET /test/otp/{id}")["code"]
+        return check(c.post("/auth/otp", json={"challenge_id": challenge, "code": code}),
+                     "POST /auth/otp")["access_token"]
+
+
+def gateway_client(token: str | None = None) -> httpx.Client:
+    headers = {"Authorization": f"Bearer {token}"} if token else {}
+    return httpx.Client(base_url=gateway_url(), timeout=TIMEOUT, headers=headers)
+
+
+def session_cookie(response: httpx.Response) -> str:
+    """The Secure session cookie as a Cookie header value. Read from Set-Cookie because it is not sent over http."""
+    for header in response.headers.get_list("set-cookie"):
+        if header.startswith("horkos_session="):
+            return header.split(";", 1)[0]
+    raise ApiError("dashboard session cookie missing", response.status_code)
+
+
+def dashboard_login(username: str) -> httpx.Client:
+    """Client for the admin API (/admin/v1) with the session cookie and CSRF header set. Use as a context manager."""
+    account = next((a for a in json.loads(_secret("dashboard_users.json")) if a["username"] == username), None)
+    if account is None:
+        raise ValueError("no dashboard account with this username")
+    client = httpx.Client(base_url=f"{dashboard_url()}/admin/v1", timeout=TIMEOUT)
+    try:
+        response = client.post("/auth/login", json={"username": username, "password": account["password"]})
+        body = check(response, "POST /auth/login")
+        client.headers.update({"Cookie": session_cookie(response), "X-CSRF-Token": body["csrf_token"]})
+    except Exception:
+        client.close()
+        raise
+    return client
