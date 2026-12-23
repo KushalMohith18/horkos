@@ -1,0 +1,165 @@
+import { useEffect, useState } from "react";
+import { api, ApiError, onUnauthorized, setCsrfToken } from "./api";
+import { usePoll } from "./usePoll";
+import type { LoginResponse, Me, Summary } from "./types";
+import Login from "./pages/Login";
+import Timeline from "./pages/Timeline";
+import AccessTable from "./pages/AccessTable";
+import Audit from "./pages/Audit";
+import ModeSwitch from "./pages/ModeSwitch";
+import LearningBadge from "./pages/LearningBadge";
+
+type Route = "timeline" | "access" | "audit";
+
+function currentRoute(): Route {
+  const hash = window.location.hash;
+  if (hash.startsWith("#/access")) return "access";
+  if (hash.startsWith("#/audit")) return "audit";
+  return "timeline";
+}
+
+// Shows the alert-mode banner. Mounted only while signed in so it never polls unauthenticated.
+function ModeBanner() {
+  const summary = usePoll(() => api<Summary>("GET", "/summary?minutes=60"), 2000);
+  if (summary.data?.mode !== "alert") return null;
+  return (
+    <p className="banner banner-alert" role="status">
+      <span aria-hidden="true">{"\u26A0"}</span> Alert mode: detected abuse is forwarded, not blocked.
+    </p>
+  );
+}
+
+export default function App() {
+  const [me, setMe] = useState<Me | null>(null);
+  const [checking, setChecking] = useState(true);
+  const [sessionEnded, setSessionEnded] = useState(false);
+  const [signOutFailed, setSignOutFailed] = useState(false);
+  const [route, setRoute] = useState<Route>(currentRoute);
+
+  useEffect(() => {
+    const onHash = () => setRoute(currentRoute());
+    window.addEventListener("hashchange", onHash);
+    return () => window.removeEventListener("hashchange", onHash);
+  }, []);
+
+  // Restore the session on load. The CSRF token is kept in memory only.
+  useEffect(() => {
+    let active = true;
+    api<LoginResponse>("GET", "/auth/me")
+      .then((result) => {
+        if (!active) return;
+        setCsrfToken(result.csrf_token);
+        setMe({ username: result.username, company: result.company, role: result.role });
+      })
+      .catch(() => {
+        // not signed in: show Login
+      })
+      .finally(() => {
+        if (active) setChecking(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  // Any 401 after sign-in ends the session: data is cleared by unmounting the pages.
+  useEffect(() => {
+    if (!me) {
+      onUnauthorized(null);
+      return;
+    }
+    onUnauthorized(() => {
+      setCsrfToken(null);
+      setSessionEnded(true);
+      setMe(null);
+    });
+    return () => onUnauthorized(null);
+  }, [me]);
+
+  async function signOut() {
+    setSignOutFailed(false);
+    try {
+      await api<void>("POST", "/auth/logout");
+    } catch (err) {
+      // The session cookie is HttpOnly: only the server can end it, so do not claim to be signed out.
+      if (!(err instanceof ApiError && err.status === 401)) {
+        setSignOutFailed(true);
+        return;
+      }
+    }
+    setCsrfToken(null);
+    setSessionEnded(false);
+    setMe(null);
+  }
+
+  if (checking) {
+    return <p className="loading" role="status">Loading...</p>;
+  }
+
+  if (!me) {
+    return (
+      <Login
+        sessionEnded={sessionEnded}
+        onSignedIn={(signedIn, csrfToken) => {
+          setCsrfToken(csrfToken);
+          setSessionEnded(false);
+          setMe(signedIn);
+        }}
+      />
+    );
+  }
+
+  return (
+    <div className="app">
+      {/* preventDefault keeps the hash route; focus moves to the content instead */}
+      <a
+        className="skip-link"
+        href="#content"
+        onClick={(e) => {
+          e.preventDefault();
+          document.getElementById("content")?.focus();
+        }}
+      >
+        Skip to content
+      </a>
+      <header className="topbar">
+        <a className="brand" href="#/timeline">
+          Horkos
+        </a>
+        <span className="company">{me.company}</span>
+        <nav aria-label="Main">
+          <a href="#/timeline" aria-current={route === "timeline" ? "page" : undefined}>
+            Timeline
+          </a>
+          <a href="#/access" aria-current={route === "access" ? "page" : undefined}>
+            Access table
+          </a>
+          <a href="#/audit" aria-current={route === "audit" ? "page" : undefined}>
+            Audit
+          </a>
+        </nav>
+        <div className="topbar-right">
+          <LearningBadge me={me} />
+          <ModeSwitch me={me} />
+          <span className="who">
+            {me.username} ({me.role})
+          </span>
+          <button type="button" className="btn" onClick={() => void signOut()}>
+            Sign out
+          </button>
+        </div>
+      </header>
+      <ModeBanner />
+      {signOutFailed && (
+        <p className="error" role="alert">
+          Sign-out failed. You are still signed in. Try again.
+        </p>
+      )}
+      <main id="content" className="content" tabIndex={-1}>
+        {route === "timeline" && <Timeline me={me} />}
+        {route === "access" && <AccessTable me={me} />}
+        {route === "audit" && <Audit me={me} />}
+      </main>
+    </div>
+  );
+}
