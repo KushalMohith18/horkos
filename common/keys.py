@@ -46,7 +46,7 @@ def revoked(company: str, sid_or_jti: str) -> str: return f"h:{safe(company)}:re
 def lock(company: str, user: str) -> str: return f"h:{safe(company)}:lock:{safe(user)}"
 def rate(company: str, user: str, op: str) -> str: return f"h:{safe(company)}:rl:{safe(user)}:{digest(op)}"
 def risk(company: str, user: str) -> str: return f"h:{safe(company)}:risk:{safe(user)}"
-def revocations(company: str, user: str) -> str: return rate(company, user, "__revocations__")  # auto-revoke count
+def revocations(company: str, user: str) -> str: return f"h:{safe(company)}:revocations:{safe(user)}"  # count, 1 h
 def seq(company: str, user: str, sid: str) -> str: return f"h:{safe(company)}:seq:{safe(user)}:{safe(sid)}"
 def history(company: str, user: str) -> str: return f"h:{safe(company)}:hist:{safe(user)}"
 def object_miss(company: str, user: str) -> str: return f"h:{safe(company)}:objmiss:{safe(user)}"

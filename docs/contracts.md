@@ -120,11 +120,11 @@ SEQUENCE_UNUSUAL, SEQUENCE_LOOP, CHECK_FAILED.
 | h:{company}:rev:{sid or jti}, lock:{user} | revocations and locks, with expiry |
 | h:{company}:rev:{session_ref} | written by risk and admin; the revocation check matches it, so it must match `session_ref(sid)` |
 | h:{company}:rl:{user}:{op digest}, risk:{user} | limits and risk |
+| h:{company}:revocations:{user} | session revocations in the last hour; an admin user unblock deletes it |
 | h:{company}:seq:{user}:{sid}, hist:{user}, objmiss:{user} | history and denied IDs |
 | h:{company}:pay:{payment_id} | hash order_id, amount, user, state (created, paid, used) |
 | h:{company}:coupon:{code digest}:{user} | reserved or committed |
 | h:{company}:shadow:... | alert-mode consequences (`keys.shadow`) |
-| h:{company}:rl:{user}:{digest of `__revocations__`} | automatic revocations in the last hour; user unblock clears it |
 | h:admin:sess:{token hash} | dashboard session, 8 h, void after an admin restart |
 | h:admin:login:{user or ip}:{digest} | login attempts per minute |
 | h:events | stream, field `e` = event JSON; the admin writer trims what it has stored |

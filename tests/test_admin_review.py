@@ -8,10 +8,11 @@ import uuid
 
 import httpx
 import pytest
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, Request
 
 from admin import event_writer
 from admin.app import create_app
+from admin.auth import require_admin
 from common import keys
 from common.events import Event, session_ref
 from common.rules import Rule
@@ -137,15 +138,13 @@ async def test_a_record_sqlite_cannot_hold_is_skipped_not_retried(app, redis):
 
 
 # 4
-async def test_router_factory_modules_are_mounted_and_can_audit(make_app, monkeypatch):
-    def make_router(require_user, require_admin):
-        router = APIRouter()
+async def test_later_router_modules_are_mounted_and_can_audit(make_app, monkeypatch):
+    router = APIRouter()
 
-        @router.post("/learning/train")
-        async def post_train(user=Depends(require_admin)):
-            app.state.store.audit(user.company, user.username, "train", "model", "hash")
-        return router
-    monkeypatch.setitem(sys.modules, "admin.routes_learning", types.SimpleNamespace(make_router=make_router))
+    @router.post("/learning/train")
+    async def post_train(request: Request, user=Depends(require_admin)):
+        request.app.state.store.audit(user.company, user.username, "train", "model", "hash")
+    monkeypatch.setitem(sys.modules, "admin.routes_learning", types.SimpleNamespace(router=router))
     monkeypatch.setattr("admin.app._optional", lambda name: name == "routes_learning")
     app = make_app()
     async with browser(app) as c:

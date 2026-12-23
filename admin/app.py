@@ -74,10 +74,7 @@ def create_app(redis=None, db_path=None, users=None) -> FastAPI:
     api.include_router(auth_router)
     for name in ROUTERS:
         if _optional(name):
-            module = importlib.import_module(f"admin.{name}")
-            # A module has either `router` or `make_router(require_user, require_admin)`.
-            api.include_router(module.router if hasattr(module, "router")
-                               else module.make_router(auth.require_user, auth.require_admin))
+            api.include_router(importlib.import_module(f"admin.{name}").router)
     app.include_router(api)
 
     static = Path(config.env("DASHBOARD_DIR", "dashboard/dist"))
