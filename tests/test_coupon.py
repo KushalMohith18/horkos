@@ -1,0 +1,98 @@
+"""Coupon replay (FR-10): one use per company, code and user, in process with fakeredis."""
+import asyncio
+import uuid
+
+import httpx
+import pytest
+
+from common import keys
+from common.rules import Rule
+from gateway.app import create_app as gateway_app
+
+HMAC_KEY = uuid.uuid4().hex.encode()
+APPLY = Rule(operation="POST /coupons/apply", method="POST", path="/coupons/apply", roles=["customer"],
+             flow="coupon", sensitivity="sensitive", approved=True)
+KEY = keys.coupon("acme", "WELCOME10", "u-acme-c1")
+
+
+@pytest.fixture
+async def gw(redis, keypair, publish, monkeypatch):
+    """Gateway in front of a scripted backend. state['outcome'] is a status code, or an exception to raise."""
+    monkeypatch.setenv("HORKOS_CHECK_TIMEOUT_MS", "2000")
+    state = {"outcome": 200, "hits": 0}
+
+    def backend(request: httpx.Request) -> httpx.Response:
+        state["hits"] += 1
+        if isinstance(state["outcome"], Exception):
+            raise state["outcome"]
+        return httpx.Response(state["outcome"], json={"order_id": "o-1", "total": 90, "discount": 10})
+
+    upstream = httpx.AsyncClient(transport=httpx.MockTransport(backend), base_url="http://demo_api")
+    app = gateway_app(redis=redis, upstream=upstream, public_key=keypair[1], hmac_key=HMAC_KEY)
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://gateway") as client:
+        yield client, state
+    await upstream.aclose()
+
+
+async def apply(client, token, code="welcome10"):
+    return await client.post("/coupons/apply", json={"order_id": "o-1", "code": code},
+                             headers={"Authorization": f"Bearer {token}"})
+
+
+async def test_second_use_in_series_is_refused_and_not_forwarded(gw, publish, token):
+    client, state = gw
+    await publish([APPLY], company="acme", mode="block")
+    assert (await apply(client, token())).status_code == 200
+    second = await apply(client, token())
+    assert second.status_code == 403 and state["hits"] == 1
+
+
+async def test_parallel_requests_succeed_exactly_once(gw, publish, token):
+    client, state = gw
+    await publish([APPLY], company="acme", mode="block")
+    tokens = [token() for _ in range(20)]               # distinct sid per request, same user
+    responses = await asyncio.gather(*[apply(client, t) for t in tokens])
+    assert sorted(r.status_code for r in responses) == [200] + [403] * 19
+    assert state["hits"] == 1
+
+
+async def test_committed_after_success(gw, publish, redis, token):
+    client, _ = gw
+    await publish([APPLY], company="acme", mode="block")
+    await apply(client, token())
+    assert await redis.get(KEY) == "committed"
+
+
+async def test_reservation_released_on_client_error(gw, publish, redis, token):
+    client, state = gw
+    await publish([APPLY], company="acme", mode="block")
+    state["outcome"] = 400
+    assert (await apply(client, token())).status_code == 400
+    assert await redis.get(KEY) is None
+    state["outcome"] = 200
+    assert (await apply(client, token())).status_code == 200
+
+
+async def test_reservation_held_on_server_error(gw, publish, redis, token):
+    client, state = gw
+    await publish([APPLY], company="acme", mode="block")
+    state["outcome"] = 500
+    await apply(client, token())
+    assert await redis.get(KEY) == "reserved"
+    state["outcome"] = 200
+    assert (await apply(client, token())).status_code == 403
+
+
+async def test_reservation_held_on_timeout(gw, publish, redis, token):
+    client, state = gw
+    await publish([APPLY], company="acme", mode="block")
+    state["outcome"] = httpx.ReadTimeout("slow")
+    await apply(client, token())
+    assert await redis.get(KEY) == "reserved"
+
+
+async def test_alert_mode_forwards_second_use_as_would_block(gw, publish, token):
+    client, state = gw
+    await publish([APPLY], company="acme", mode="alert")
+    await apply(client, token())
+    assert (await apply(client, token())).status_code == 200 and state["hits"] == 2
