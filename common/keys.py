@@ -33,6 +33,11 @@ def payment_company(payment_id: str) -> str: return f"h:api:{API}:pay_company:{s
 def otp(kind: str, value: str) -> str: return f"h:api:{API}:otp:{safe(kind)}:{digest(value)}"  # kind: account|challenge|ip|resend
 
 
+# Admin service only
+def admin_session(token_hash: str) -> str: return f"h:admin:sess:{safe(token_hash)}"
+def admin_login(kind: str, value: str) -> str: return f"h:admin:login:{safe(kind)}:{digest(value)}"  # kind: user|ip
+
+
 # Per company
 def settings(company: str) -> str: return f"h:{safe(company)}:settings"            # hash mode, config_version
 def rules(company: str) -> str: return f"h:{safe(company)}:rules"                  # JSON list of Rule
@@ -41,6 +46,7 @@ def revoked(company: str, sid_or_jti: str) -> str: return f"h:{safe(company)}:re
 def lock(company: str, user: str) -> str: return f"h:{safe(company)}:lock:{safe(user)}"
 def rate(company: str, user: str, op: str) -> str: return f"h:{safe(company)}:rl:{safe(user)}:{digest(op)}"
 def risk(company: str, user: str) -> str: return f"h:{safe(company)}:risk:{safe(user)}"
+def revocations(company: str, user: str) -> str: return rate(company, user, "__revocations__")  # auto-revoke count
 def seq(company: str, user: str, sid: str) -> str: return f"h:{safe(company)}:seq:{safe(user)}:{safe(sid)}"
 def history(company: str, user: str) -> str: return f"h:{safe(company)}:hist:{safe(user)}"
 def object_miss(company: str, user: str) -> str: return f"h:{safe(company)}:objmiss:{safe(user)}"
