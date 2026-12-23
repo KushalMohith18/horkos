@@ -1,0 +1,211 @@
+/* Styles for the access table, mode switch, learning badge and audit pages. Colours come from styles.css tokens. */
+
+.page-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 16px;
+  margin-bottom: 16px;
+}
+
+.page-head h2 {
+  margin: 0;
+  font-size: 22px;
+}
+
+.toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 12px;
+  margin: 12px 0;
+}
+
+.field-inline {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 13px;
+}
+
+.table-wrap {
+  overflow-x: auto;
+}
+
+.mono {
+  font-family: ui-monospace, Consolas, monospace;
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
+
+.muted {
+  color: var(--muted, #52606d);
+}
+
+.check {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-height: 32px;
+}
+
+.btn-danger {
+  background: var(--block, #b3261e);
+  color: #ffffff;
+  border-color: var(--block, #b3261e);
+}
+
+.btn:focus-visible,
+.btn-primary:focus-visible,
+input:focus-visible,
+select:focus-visible,
+textarea:focus-visible {
+  outline: 2px solid var(--primary, #1f4fbf);
+  outline-offset: 2px;
+}
+
+.status {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 8px;
+  border-radius: 6px;
+  font-size: 13px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.status-approved {
+  color: var(--allow, #1b6e3c);
+  background: #e6f4ea;
+}
+
+.status-needs-approval {
+  color: var(--flag, #8a5300);
+  background: #fff2d6;
+}
+
+.status-new {
+  color: var(--would, #5b3fa8);
+  background: #efeafb;
+}
+
+.status-changed {
+  color: var(--text, #16202a);
+  background: #e4e9f0;
+}
+
+.status-removed {
+  color: var(--block, #b3261e);
+  background: #fce8e6;
+}
+
+.edit-form {
+  margin-top: 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.edit-form h3 {
+  margin: 0;
+  font-size: 18px;
+}
+
+.form-group {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  border: 0;
+  padding: 0;
+  margin: 0;
+}
+
+.form-group legend,
+.mode-group legend {
+  font-weight: 600;
+  padding: 0;
+  margin-bottom: 4px;
+}
+
+.form-group input[type='number'],
+.edit-form select,
+.edit-form input[type='text'] {
+  min-height: 32px;
+  max-width: 320px;
+}
+
+.id-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 8px;
+}
+
+.id-row select,
+.id-row input {
+  min-height: 32px;
+}
+
+.mode-switch {
+  display: inline-flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.mode-group {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 12px;
+  border: 0;
+  padding: 0;
+  margin: 0;
+}
+
+.learning {
+  position: relative;
+}
+
+.learning-badge {
+  min-height: 32px;
+}
+
+.learning-panel {
+  position: absolute;
+  right: 0;
+  z-index: 10;
+  width: 360px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.dialog-body {
+  margin: 12px 0;
+}
+
+.dialog-actions {
+  display: flex;
+  justify-content: flex-end;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.visually-hidden {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+  white-space: nowrap;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  * {
+    transition: none !important;
+    animation: none !important;
+  }
+}
