@@ -4,10 +4,12 @@ import logging
 from common import keys
 from common.reasons import Reason
 from common.rules import Creates
+from gateway.checks.risk import REVOKE_AFTER
 from gateway.context import Ctx, Result, Upstream
 
 log = logging.getLogger("horkos.ownership")
-ENUM_LIMIT = 10     # distinct denied IDs per user before ID_ENUMERATION is added
+# Distinct denied IDs per user before ID_ENUMERATION. Not above REVOKE_AFTER: a revoked session sends no more.
+ENUM_LIMIT = REVOKE_AFTER
 MISS_TTL = 600      # seconds
 
 
@@ -15,9 +17,16 @@ def applies(ctx: Ctx) -> bool:
     return bool(ctx.rule and ctx.claims and (ctx.rule.object_refs or ctx.rule.creates))
 
 
-async def _verdict(ctx: Ctx, type_: str, id_: str) -> Reason | None:
-    """None when the caller may touch the object. Raises ValueError for an unsafe ID (keys.owner)."""
-    owner = await ctx.redis.hgetall(keys.owner(type_, id_))
+async def _owners(ctx: Ctx, pairs: list) -> list[dict]:
+    """One round trip for all IDs. Raises ValueError for an unsafe ID (keys.owner)."""
+    pipe = ctx.redis.pipeline(transaction=False)
+    for type_, id_ in pairs:
+        pipe.hgetall(keys.owner(type_, id_))
+    return await pipe.execute()
+
+
+def _verdict(ctx: Ctx, owner: dict) -> Reason | None:
+    """None when the caller may touch the object."""
     if not owner:
         return Reason.UNKNOWN_OWNER
     if owner.get("company") != ctx.claims.company:
@@ -65,8 +74,8 @@ async def check(ctx: Ctx) -> Result:
     if not pairs:
         return Result.ok()
     denied = []
-    for type_, value in pairs:
-        reason = await _verdict(ctx, type_, value)
+    for (type_, value), owner in zip(pairs, await _owners(ctx, pairs)):
+        reason = _verdict(ctx, owner)
         if reason is not None:
             denied.append((type_, value, reason))
     ctx.snapshot.owner_match = not denied
@@ -95,20 +104,24 @@ def _response_values(data, name: str) -> list:
     return [data[name]]
 
 
+def _leak(severity: str = "high") -> Result:
+    return Result("block", [Reason.RESPONSE_LEAK], 403, False, severity)
+
+
 async def _check_response(ctx: Ctx, data) -> Result | None:
-    leak = Result("block", [Reason.RESPONSE_LEAK], 403, False, "high")
     try:
+        pairs = []
         for ref in ctx.rule.object_refs:
             if ref.location != "response":
                 continue
             for value in _response_values(data, ref.name):
-                if value is None:                   # e.g. invoice_id is null before payment
-                    continue
-                if await _verdict(ctx, ref.type, value) is not None:
-                    return leak
+                if value is not None:               # e.g. invoice_id is null before payment
+                    pairs.append((ref.type, value))
+        if any(_verdict(ctx, owner) is not None for owner in await _owners(ctx, pairs)):
+            return _leak()
     except Exception as exc:                         # cannot verify, so withhold
         log.error("response check failed: %s", type(exc).__name__)
-        return leak
+        return _leak()
     return None
 
 
@@ -119,6 +132,19 @@ async def after(ctx: Ctx, up: Upstream) -> Result | None:
         return None
     if ctx.rule.creates:
         await _record_owner(ctx, ctx.rule.creates, up.json)
-    if any(r.location == "response" for r in ctx.rule.object_refs):
+    if _guards_response(ctx):
         return await _check_response(ctx, up.json)
     return None
+
+
+def _guards_response(ctx: Ctx) -> bool:
+    return any(r.location == "response" for r in ctx.rule.object_refs)
+
+
+def after_failed(ctx: Ctx, up: Upstream) -> Result | None:
+    """after() timed out or raised: an unchecked response is withheld. Slowness does not count against the user."""
+    if ctx.claims is None or ctx.rule is None or not _guards_response(ctx):
+        return None
+    if up.outcome != "response" or up.status is None or not 200 <= up.status < 300:
+        return None
+    return _leak("low")

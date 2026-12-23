@@ -1,4 +1,5 @@
 """Object ownership: path, query and body refs, company and admin rules, create then read, enumeration, leaks."""
+import asyncio
 import json
 
 import pytest
@@ -7,7 +8,8 @@ from common import keys
 from common.reasons import Reason
 from common.rules import Creates, ObjectRef, Rule
 from gateway.checks import ownership
-from gateway.context import Claims, Ctx, Result, Upstream
+from gateway import pipeline
+from gateway.context import Claims, Ctx, Upstream
 
 ORDER_REF = ObjectRef(type="order", location="path", name="order_id")
 
@@ -155,21 +157,14 @@ async def test_null_response_id_is_not_a_leak(redis):
     assert await ownership.after(ctx, Upstream("response", 200, {"order": {}, "invoice_id": None})) is None
 
 
-async def test_ten_guessed_ids_are_flagged_as_enumeration(client, publish, redis, token, monkeypatch):
-    from gateway.checks import risk
-    async def no_block(ctx):                                   # keep risk.py's lock out of this test
-        return Result.ok()
-
-    async def no_after(ctx, up):
-        return None
-    monkeypatch.setattr(risk, "check", no_block)
-    monkeypatch.setattr(risk, "after", no_after)
+async def test_fifty_guessed_ids_end_the_session_and_record_enumeration(client, publish, redis, token):
     await publish([GET_ORDER], company="acme", mode="block")
-    for n in range(1, 10):
-        assert (await client.get(f"/orders/ord-{3000 + n}", headers=auth(token()))).status_code == 403
-    assert Reason.ID_ENUMERATION.value not in (await decisions(redis))[-1]["reasons"]
-    await client.get("/orders/ord-3010", headers=auth(token()))
-    assert (await decisions(redis))[-1]["reasons"] == ["UNKNOWN_OWNER", "ID_ENUMERATION"]
+    headers = auth(token())
+    statuses = [(await client.get(f"/orders/ord-{3000 + n}", headers=headers)).status_code for n in range(50)]
+    assert statuses == [403] * 3 + [401] * 47
+    events = await decisions(redis)
+    assert events[1]["reasons"] == ["UNKNOWN_OWNER"]
+    assert events[2]["reasons"] == ["UNKNOWN_OWNER", "ID_ENUMERATION"] and events[2]["decision"] == "revoke"
 
 
 async def test_alert_mode_counts_misses_under_shadow_keys(client, publish, redis, token):
@@ -178,3 +173,54 @@ async def test_alert_mode_counts_misses_under_shadow_keys(client, publish, redis
     assert (await decisions(redis))[-1]["decision"] == "would_block"
     assert await redis.scard(keys.shadow(keys.object_miss("acme", "u-acme-c1"))) == 1
     assert await redis.exists(keys.object_miss("acme", "u-acme-c1")) == 0
+
+
+async def test_slow_response_check_withholds_the_response(redis, monkeypatch):
+    listing = rule("GET", "/orders", [ObjectRef(type="order", location="response", name="items[].id")])
+
+    async def slow(ctx, pairs):
+        await asyncio.sleep(1)
+    monkeypatch.setattr(ownership, "_owners", slow)
+    ctx = make_ctx(redis, listing, claims())
+    up = Upstream("response", 200, {"items": [{"id": "ord-1001"}]})
+    leak = await pipeline.run_after(ctx, [ownership], up, 0.05)
+    assert leak is not None and leak.reasons == [Reason.RESPONSE_LEAK]
+    assert ctx.decision == "block" and ctx.severity == "low"
+
+
+@pytest.fixture
+def flawed_routes(monkeypatch):
+    monkeypatch.setenv("DEMO_TEST_ENDPOINTS", "1")     # must be set before the client builds the backend
+
+
+@pytest.mark.parametrize("user,company,reason", [("u-acme-c2", "acme", "NOT_OWNER"),
+                                                 ("u-globex-c1", "globex", "OTHER_COMPANY")])
+async def test_flawed_routes_are_protected_and_data_is_unchanged(flawed_routes, client, publish, redis, token,
+                                                                  user, company, reason):
+    rules = [rule(m, "/test/flawed/orders/{order_id}", [ORDER_REF]) for m in ("GET", "PATCH", "DELETE")]
+    for name in ("acme", "globex"):
+        await publish(rules, company=name, mode="block")
+    await own(redis, "ord-1001")
+    path = "/test/flawed/orders/ord-1001"
+    before = await client.get(path, headers=auth(token()))
+    assert before.status_code == 200
+    attacker = auth(token(user=user, company=company))
+    change = {"items": [{"product_id": "p-2", "qty": 9}]}
+    for method, body in [("GET", None), ("PATCH", change), ("DELETE", None)]:
+        response = await client.request(method, path, json=body, headers=attacker)
+        assert response.status_code == 403
+        assert (await decisions(redis))[-1]["reasons"][0] == reason
+    after = await client.get(path, headers=auth(token()))
+    assert after.status_code == 200 and after.json() == before.json()
+
+
+async def test_other_company_query_and_body_refs_are_refused(client, publish, redis, token):
+    search = rule("GET", "/search", [ObjectRef(type="order", location="query", name="order_id")])
+    checkout = rule("POST", "/checkout", [ObjectRef(type="order", location="body", name="order_id")])
+    await publish([search, checkout], company="globex", mode="block")
+    await own(redis, "ord-1001")
+    attacker = auth(token(user="u-globex-c1", company="globex"))
+    for method, url, body in [("GET", "/search?order_id=ord-1001", None),
+                              ("POST", "/checkout", {"order_id": "ord-1001"})]:
+        assert (await client.request(method, url, json=body, headers=attacker)).status_code == 403
+        assert (await decisions(redis))[-1]["reasons"] == ["OTHER_COMPANY"]

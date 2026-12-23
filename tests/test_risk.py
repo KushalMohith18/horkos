@@ -1,4 +1,5 @@
 """Adaptive rate limit and automatic revocation (gateway/checks/risk.py), in process with fakeredis."""
+import asyncio
 import json
 
 import jwt
@@ -108,3 +109,11 @@ async def test_alert_mode_limit_is_recorded_as_would_block(client, publish, toke
     statuses = [(await client.get("/me", headers=headers)).status_code for _ in range(3)]
     assert statuses == [200, 200, 200]
     assert (await decisions(redis))[-1]["decision"] == "would_block"
+
+
+async def test_parallel_denials_from_one_session_are_one_revocation(client, publish, token, redis):
+    await publish([ME, ADMIN], company="acme", mode="block")
+    headers = auth(token)
+    await asyncio.gather(*(client.get("/admin/users", headers=headers) for _ in range(8)))
+    assert await redis.exists(keys.revoked("acme", session_ref(_sid(headers["Authorization"]))))
+    assert not await redis.exists(keys.lock("acme", "u-acme-c1"))

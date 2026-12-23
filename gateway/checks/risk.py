@@ -88,9 +88,11 @@ async def after(ctx: Ctx, up: Upstream) -> Result | None:
         return None
 
     ref = session_ref(c.sid)
-    await r.set(_scoped(ctx, keys.revoked(c.company, ref)), "1", ex=REVOKE_TTL)
+    newly = await r.set(_scoped(ctx, keys.revoked(c.company, ref)), "1", ex=REVOKE_TTL, nx=True)
     if ctx.mode == "block":
         ctx.decision = "revoke"
+    if not newly:                               # parallel denials from one session are one revocation
+        return None
     revocations = await r.eval(INCR_WINDOW, 1,
                                _scoped(ctx, keys.rate(c.company, c.sub, REVOCATION_OP)), REVOCATION_COUNT_TTL)
     if int(revocations) >= LOCK_AFTER:
