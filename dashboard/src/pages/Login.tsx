@@ -46,6 +46,7 @@ export default function Login({ sessionEnded, onSignedIn }: Props) {
           <input
             name="username"
             autoComplete="username"
+            maxLength={64}
             required
             value={username}
             onChange={(e) => setUsername(e.target.value)}
@@ -57,6 +58,7 @@ export default function Login({ sessionEnded, onSignedIn }: Props) {
             name="password"
             type="password"
             autoComplete="current-password"
+            maxLength={256}
             required
             value={password}
             onChange={(e) => setPassword(e.target.value)}

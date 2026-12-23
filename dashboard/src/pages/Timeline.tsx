@@ -297,7 +297,7 @@ export default function Timeline({ me }: { me: Me }) {
           </label>
           <label className="field">
             <span>User ID</span>
-            <input value={user} onChange={(e) => setUser(e.target.value)} autoComplete="off" />
+            <input value={user} maxLength={64} onChange={(e) => setUser(e.target.value)} autoComplete="off" />
           </label>
           <button
             type="button"
