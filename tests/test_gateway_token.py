@@ -181,3 +181,12 @@ async def test_unknown_route_in_alert_mode_still_refuses_revoked_or_locked(gw, p
     await redis.set(name, "1")
     response = await client.get("/not-in-spec", headers=headers)
     assert response.status_code in (401, 403) and hits == []
+
+
+@pytest.mark.parametrize("path", ["/webhooks/p%61yment", "/me%61"])
+async def test_percent_encoded_path_cannot_dodge_the_route_table(gw, publish, keypair, path):
+    # The backend decodes %61 to "a"; as an "unknown route" in alert mode it would skip that route's checks.
+    client, hits = gw
+    await publish([ME], company="acme", mode="alert")
+    response = await client.post(path, json={}, headers={"Authorization": f"Bearer {sign(base_claims(), keypair[0])}"})
+    assert response.status_code == 403 and hits == []
