@@ -1,0 +1,199 @@
+"""Reverse proxy: hygiene, route, identity, checks, event, sign, forward. Run: uvicorn gateway.app:create_app --factory"""
+import json
+import logging
+import time
+import uuid
+from contextlib import asynccontextmanager
+
+import httpx
+from fastapi import FastAPI, Request
+from fastapi.responses import JSONResponse, Response
+from redis.asyncio import Redis
+
+from common import config, keys, signing
+from common.events import Event, session_ref
+from common.reasons import Reason
+from common.rules import Rule
+from gateway import identity, pipeline, routing
+from gateway.checks import hygiene
+from gateway.context import Ctx, Result, Upstream
+
+log = logging.getLogger("horkos.gateway")
+
+# Everything else the client sends (forwarded-IP, tenant, x-horkos-*) is dropped.
+FORWARD_HEADERS = ("authorization", "content-type", "accept", "x-test-key",
+                   signing.PAY_TS_HEADER, signing.PAY_SIG_HEADER)
+MAX_BACKLOG = 10_000
+
+
+class Tables:
+    """Route and rule tables cached per version. A failed reload keeps the last good set."""
+
+    def __init__(self):
+        self.cache: dict[str, tuple[str, list]] = {}
+
+    async def load(self, redis, key: str, version: str | None):
+        cached = self.cache.get(key)
+        if cached and cached[0] == version:
+            return cached[1]
+        raw = await redis.get(key)
+        table = routing.compile_table([Rule.model_validate(r) for r in json.loads(raw)]) if raw else []
+        self.cache[key] = (version, table)
+        return table
+
+    def last(self, key: str) -> list:
+        return self.cache.get(key, (None, []))[1]
+
+
+def refuse(status: int, request_id: str) -> JSONResponse:
+    messages = {401: "unauthorized", 403: "forbidden", 429: "too many requests", 503: "unavailable"}
+    return JSONResponse({"error": messages.get(status, "forbidden"), "request_id": request_id},
+                        status_code=status, headers={"x-request-id": request_id})
+
+
+def create_app(redis=None, upstream: httpx.AsyncClient | None = None,
+               public_key: bytes | None = None, hmac_key: bytes | None = None) -> FastAPI:
+    """Arguments are for tests; in containers everything comes from env and secret files."""
+    redis = redis or Redis.from_url(config.redis_url(), decode_responses=True,
+                                    socket_timeout=0.5, socket_connect_timeout=0.5)
+    upstream = upstream or httpx.AsyncClient(base_url=config.env("UPSTREAM_URL", "http://demo_api:8000"), timeout=5.0)
+    public_key = public_key or config.secret("jwt_public.pem")
+    hmac_key = hmac_key or config.secret("gateway_hmac")
+    timeout = float(config.env("HORKOS_CHECK_TIMEOUT_MS", "50")) / 1000
+    tables = Tables()
+
+    @asynccontextmanager
+    async def lifespan(_):
+        yield
+        await upstream.aclose()
+        await redis.aclose()
+
+    app = FastAPI(lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
+
+    @app.get("/_horkos/health")
+    async def health():
+        return {"ok": True}
+
+    async def load_route(ctx: Ctx) -> bool:
+        """Sets ctx.rule from the API route table. False if the tables could not be read."""
+        try:
+            table = await tables.load(redis, keys.routes(), await redis.get(keys.routes_version()))
+            healthy = True
+        except Exception:
+            table, healthy = tables.last(keys.routes()), False
+        ctx.rule, ctx.path_params = routing.match(table, ctx.method, ctx.path)
+        return healthy
+
+    async def load_company(ctx: Ctx) -> None:
+        """Mode and the company's own approved table. Company is from claims or gateway records."""
+        ctx.company = ctx.claims.company if ctx.claims else await identity.public_company(ctx)
+        if ctx.company is None:
+            return                                  # unknown account: strictest mode
+        saved = await redis.hgetall(keys.settings(ctx.company))
+        ctx.mode = "block" if saved.get("mode") == "block" else "alert"
+        table = await tables.load(redis, keys.rules(ctx.company), saved.get("config_version"))
+        own, params = routing.match(table, ctx.method, ctx.path)
+        if ctx.rule and own:                        # public and flow stay as the specification says
+            ctx.rule = own.model_copy(update={"public": ctx.rule.public, "flow": ctx.rule.flow})
+            ctx.path_params = params
+
+    def event(ctx: Ctx, **extra) -> Event:
+        c = ctx.claims
+        return Event(request_id=ctx.request_id, company=ctx.company, user_id=c and c.sub, role=c and c.role,
+                     session_ref=c and session_ref(c.sid), operation=ctx.rule.operation if ctx.rule else "UNKNOWN",
+                     decision=ctx.decision, reasons=[r.value for r in ctx.reasons], score=ctx.score,
+                     mode=ctx.mode, snapshot=ctx.snapshot, **extra)
+
+    async def emit(e: Event) -> bool:
+        try:
+            if e.kind == "decision" and await redis.xlen(keys.EVENTS) >= MAX_BACKLOG:
+                return False
+            await redis.xadd(keys.EVENTS, {"e": e.model_dump_json()})
+            return True
+        except Exception as exc:
+            log.error("event not stored: %s", type(exc).__name__)
+            return False
+
+    @app.api_route("/{_:path}", methods=["GET", "POST", "PUT", "PATCH", "DELETE"])
+    async def proxy(request: Request):
+        started = time.perf_counter()
+        request_id = uuid.uuid4().hex
+        raw_path = request.scope.get("raw_path", request.url.path.encode()).decode("latin-1").split("?")[0]
+        raw_query = request.scope.get("query_string", b"").decode("latin-1")
+        headers = {k.lower(): v for k, v in request.headers.items()}
+        body = b""
+        async for chunk in request.stream():
+            body += chunk
+            if len(body) > hygiene.MAX_BODY:
+                break
+        ctx = Ctx(request_id=request_id, method=request.method, path=raw_path, query={}, headers=headers,
+                  body=body, json=None, client_ip=request.client.host if request.client else "", redis=redis)
+
+        async def deny(result: Result, ran=()):
+            pipeline.apply(ctx, result)
+            await pipeline.run_after(ctx, list(ran), Upstream("not_forwarded"), timeout)
+            await emit(event(ctx, status=result.status, latency_ms=(time.perf_counter() - started) * 1000))
+            return refuse(result.status, request_id)
+
+        try:
+            ctx.query, ctx.json = hygiene.parse(raw_path, raw_query, headers.get("content-type", ""), body)
+        except hygiene.Malformed:
+            return await deny(Result.block(Reason.BAD_REQUEST, always=True))
+
+        healthy = await load_route(ctx)
+        # An unknown route with a token still gets its company, so alert mode flags rather than blocks.
+        if (ctx.rule and not ctx.rule.public) or (ctx.rule is None and "authorization" in headers):
+            try:
+                ctx.claims = identity.verify_token(headers.get("authorization", ""), public_key)
+            except identity.TokenError as exc:
+                reason = Reason.TOKEN_MISSING if str(exc) == "missing" else Reason.TOKEN_INVALID
+                return await deny(Result.block(reason, 401, always=True))
+        try:
+            await load_company(ctx)
+        except Exception:
+            healthy = False
+
+        if not healthy and pipeline.apply(ctx, pipeline.failed(ctx)):
+            return await deny(Result.block(Reason.CHECK_FAILED, 503, always=True))
+        ran = []
+        if ctx.rule is None:
+            unknown = Result.block(Reason.UNKNOWN_ROUTE)
+            if pipeline.apply(ctx, unknown):
+                return await deny(unknown)
+        else:
+            ran, blocked = await pipeline.run_checks(ctx, timeout)
+            if blocked:
+                return await deny(blocked, ran)
+
+        decision = event(ctx)
+        if not await emit(decision) and not pipeline.is_safe_public_read(ctx):
+            return await deny(Result.block(Reason.CHECK_FAILED, 503, always=True), ran)
+
+        out = {k: headers[k] for k in FORWARD_HEADERS if k in headers}
+        ts = str(int(time.time()))
+        out[signing.TS_HEADER] = ts
+        out[signing.SIG_HEADER] = signing.gateway_signature(
+            hmac_key, ts, ctx.method, raw_path, raw_query, out.get("authorization", ""), body)
+        out["x-request-id"] = request_id
+        response = None
+        try:
+            url = raw_path + (f"?{raw_query}" if raw_query else "")
+            response = await upstream.request(ctx.method, url, content=body, headers=out)
+            try:
+                data = response.json()
+            except ValueError:
+                data = None
+            up = Upstream("response", response.status_code, data)
+        except httpx.HTTPError:
+            up = Upstream("unknown")
+
+        withheld = await pipeline.run_after(ctx, ran, up, timeout)
+        status = withheld.status if withheld else (response.status_code if response is not None else 503)
+        await emit(event(ctx, kind="outcome", id=decision.id, status=status,
+                         latency_ms=(time.perf_counter() - started) * 1000))
+        if withheld or response is None:
+            return refuse(status, request_id)
+        return Response(response.content, status, media_type=response.headers.get("content-type"),
+                        headers={"x-request-id": request_id})
+
+    return app

@@ -1,0 +1,62 @@
+"""Creates secrets at first start, one directory per consumer. Existing files are kept.
+
+Run: python -m common.init_secrets <base_dir>
+"""
+import json
+import secrets
+import sys
+from pathlib import Path
+
+from cryptography.hazmat.primitives import serialization
+from cryptography.hazmat.primitives.asymmetric import rsa
+
+from common.seed import COMPANIES, USERS
+
+# file -> directories that receive it (least privilege)
+LAYOUT = {
+    "jwt_private.pem": ["demo_api"],
+    "jwt_public.pem": ["demo_api", "gateway"],
+    "gateway_hmac": ["gateway", "demo_api"],
+    "webhook_hmac": ["gateway", "payment_fake"],
+    "payment_api_key": ["demo_api", "payment_fake"],
+    "redis_password": ["redis", "gateway", "admin"],
+    "demo_users.json": ["demo_api", "client"],
+    "test_key": ["demo_api", "client"],
+    "dashboard_users.json": ["admin", "client"],
+}
+
+
+def _keypair() -> tuple[bytes, bytes]:
+    key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+    private = key.private_bytes(serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8, serialization.NoEncryption())
+    public = key.public_key().public_bytes(serialization.Encoding.PEM, serialization.PublicFormat.SubjectPublicKeyInfo)
+    return private, public
+
+
+def _new(name: str) -> bytes:
+    if name == "demo_users.json":
+        return json.dumps({u["email"]: secrets.token_urlsafe(12) for u in USERS}, indent=2).encode()
+    if name == "dashboard_users.json":
+        return json.dumps([{"username": f"{c}-{role}", "company": c, "role": role, "password": secrets.token_urlsafe(12)}
+                           for c in COMPANIES for role in ("admin", "viewer")], indent=2).encode()
+    return secrets.token_hex(32).encode()
+
+
+def main(base: Path) -> None:
+    values: dict[str, bytes] = {}
+    for name, dirs in LAYOUT.items():
+        found = next((base / d / name for d in dirs if (base / d / name).exists()), None)
+        if found:
+            values[name] = found.read_bytes()
+    if "jwt_private.pem" not in values or "jwt_public.pem" not in values:
+        values["jwt_private.pem"], values["jwt_public.pem"] = _keypair()
+    for name, dirs in LAYOUT.items():
+        value = values.get(name) or _new(name)
+        for d in dirs:
+            (base / d).mkdir(parents=True, exist_ok=True)
+            (base / d / name).write_bytes(value)
+    print("secrets ready")
+
+
+if __name__ == "__main__":
+    main(Path(sys.argv[1]))

@@ -1,0 +1,182 @@
+# Horkos contracts
+
+Frozen interfaces. Change only by agreement, in its own commit. Python sources of truth: `common/`.
+
+## 1. Ports and services
+| Service | In compose | Published | Holds |
+|---|---|---|---|
+| gateway | gateway:8000 | 127.0.0.1:8080 | JWT public key, gateway HMAC, webhook HMAC |
+| admin + dashboard | admin:8000 | 127.0.0.1:8081 | dashboard users, SQLite |
+| demo_api | demo_api:8000 | none | JWT private key, gateway HMAC |
+| payment_fake | payment_fake:8000 | none | webhook HMAC |
+| redis | redis:6379 | none | password, AOF, noeviction |
+
+Host ports can be overridden with `HORKOS_GATEWAY_PORT` and `HORKOS_DASHBOARD_PORT` (scripts should honour them).
+
+## 2. Env vars and secret files
+| Var | Default | Used by |
+|---|---|---|
+| HORKOS_SECRETS_DIR | /run/horkos | all |
+| REDIS_HOST / REDIS_PORT | redis / 6379 | gateway, admin |
+| UPSTREAM_URL | http://demo_api:8000 | gateway |
+| HORKOS_CHECK_TIMEOUT_MS | 50 | gateway |
+| HORKOS_DB | /data/horkos.db | admin |
+| DASHBOARD_DIR | dashboard/dist | admin |
+| PAYMENT_URL | http://payment_fake:8000 | demo_api |
+| DEMO_TEST_ENDPOINTS | 0 (compose: 1) | demo_api |
+| WEBHOOK_URL | http://gateway:8000/webhooks/payment | payment_fake |
+
+Secret files are generated once into `./secrets/<service>/` (gitignored). Host scripts read `secrets/client/`:
+`demo_users.json` ({email: password}), `test_key`, `dashboard_users.json` ([{username, company, role, password}]).
+
+## 3. Seed data (`common/seed.py`)
+- Companies: `acme`, `globex`. Per company: customers `c1`, `c2`; admins `a1`, `a2`.
+  User ID `u-acme-c1`, email `c1@acme.test`.
+- Customer n (acme c1, c2, globex c1, c2 = 0..3): orders `ord-{1001+2n}`, `ord-{1002+2n}`; invoices `inv-{2001+2n}`,
+  `inv-{2002+2n}`; account `acc-{3001+n}`; card `card-{4001+n}`.
+- Products `p-1`..`p-6` (shared). Coupons `WELCOME10`, `FEST20`, one use per user.
+- IDs are unique per type across companies and match `[A-Za-z0-9_-]{1,64}`.
+
+## 4. Demo API (through the gateway)
+The backend requires a valid gateway signature, verifies the token again and scopes by token company and user.
+Another user's or company's object is 404. Bodies are JSON only.
+
+Public
+| Endpoint | Request -> response |
+|---|---|
+| GET /products, GET /products/{product_id} | -> {items:[{id,name,price}]} / item |
+| POST /auth/login | {email,password} -> {challenge_id, expires_in:300} |
+| POST /auth/otp | {challenge_id, code (6 digits)} -> {access_token, token_type:"bearer", expires_in:1800} |
+| POST /auth/otp/resend | {challenge_id} -> {challenge_id} |
+| POST /webhooks/payment | see below |
+
+Any logged-in role (customers and admins act on their own objects here)
+| Endpoint | Request -> response |
+|---|---|
+| GET /me; PATCH /me {name}; PUT /me/address {address} | -> {id,email,name,role,company,address} |
+| GET /me/cards | -> {items:[{id,last4}]} |
+| GET, PATCH /users/{user_id}/profile | {name?,address?} -> {id,name,address} |
+| GET /orders | -> {items:[{id,status,total}]} |
+| POST /orders | {items:[{product_id,qty}]} -> 201 {id,status:"created",total} |
+| GET /orders/{order_id}; PATCH {items} (only "created") | -> {id,owner,status,items,total} |
+| DELETE /orders/{order_id} (not "confirmed") | -> 204 |
+| GET /orders/{order_id}/export | -> {order, invoice_id or null} |
+| POST /orders/{order_id}/share | {email (same company)} -> {sent:true}; grants no access |
+| GET /invoices, /invoices/{invoice_id} | -> {items:[..]} / {id,order_id,amount} |
+| GET /accounts, /accounts/{account_id} | -> {items:[..]} / {id,balance} |
+| POST /coupons/apply | {order_id,code} -> {order_id,total,discount} |
+| POST /checkout | {order_id} -> {payment_id,order_id,amount} |
+| POST /payments/{payment_id}/pay | {simulate?} -> {payment_id, webhook_statuses:[int]} |
+| POST /orders/{order_id}/confirm | {payment_id} -> {id,status:"confirmed",invoice_id} |
+
+Admin role (own company only)
+GET /admin/orders; POST /admin/orders/{order_id}/refund; GET /admin/users;
+PATCH /admin/users/{user_id}/role {role}; POST /admin/coupons {code,percent}.
+
+Test only (`DEMO_TEST_ENDPOINTS=1`; never outside the demo)
+- GET /test/otp/{challenge_id} with header `X-Test-Key` -> {code}. So scripts can log in.
+- DELIBERATELY FLAWED, no owner, company or role check in the backend (only the gateway can stop abuse):
+  GET, PATCH, DELETE /test/flawed/orders/{order_id}; GET /test/flawed/admin/users.
+  The access table treats them like the real ones (object ref `order`; `admin/users` is role admin).
+
+Payment flow: checkout -> pay -> demo_api calls payment_fake `POST /charges` {payment_id,order_id,amount,simulate?}
+(header `X-Api-Key`) -> payment_fake calls the webhook through the gateway before replying -> confirm.
+`simulate`: `wrong_amount`, `wrong_order`, `repeat` (two deliveries), `bad_signature`.
+
+Webhook: body {event_id,payment_id,order_id,amount,status:"succeeded"}; headers `X-Payment-Timestamp`,
+`X-Payment-Signature` = hex HMAC-SHA256(webhook_hmac, ts + "." + raw body). 30 s window.
+
+## 5. JWT
+RS256 only. Claims, all required: `iss`="horkos-demo-api", `aud`="horkos-demo", `iat`, `exp`, `sub` (user ID),
+`company`, `role` ("customer"|"admin"), `sid`, `jti`. Header `Authorization: Bearer <token>`. No refresh token.
+
+## 6. Gateway to backend (`common/signing.py`)
+- `X-Horkos-Timestamp`: unix seconds. Window 30 s.
+- `X-Horkos-Signature`: hex HMAC-SHA256(gateway_hmac, join("\n", ts, METHOD, raw path, raw query,
+  Authorization value or "", hex sha256(body))).
+- `X-Request-Id`: for correlation only, not signed.
+
+Only `Authorization`, `Content-Type`, `Accept`, `X-Test-Key`, `X-Payment-*` are forwarded from the client.
+A refused client gets only 401, 403, 429 or 503 with {error, request_id}.
+
+## 7. Reason codes
+`common/reasons.py` holds each code and its plain message:
+BAD_REQUEST, UNKNOWN_ROUTE, TOKEN_MISSING, TOKEN_INVALID, SESSION_REVOKED, USER_LOCKED, RATE_LIMITED, ROLE_DENIED,
+FORBIDDEN_FIELD, NOT_OWNER, OTHER_COMPANY, UNKNOWN_OWNER, RESPONSE_LEAK, ID_ENUMERATION, OTP_LOCKED,
+OTP_REQUEST_FLOOD, COUPON_REUSED, PAYMENT_MISSING, PAYMENT_INVALID, WEBHOOK_BAD_SIGNATURE, WEBHOOK_REPLAY,
+SEQUENCE_UNUSUAL, SEQUENCE_LOOP, CHECK_FAILED.
+
+## 8. Redis keys (`common/keys.py`, build keys only through it)
+| Key | Content |
+|---|---|
+| h:api:demo:routes, routes_version | route table from the specification (public and flow are fixed here) |
+| h:api:demo:own:{type}:{id} | hash company, owner |
+| h:api:demo:acct:{email digest} | hash company, user_id |
+| h:api:demo:chal:{challenge_id} | account digest, 10 min |
+| h:api:demo:pay_company:{payment_id} | company |
+| h:api:demo:otp:{account,challenge,ip,resend}:{digest} | counters |
+| h:{company}:settings | hash mode (alert default, block), config_version |
+| h:{company}:rules, model | JSON |
+| h:{company}:rev:{sid or jti}, lock:{user} | revocations and locks, with expiry |
+| h:{company}:rl:{user}:{op digest}, risk:{user} | limits and risk |
+| h:{company}:seq:{user}:{sid}, hist:{user}, objmiss:{user} | history and denied IDs |
+| h:{company}:pay:{payment_id} | hash order_id, amount, user, state (created, paid, used) |
+| h:{company}:coupon:{code digest}:{user} | reserved or committed |
+| h:{company}:shadow:... | alert-mode consequences (`keys.shadow`) |
+| h:events | stream, field `e` = event JSON |
+
+## 9. Event record (`common/events.py`)
+{kind: decision|outcome, id, ts, request_id, company|null, user_id, role, session_ref, operation (template or
+"UNKNOWN"), status, decision: allow|flag|would_block|block|revoke, reasons:[code], score, mode: alert|block,
+latency_ms, snapshot:{recent_ops, expected_next, unusual_step, owner_match}}
+
+A `decision` is appended before forwarding; the `outcome` with the same `id` carries status, latency and the final
+decision. A refused request has a single `decision`. `company: null` events appear in no dashboard.
+Never stored: tokens, OTPs, passwords, emails, bodies, raw paths.
+
+## 10. Access table (`common/rules.py`)
+```json
+{"operation":"GET /orders/{order_id}","method":"GET","path":"/orders/{order_id}","public":false,"flow":null,
+ "roles":["customer","admin"],"sensitivity":"normal",
+ "object_refs":[{"type":"order","location":"path","name":"order_id"}],"creates":null,"prev_step":null,
+ "admin_any_object":false,"rate_limit_per_min":120,"approved":false}
+```
+- `sensitivity`: public_read, normal, sensitive (default). `location`: path, query, body, response (`items[].id`).
+- `flow`: login, otp, otp_resend, coupon, checkout, payment_webhook, confirm; drafted from the path, not editable.
+- `creates`: POST /orders -> order `id`; POST /checkout -> payment `payment_id`; confirm -> invoice `invoice_id`.
+- Object types: user, order, invoice, account, card, payment.
+
+## 11. Admin API, `/admin/v1` (port 8081, same origin as dashboard, no CORS)
+Cookie `horkos_session` (HttpOnly, Secure, SameSite=Strict; browsers accept Secure on localhost). Writes need
+header `X-CSRF-Token`. Company and role come only from the server session; a foreign ID is 404; viewer write is 403;
+no session is 401. Times are unix seconds. Errors: {error}.
+
+| Endpoint | Request -> response |
+|---|---|
+| POST /auth/login | {username,password} -> {username,company,role:"admin"/"viewer",csrf_token} (rate limited) |
+| POST /auth/logout; GET /auth/me | 204; same body as login |
+| GET /summary?minutes=60 | {mode, learning, totals:{allow,flag,would_block,block,revoke}, open_incidents} |
+| GET /timeline?minutes=60&bucket=10 | {buckets:[{ts,allow,flag,would_block,block,revoke}]} |
+| GET /events?decision=&user=&before=&limit=50 | {items:[{id,ts,user_id,role,operation,decision,reasons,status,count}], next} |
+| GET /events/{id} | event record + {messages:[text], action, call_chain:[op], session_revoked} |
+| POST /events/{id}/feedback | {verdict:"false_positive"/"confirmed"} -> 204 (admin) |
+| POST /sessions/{session_ref}/revoke, /unblock; POST /users/{user_id}/unblock | {reason} -> 204 (admin) |
+| POST /specs | multipart `file` (max 1 MB, no remote $ref) -> {added:[],changed:[],removed:[]} (admin) |
+| GET /access-rules | {version, items:[row + {id:int, change}]} |
+| PATCH /access-rules/{id} | {version, roles?, sensitivity?, object_refs?, creates?, prev_step?, admin_any_object?, rate_limit_per_min?} -> row; 409 if stale |
+| POST /access-rules/approve | {version, ids:[int]} -> {applied:bool} |
+| POST /ownership/import | {objects:[{type,id,owner}], accounts:[{email,user_id}]} -> {imported,rejected:[{id,why}]}; company = session |
+| GET /learning; POST /learning/train | {status:"not_trained"/"training"/"ready", trained_at, data_hash, counts} |
+| GET /settings; PUT /settings/mode | {mode, all_approved}; {mode} -> same; block with unapproved rows is 409 |
+| GET /audit?before=&limit=50 | {items:[{ts,actor,action,target,detail}], next} |
+| GET /rate-limits/missing | {items:[operation]} (later) |
+
+Repeated denials of one kind by one user are grouped (`count`), e.g. ID enumeration. All event strings are
+attacker-influenced: render as text only.
+
+## 12. Check interface
+See `gateway/checks/__init__.py` and `gateway/context.py`. Pipeline order: hygiene, route, token, revocation, risk,
+role, ownership, otp, payment, coupon, sequence. A check that raises or times out fails closed (503); only a public
+`public_read` GET with no object ref passes, flagged. Alert mode turns blocks into `would_block`, except
+`always=True` (bad request, token, webhook signature, manual revoke or lock, check failure).
+Unknown company (no token, unknown account) is treated as block mode.

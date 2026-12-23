@@ -1,0 +1,61 @@
+name: horkos
+
+x-app: &app
+  restart: unless-stopped
+  security_opt: ["no-new-privileges:true"]
+
+services:
+  init:
+    build: { context: ., dockerfile: common/Dockerfile }
+    volumes: ["./secrets:/secrets"]
+    network_mode: none
+
+  redis:
+    <<: *app
+    image: redis:7-alpine
+    command: ["sh", "-c", 'exec redis-server --requirepass "$$(cat /run/horkos/redis_password)" --appendonly yes --appendfsync everysec --maxmemory-policy noeviction']
+    volumes: ["./secrets/redis:/run/horkos:ro", "redis_data:/data"]
+    networks: [internal]
+    depends_on: { init: { condition: service_completed_successfully } }
+
+  demo_api:
+    <<: *app
+    build: { context: ., dockerfile: demo_api/Dockerfile }
+    environment: { PAYMENT_URL: "http://payment_fake:8000", DEMO_TEST_ENDPOINTS: "1" }
+    volumes: ["./secrets/demo_api:/run/horkos:ro"]
+    networks: [internal]
+    depends_on: { init: { condition: service_completed_successfully } }
+
+  payment_fake:
+    <<: *app
+    build: { context: ., dockerfile: payment_fake/Dockerfile }
+    environment: { WEBHOOK_URL: "http://gateway:8000/webhooks/payment" }
+    volumes: ["./secrets/payment_fake:/run/horkos:ro"]
+    networks: [internal]
+    depends_on: { init: { condition: service_completed_successfully } }
+
+  gateway:
+    <<: *app
+    build: { context: ., dockerfile: gateway/Dockerfile }
+    environment: { UPSTREAM_URL: "http://demo_api:8000", REDIS_HOST: redis, HORKOS_CHECK_TIMEOUT_MS: "50" }
+    volumes: ["./secrets/gateway:/run/horkos:ro"]
+    ports: ["127.0.0.1:${HORKOS_GATEWAY_PORT:-8080}:8000"]
+    networks: [internal, edge]
+    depends_on: [redis, demo_api]
+
+  admin:
+    <<: *app
+    build: { context: ., dockerfile: admin/Dockerfile }
+    environment: { REDIS_HOST: redis, HORKOS_DB: /data/horkos.db }
+    volumes: ["./secrets/admin:/run/horkos:ro", "admin_data:/data"]
+    ports: ["127.0.0.1:${HORKOS_DASHBOARD_PORT:-8081}:8000"]
+    networks: [internal, edge]
+    depends_on: [redis]
+
+networks:
+  internal: { internal: true }
+  edge: {}
+
+volumes:
+  redis_data: {}
+  admin_data: {}

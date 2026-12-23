@@ -1,0 +1,7 @@
+-r gateway/requirements.txt
+-r admin/requirements.txt
+-r demo_api/requirements.txt
+pytest==9.2.0
+pytest-asyncio==1.5.0
+fakeredis==2.42.0
+lupa==2.9

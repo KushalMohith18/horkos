@@ -1,0 +1,40 @@
+"""HMAC signatures: gateway to backend, and payment provider to gateway."""
+import hashlib
+import hmac
+import time
+
+WINDOW_S = 30
+TS_HEADER = "x-horkos-timestamp"
+SIG_HEADER = "x-horkos-signature"
+PAY_TS_HEADER = "x-payment-timestamp"
+PAY_SIG_HEADER = "x-payment-signature"
+
+
+def _mac(secret: bytes, message: bytes) -> str:
+    return hmac.new(secret, message, hashlib.sha256).hexdigest()
+
+
+def _fresh(ts: str) -> bool:
+    try:
+        return abs(time.time() - int(ts)) <= WINDOW_S
+    except (TypeError, ValueError):
+        return False
+
+
+def gateway_signature(secret: bytes, ts: str, method: str, path: str, query: str, authorization: str, body: bytes) -> str:
+    message = "\n".join([ts, method.upper(), path, query, authorization, hashlib.sha256(body).hexdigest()])
+    return _mac(secret, message.encode())
+
+
+def verify_gateway(secret: bytes, sig: str, ts: str, method: str, path: str, query: str, authorization: str, body: bytes) -> bool:
+    if not sig or not _fresh(ts):
+        return False
+    return hmac.compare_digest(sig, gateway_signature(secret, ts, method, path, query, authorization, body))
+
+
+def webhook_signature(secret: bytes, ts: str, body: bytes) -> str:
+    return _mac(secret, ts.encode() + b"." + body)
+
+
+def verify_webhook(secret: bytes, sig: str, ts: str, body: bytes) -> bool:
+    return bool(sig) and _fresh(ts) and hmac.compare_digest(sig, webhook_signature(secret, ts, body))
