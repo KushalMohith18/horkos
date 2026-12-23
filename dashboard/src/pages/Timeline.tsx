@@ -157,7 +157,10 @@ export default function Timeline({ me }: { me: Me }) {
   // Bumped on every filter change so a late "Load older" answer is dropped.
   const filterGen = useRef(0);
 
-  const liveItems = events.data?.items ?? [];
+  // Rows fetched under a previous filter are never shown (or frozen) under the new one.
+  const current = events.data?.filters === filters ? events.data : null;
+  const loaded = current !== null;
+  const liveItems = current?.items ?? [];
   const liveRef = useRef(liveItems);
   liveRef.current = liveItems;
 
@@ -165,12 +168,9 @@ export default function Timeline({ me }: { me: Me }) {
 
   // Freeze the visible rows while the user is in the table or has loaded older rows.
   useEffect(() => {
-    if (holding) {
-      setFrozen((prev) => prev ?? liveRef.current);
-    } else {
-      setFrozen(null);
-    }
-  }, [holding]);
+    if (!holding) setFrozen(null);
+    else if (loaded) setFrozen((prev) => prev ?? liveRef.current);
+  }, [holding, loaded]);
 
   // A filter change starts a fresh list.
   const firstRun = useRef(true);
@@ -190,7 +190,7 @@ export default function Timeline({ me }: { me: Me }) {
   }, [decision, user]);
 
   // The first cursor is only valid once the list on screen belongs to the current filter.
-  const firstCursor = events.data?.filters === filters ? events.data.next : null;
+  const firstCursor = current?.next ?? null;
   const cursor = olderCursor !== undefined ? olderCursor : firstCursor;
 
   const visible = useMemo(() => {
@@ -223,9 +223,11 @@ export default function Timeline({ me }: { me: Me }) {
   }
 
   const filtersActive = decision !== "" || user.trim() !== "";
-  const eventsFailed = events.error != null && events.data == null;
-  const eventsStale =
-    (events.error != null && events.data != null) || (timeline.error != null && timeline.data != null);
+  const eventsFailed = events.error != null && current == null;
+  // Report the age of the oldest data whose refresh is failing, not of a poll that still works.
+  const staleSince = [events, timeline, summary].flatMap((p) =>
+    p.error != null && p.updatedAt != null ? [p.updatedAt] : [],
+  );
 
   return (
     <section aria-labelledby="timeline-title" className="page">
@@ -242,9 +244,9 @@ export default function Timeline({ me }: { me: Me }) {
         </p>
       ) : null}
 
-      {(eventsStale || (summary.error != null && summary.data != null)) && (
+      {staleSince.length > 0 && (
         <p className="banner" role="status">
-          Connection lost. Showing data from {formatTime(Math.floor((events.updatedAt ?? summary.updatedAt ?? Date.now()) / 1000))}.
+          Connection lost. Showing data from {formatTime(Math.floor(Math.min(...staleSince) / 1000))}.
         </p>
       )}
 
@@ -276,7 +278,7 @@ export default function Timeline({ me }: { me: Me }) {
             </button>
           </p>
         ) : (
-          <p role="status">Loading chart...</p>
+          <Skeleton label="Loading chart..." />
         )}
       </div>
 
@@ -325,7 +327,7 @@ export default function Timeline({ me }: { me: Me }) {
               Retry
             </button>
           </p>
-        ) : events.data == null ? (
+        ) : current == null ? (
           <Skeleton label="Loading events..." />
         ) : visible.length === 0 ? (
           <div>

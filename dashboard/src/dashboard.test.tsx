@@ -8,6 +8,7 @@ import Audit from "./pages/Audit";
 import Timeline from "./pages/Timeline";
 import { api } from "./api";
 import { usePoll } from "./usePoll";
+import { formatTime } from "./types";
 
 type Handler = (method: string, path: string) => unknown;
 let handler: Handler;
@@ -21,7 +22,7 @@ const event = (id: string) => ({
 });
 const rule = (extra = {}) => ({
   id: 1, operation: "GET /x", method: "GET", path: "/x", public: false, flow: null, roles: ["customer"],
-  sensitivity: "normal", object_refs: [], creates: null, prev_step: "GET /cart", admin_any_object: false,
+  sensitivity: "normal", object_refs: [], creates: { type: "order", response_field: "id" }, prev_step: "GET /cart", admin_any_object: false,
   rate_limit_per_min: 10, approved: true, change: null, ...extra,
 });
 
@@ -161,11 +162,40 @@ test("3: a late 'Load older' answer for the old filter is dropped", async () => 
   expect(button("Load older").disabled).toBe(false);
 });
 
+test("3: rows of the old filter are not shown or frozen under a new one", async () => {
+  let answer!: (body: unknown) => void;
+  handler = timelineHandler((path) =>
+    path.includes("decision=") ? new Promise((done) => (answer = done)) : { items: [event("old")], next: null },
+  );
+  await show(<Timeline me={admin} />);
+  await type(host.querySelector("select")!, "block");
+  expect(host.querySelector("tbody")).toBeNull();
+  await act(async () => answer({ items: [event("new")], next: null }));
+  await tick();
+  expect(host.querySelector("tbody")!.textContent).toContain("new");
+  expect(host.querySelector("tbody")!.textContent).not.toContain("old");
+});
+
+test("1: a failing chart reports the age of the chart, not of the events", async () => {
+  vi.setSystemTime(new Date(2026, 0, 1, 10, 0, 0));
+  let down = false;
+  handler = (_, path) => {
+    if (path.startsWith("/summary")) return never();
+    if (path.startsWith("/timeline")) return down ? new Response("{}", { status: 500 }) : { buckets: [] };
+    return { items: [], next: null };
+  };
+  await show(<Timeline me={admin} />);
+  down = true;
+  await tick(60_000);
+  expect(host.textContent).toContain(`Showing data from ${formatTime(new Date(2026, 0, 1, 10, 0, 0).getTime() / 1000)}.`);
+});
+
 test.each([
   ["rate limit raised", 'input[type="number"]', "11", true],
   ["previous step cleared", 'input[maxlength="200"]', "", true],
   ["previous step changed", 'input[maxlength="200"]', "GET /y", true],
   ["rate limit lowered", 'input[type="number"]', "9", false],
+  ["creates cleared", 'select[id$="-creates"]', "", true],
 ])("4: %s", async (_, selector, value, asks) => {
   handler = () => ({ version: 1, items: [rule()] });
   await show(<AccessTable me={admin} />);

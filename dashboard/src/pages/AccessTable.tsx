@@ -47,6 +47,7 @@ function weakens(orig: AccessItem, d: Draft): boolean {
     d.roles.some((role) => !orig.roles.includes(role)) ||
     Number(d.rate_limit_per_min) > orig.rate_limit_per_min ||
     (!!orig.prev_step && d.prev_step?.trim() !== orig.prev_step) ||
+    (!!orig.creates && d.creates !== orig.creates.type) ||
     orig.object_refs.some((o) => !kept.has(refKey(o)))
   );
 }
