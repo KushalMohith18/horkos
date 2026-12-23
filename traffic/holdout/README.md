@@ -9,5 +9,9 @@ Run once on the frozen build, on a freshly seeded stack (attacks delete and chan
     .venv/Scripts/python -m traffic.holdout.run
 Record the output unchanged in RESULT.txt. Any later fix means the number is no longer independent.
 
-Not modelled: "shared IP" (all traffic comes from one host, and the gateway does not forward client IPs).
+Judging: every attack first needs the attacker's own `GET /orders` to return 200. 503 or no answer is reported as
+`unavailable`, not as stopped. Coupon attacks use a fresh code per attack (`POST /admin/coupons`).
+
+Shared IP: all sessions come from one host, so every normal session shares one source address. Traffic from many
+addresses is not modelled. If auto-revoke locks a user, that user's later cases show as `setup_failed`.
 Also: the admin dashboard on port 8081 is not part of this set.

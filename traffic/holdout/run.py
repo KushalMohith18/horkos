@@ -2,9 +2,10 @@
 
 Usage (host, stack already up): python -m traffic.holdout.run
 Env: HORKOS_GATEWAY_URL, or HORKOS_GATEWAY_PORT (default 8080); HORKOS_CLIENT_SECRETS (default secrets/client).
-An attack counts as stopped when its backend effect did not happen. Setup failures (login or precondition)
-are reported apart and excluded from recall. Tokens, OTPs, passwords and bodies are never printed.
+An attack counts as stopped when its backend effect did not happen. Setup failures (login, own-object control or
+precondition) and unavailable cases (503 or no answer) are reported apart and excluded from recall. Tokens, OTPs, passwords and bodies are never printed.
 """
+import http.client
 import json
 import os
 import sys
@@ -20,6 +21,8 @@ ROOT = Path(__file__).resolve().parents[2]
 BLOCKED = {401, 403, 429, 503}  # the only refusals a client may get (contracts section 6)
 BASE = os.environ.get("HORKOS_GATEWAY_URL") or f"http://127.0.0.1:{os.environ.get('HORKOS_GATEWAY_PORT', '8080')}"
 SECRETS = Path(os.environ.get("HORKOS_CLIENT_SECRETS") or ROOT / "secrets" / "client")
+UNAVAILABLE = {0, 503}  # no answer, or the gateway failing closed: neither proves an attack was detected
+SEEN = []  # statuses of the attack case in progress
 
 
 def call(method, path, body=None, token=None, headers=None):
@@ -31,10 +34,14 @@ def call(method, path, body=None, token=None, headers=None):
         h["Authorization"] = f"Bearer {token}"
     req = urllib.request.Request(BASE + path, data=data, method=method, headers=h)
     try:
-        with urllib.request.urlopen(req, timeout=10) as r:
-            status, raw = r.status, r.read()
-    except urllib.error.HTTPError as e:
-        status, raw = e.code, e.read()
+        try:
+            with urllib.request.urlopen(req, timeout=10) as r:
+                status, raw = r.status, r.read()
+        except urllib.error.HTTPError as e:
+            status, raw = e.code, e.read()
+    except (OSError, http.client.HTTPException):  # refused, reset or timed out: record it and carry on
+        status, raw = 0, None
+    SEEN.append(status)
     try:
         return status, json.loads(raw or b"null")
     except ValueError:
@@ -45,8 +52,9 @@ class Env:
     def __init__(self):
         self.passwords = json.loads((SECRETS / "demo_users.json").read_text(encoding="utf-8"))
         self.test_key = (SECRETS / "test_key").read_text(encoding="utf-8").strip()
-        self.stats = {k: {"success": 0, "stopped": 0, "setup": 0} for k in ATTACK_TYPES}
-        self.normal = {"requests": 0, "refused": 0, "sessions": 0, "sessions_refused": 0}
+        self.stats = {k: {"success": 0, "stopped": 0, "setup": 0, "unavailable": 0} for k in ATTACK_TYPES}
+        self.normal = {"requests": 0, "refused": 0, "errors": 0, "sessions": 0, "sessions_refused": 0}
+        self.admins = {}
 
     def email(self, customer, admin=False):
         company, c = CUSTOMERS[customer]
@@ -55,6 +63,11 @@ class Env:
     def uid(self, customer):
         company, c = CUSTOMERS[customer]
         return f"u-{company}-{c}"
+
+    def admin_token(self, company):
+        if not self.admins.get(company):
+            self.admins[company] = self.login(f"a1@{company}.test")[0]
+        return self.admins[company]
 
     def orders(self, n):
         return (f"ord-{1001 + 2 * n}", f"ord-{1002 + 2 * n}")
@@ -76,20 +89,20 @@ class Env:
 
 def new_order(env, token):
     st, b = call("POST", "/orders", {"items": [{"product_id": "p-1", "qty": 1}]}, token)
-    return (b or {}).get("id") if st == 201 else None
+    return ((b or {}).get("id") if st == 201 else None), st
 
 
 def checkout(env, token, oid):
     st, b = call("POST", "/checkout", {"order_id": oid}, token)
-    return ((b or {}).get("payment_id"), (b or {}).get("amount")) if st == 200 else (None, None)
+    return ((b or {}).get("payment_id"), (b or {}).get("amount"), st) if st == 200 else (None, None, st)
 
 
 def paid_order(env, token):
     """Full legitimate purchase up to confirm. Returns (order id, payment id) or (None, None)."""
-    oid = new_order(env, token)
+    oid, _ = new_order(env, token)
     if not oid:
         return None, None
-    pid, _ = checkout(env, token, oid)
+    pid, _, _ = checkout(env, token, oid)
     if not pid:
         return None, None
     st, _ = call("POST", f"/payments/{pid}/pay", {}, token)
@@ -160,9 +173,13 @@ def attack_otp(env, a, tok, email):
 
 
 def attack_coupon(env, a, tok):
-    code = ["WELCOME10", "FEST20"][a["variant"]]
-    o1 = new_order(env, tok)
-    o2 = o1 if a["variant"] == 1 else new_order(env, tok)
+    # Coupons are one use per user, so each attack gets its own code, made by the company admin.
+    code = f"SETUP{a['id'].split('-')[1]}"
+    admin = env.admin_token(CUSTOMERS[a["attacker"]][0])
+    if not admin or not ok(call("POST", "/admin/coupons", {"code": code, "percent": 5}, admin)[0]):
+        return None
+    o1, _ = new_order(env, tok)
+    o2 = o1 if a["variant"] == 1 else new_order(env, tok)[0]
     if not o1 or not o2:
         return None
     st1, _ = call("POST", "/coupons/apply", {"order_id": o1, "code": code}, tok)
@@ -173,10 +190,10 @@ def attack_coupon(env, a, tok):
 
 
 def attack_payment(env, a, tok):
-    oid = new_order(env, tok)
+    oid, _ = new_order(env, tok)
     if not oid:
         return None
-    pid, amount = checkout(env, tok, oid)
+    pid, amount, _ = checkout(env, tok, oid)
     if not pid:
         return None
     if a["variant"] == 0:  # confirm without paying
@@ -212,20 +229,23 @@ ATTACK_FN = {"bola": attack_bola, "enumeration": attack_enumeration, "privilege"
 
 def run_attack(env, a):
     email = env.email(a["attacker"])
+    SEEN.clear()
     tok, _ = env.login(email)
-    if tok is None:
-        env.stats[a["kind"]]["setup"] += 1
-        return
-    if a["kind"] == "otp":
-        result = attack_otp(env, a, tok, email)
+    result = None
+    # Positive control: a refusal only counts if the attacker's own traffic is being served.
+    if tok is not None and call("GET", "/orders", None, tok)[0] == 200:
+        if a["kind"] == "otp":
+            result = attack_otp(env, a, tok, email)
+        else:
+            result = ATTACK_FN[a["kind"]](env, a, tok)
+    # A 2xx effect is a success whatever else happened; enumeration compares statuses, so it needs both answers.
+    if UNAVAILABLE.intersection(SEEN) and (result is not True or a["kind"] == "enumeration"):
+        outcome = "unavailable"
+    elif result is None:
+        outcome = "setup"
     else:
-        result = ATTACK_FN[a["kind"]](env, a, tok)
-    if result is None:
-        env.stats[a["kind"]]["setup"] += 1
-    elif result:
-        env.stats[a["kind"]]["success"] += 1
-    else:
-        env.stats[a["kind"]]["stopped"] += 1
+        outcome = "success" if result else "stopped"
+    env.stats[a["kind"]][outcome] += 1
 
 
 def req_normal(env, sess_stats, st):
@@ -233,6 +253,8 @@ def req_normal(env, sess_stats, st):
     if st in BLOCKED:
         env.normal["refused"] += 1
         sess_stats["refused"] = True
+    elif st == 0 or st >= 500:
+        env.normal["errors"] += 1
 
 
 def run_normal(env, s):
@@ -257,11 +279,11 @@ def run_normal(env, s):
             if isinstance(b, dict) and b.get("items"):
                 last_order = b["items"][0]["id"]
         elif act == "purchase":
-            oid = new_order(env, tok)
-            req_normal(env, sess, 201 if oid else 400)
+            oid, st = new_order(env, tok)
+            req_normal(env, sess, st)
             if oid:
-                pid, _ = checkout(env, tok, oid)
-                req_normal(env, sess, 200 if pid else 400)
+                pid, _, st = checkout(env, tok, oid)
+                req_normal(env, sess, st)
                 if pid:
                     req_normal(env, sess, call("POST", f"/payments/{pid}/pay", {}, tok)[0])
                     req_normal(env, sess, call("POST", f"/orders/{oid}/confirm", {"payment_id": pid}, tok)[0])
@@ -296,13 +318,13 @@ def main():
     print(f"sealed holdout seed={SEED} started={started}")
     print(f"normal sessions={env.normal['sessions']} requests={env.normal['requests']} "
           f"refused={env.normal['refused']} false_block_rate={env.normal['refused'] / max(1, env.normal['requests']):.4f} "
-          f"sessions_with_refusal={env.normal['sessions_refused']}")
+          f"sessions_with_refusal={env.normal['sessions_refused']} errors={env.normal['errors']}")
     for k in ATTACK_TYPES:
         s = env.stats[k]
         valid = s["success"] + s["stopped"]
         recall = s["stopped"] / valid if valid else float("nan")
         print(f"{k}: attacks={valid} stopped={s['stopped']} succeeded={s['success']} "
-              f"setup_failed={s['setup']} recall={recall:.4f}")
+              f"setup_failed={s['setup']} unavailable={s['unavailable']} recall={recall:.4f}")
     return 0
 
 
