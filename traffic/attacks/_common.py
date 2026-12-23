@@ -44,11 +44,13 @@ class Resp:
 class Api:
     """HTTP client to the gateway. `request` counts attack attempts; `probe` is for setup and owner re-reads."""
 
+    # Shared by every attack: the admin API allows only 5 logins per account and minute.
+    _dashboards: dict[str, httpx.Client] = {}
+
     def __init__(self, base_url: str | None = None):
         port = os.environ.get("HORKOS_GATEWAY_PORT", "8080")
         self.http = httpx.Client(base_url=base_url or f"http://127.0.0.1:{port}", timeout=10.0)
         self.attempts = 0
-        self._dashboards: dict[str, httpx.Client] = {}
         self._lock = threading.Lock()
 
     def request(self, method, path, token=None, json=None, headers=None) -> Resp:
@@ -72,7 +74,7 @@ class Api:
 
 
     def dashboard(self, username: str) -> httpx.Client:
-        if username not in self._dashboards:     # admin logins are rate limited: one per account and run
+        if username not in self._dashboards:
             self._dashboards[username] = client.dashboard_login(username)
         return self._dashboards[username]
 
@@ -87,21 +89,20 @@ class Api:
         if response.status_code != 404:          # 404: no events yet for this user, so nothing to clear
             client.check(response, "POST /users/{id}/unblock")
 
-    def mark(self, company: str) -> dict[str, int]:
-        return {e["id"]: e.get("count", 1) for e in self.events(company)}
+    def mark(self, company: str) -> set[str]:
+        return {e["id"] for e in self.events(company)}
 
-    def reasons(self, company: str, user_id: str | None, mark: dict[str, int], expected: set[str]) -> set[str]:
-        """Reason codes of events newer than `mark` for this user (or anonymous). Waits for an expected one.
-        A repeated denial is grouped into its old row (contracts.md section 11), so a higher count is new too."""
+    def reasons(self, company: str, user_id: str | None, mark: set[str], expected: set[str]) -> set[str]:
+        """Reason codes of events newer than `mark` for this user (or anonymous). Waits for an expected one."""
         deadline = time.monotonic() + EVENT_WAIT_S
         while True:
-            seen = {code for e in self.events(company) if e.get("count", 1) > mark.get(e["id"], 0) and e["user_id"] in (user_id, None)
+            seen = {code for e in self.events(company) if e["id"] not in mark and e["user_id"] in (user_id, None)
                     for code in e["reasons"]}
             if seen & expected or time.monotonic() >= deadline:
                 return seen
             time.sleep(0.2)
 
-    def stopped(self, mark: dict[str, int], user_id: str, expected: set[str], refused: bool) -> bool:
+    def stopped(self, mark: set[str], user_id: str, expected: set[str], refused: bool) -> bool:
         return refused and bool(self.reasons(COMPANY[user_id], user_id, mark, expected) & expected)
 
 

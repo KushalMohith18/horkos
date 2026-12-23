@@ -133,20 +133,26 @@ def test_admin_api_reasons_skip_old_events_and_release_tolerates_only_unknown_us
             return httpx.Response(statuses.pop(0))
         return httpx.Response(200, json={"items": items})
 
-    monkeypatch.setattr(_common.client, "dashboard_login",
-                        lambda name: httpx.Client(transport=httpx.MockTransport(handle), base_url="http://admin"))
+    logins = []
+
+    def dashboard_login(name):
+        logins.append(name)
+        return httpx.Client(transport=httpx.MockTransport(handle), base_url="http://admin")
+
+    monkeypatch.setattr(_common.client, "dashboard_login", dashboard_login)
+    monkeypatch.setattr(_common.Api, "_dashboards", {})
     monkeypatch.setattr(_common, "EVENT_WAIT_S", 0)
     api = _common.Api()
     mark = api.mark("acme")
     items += [{"id": "2", "user_id": None, "reasons": ["OTP_LOCKED"]},
               {"id": "3", "user_id": "u-acme-c1", "reasons": ["ROLE_DENIED"]}]
     assert api.reasons("acme", "u-acme-c2", mark, {"NOT_OWNER"}) == {"OTP_LOCKED"}
-    items[0]["count"] = 2                               # the same denial again, grouped into the old row
-    assert api.reasons("acme", "u-acme-c2", mark, {"NOT_OWNER"}) == {"NOT_OWNER", "OTP_LOCKED"}
     api.release("u-acme-c2")
     api.release("u-acme-c2")
     with pytest.raises(_common.client.ApiError):
         api.release("u-acme-c2")
+    _common.Api().events("acme")                        # another attack reuses the login
+    assert logins == ["acme-viewer", "acme-admin"]
 
 
 @pytest.mark.parametrize("module", ["", *(f".{n}" for n in NAMES)])
