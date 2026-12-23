@@ -3,8 +3,10 @@
 Scans git-tracked files, or stdin with --logs (e.g. `docker compose logs | python tools/secret_scan.py --logs`).
 Also flags any line that contains a value from the local secrets/ directory (never printed).
 Prints file and line number only, never the matched text. Exit 0 clean, 1 a hit, 2 the scan could not run.
+Without secrets/ the known-value check is skipped with a warning; with --logs that is exit 2, not clean.
 """
 import argparse
+import hashlib
 import json
 import re
 import subprocess
@@ -21,6 +23,26 @@ PATTERNS = {
     "long-hex": re.compile(r"\b[0-9a-fA-F]{40,}\b"),
 }
 MIN_VALUE = 16          # generated secrets are at least 16 characters; shorter strings give false hits
+CHECKSUM_LINE = re.compile(r"([0-9a-f]{64}) [ *]([\w.-]+)")
+
+
+def decode(data: bytes) -> str:
+    """Dropping NULs makes UTF-16 and UTF-32 text (and strings inside binaries) readable to the patterns."""
+    return data.replace(b"\0", b"").decode("utf-8", "replace")
+
+
+def checksum_lines(path: Path, text: str) -> set[int]:
+    """Lines of a SHA256 manifest whose digest really is that of the named file next to it: not secrets."""
+    lines: set[int] = set()
+    if path.name != "SHA256":
+        return lines
+    for number, line in enumerate(text.splitlines(), 1):
+        match = CHECKSUM_LINE.fullmatch(line)
+        if match:
+            target = path.parent / match[2]
+            if target.is_file() and hashlib.sha256(target.read_bytes()).hexdigest() == match[1]:
+                lines.add(number)
+    return lines
 
 
 def _json_leaves(node, out: list[str]) -> None:
@@ -42,7 +64,7 @@ def secret_values(root: Path) -> list[str]:
     for f in base.rglob("*"):
         if not f.is_file():
             continue
-        text = f.read_text(encoding="utf-8", errors="replace")
+        text = decode(f.read_bytes()).lstrip("\ufffd")
         found: list[str] = []
         if f.suffix == ".json":
             try:
@@ -55,11 +77,11 @@ def secret_values(root: Path) -> list[str]:
     return values
 
 
-def scan_text(name: str, text: str, values: list[str]) -> list[str]:
+def scan_text(name: str, text: str, values: list[str], checksums: set[int] = frozenset()) -> list[str]:
     hits = []
     for number, line in enumerate(text.splitlines(), 1):
         for rule, pattern in PATTERNS.items():
-            if pattern.search(line):
+            if pattern.search(line) and not (rule == "long-hex" and number in checksums):
                 hits.append(f"{name}:{number}: {rule}")
         if any(v in line for v in values):
             hits.append(f"{name}:{number}: known-secret-value")
@@ -79,21 +101,23 @@ def main(argv: list[str] | None = None) -> int:
     root = Path(args.root).resolve()
     try:
         values = secret_values(root)
+        if not values:
+            print("warning: no values found under secrets/, known-value check skipped", file=sys.stderr)
         if args.logs:
-            hits = scan_text("<stdin>", sys.stdin.read(), values)
+            hits = scan_text("<stdin>", decode(sys.stdin.buffer.read()), values)
         else:
             hits = []
             for path in tracked_files(root):
-                data = path.read_bytes()
-                if b"\0" in data[:8000]:
-                    continue
-                hits += scan_text(path.relative_to(root).as_posix(), data.decode("utf-8", "replace"), values)
+                text = decode(path.read_bytes())
+                hits += scan_text(path.relative_to(root).as_posix(), text, values, checksum_lines(path, text))
     except (subprocess.CalledProcessError, OSError) as exc:
         print(f"scan could not run: {type(exc).__name__}", file=sys.stderr)
         return 2
     for hit in hits:
         print(hit)
-    return 1 if hits else 0
+    if hits:
+        return 1
+    return 2 if args.logs and not values else 0
 
 
 if __name__ == "__main__":

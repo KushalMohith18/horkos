@@ -9,7 +9,7 @@ import httpx
 import pytest
 from fastapi.testclient import TestClient
 
-from common import keys, signing
+from common import init_secrets, keys, signing
 from common.rules import ObjectRef, Rule
 from demo_api.app import create_app as demo_app
 from gateway import checks as gateway_checks
@@ -21,23 +21,6 @@ PRODUCTS = Rule(operation="GET /products", method="GET", path="/products", publi
                 sensitivity="public_read", approved=True)
 ORDER = Rule(operation="GET /orders/{order_id}", method="GET", path="/orders/{order_id}", roles=["customer", "admin"],
              object_refs=[ObjectRef(type="order", location="path", name="order_id")], approved=True)
-INVOICE = Rule(operation="GET /invoices/{invoice_id}", method="GET", path="/invoices/{invoice_id}",
-               roles=["customer", "admin"], object_refs=[ObjectRef(type="invoice", location="path", name="invoice_id")],
-               approved=True)
-ACCOUNT = Rule(operation="GET /accounts/{account_id}", method="GET", path="/accounts/{account_id}",
-               roles=["customer", "admin"], object_refs=[ObjectRef(type="account", location="path", name="account_id")],
-               approved=True)
-PROFILE = Rule(operation="GET /users/{user_id}/profile", method="GET", path="/users/{user_id}/profile",
-               roles=["customer", "admin"], object_refs=[ObjectRef(type="user", location="path", name="user_id")],
-               approved=True)
-
-# Seed (docs/contracts.md section 3): globex c1 owns these; acme c1 must never see them.
-GLOBEX_OBJECTS = [
-    ("order", "/orders/ord-1005", ORDER, "ord-1005"),
-    ("invoice", "/invoices/inv-2005", INVOICE, "inv-2005"),
-    ("account", "/accounts/acc-3003", ACCOUNT, "acc-3003"),
-    ("user", "/users/u-globex-c1/profile", PROFILE, "u-globex-c1"),
-]
 
 
 def _events_text(redis_items) -> str:
@@ -121,39 +104,7 @@ def test_demo_api_has_no_published_port():
     assert "ports" not in block.group(1) and "ports" not in anchors
 
 
-# --- cross-company on every object type ----------------------------------------------------------------------------
-
-@pytest.mark.parametrize("kind,path,rule,object_id", GLOBEX_OBJECTS, ids=[g[0] for g in GLOBEX_OBJECTS])
-async def test_cross_company_object_is_refused_and_not_returned(client, publish, token, kind, path, rule, object_id):
-    await publish([rule], company="acme", mode="block")
-    response = await client.get(path, headers={"Authorization": f"Bearer {token(user='u-acme-c1')}"})
-    assert response.status_code in (403, 404)
-    assert object_id not in response.text and "globex" not in response.text
-
-
-# --- fail closed --------------------------------------------------------------------------------------------------
-
-class BrokenRedis:
-    """Every call fails the way a dropped connection does."""
-
-    def __getattr__(self, name):
-        async def down(*args, **kwargs):
-            raise ConnectionError("redis down")
-        return down
-
-
-async def test_redis_down_gives_503_for_logged_in_traffic(keypair, token, hmac_key, monkeypatch):
-    monkeypatch.setenv("HORKOS_CHECK_TIMEOUT_MS", "2000")
-    seen = []
-    upstream = httpx.AsyncClient(transport=httpx.MockTransport(lambda r: seen.append(r) or httpx.Response(200)),
-                                 base_url="http://demo_api")
-    app = gateway_app(redis=BrokenRedis(), upstream=upstream, public_key=keypair[1], hmac_key=hmac_key)
-    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://gateway") as c:
-        for path in ("/orders", "/orders/ord-1001", "/accounts/acc-3001"):
-            response = await c.get(path, headers={"Authorization": f"Bearer {token()}"})
-            assert response.status_code == 503, path
-    assert seen == []
-
+# --- fail closed (Redis down is in test_blockers.py) -----------------------------------------------------------------
 
 async def test_check_that_raises_gives_503_and_no_forward(upstream_log, publish, token, monkeypatch):
     client, seen = upstream_log
@@ -179,24 +130,39 @@ async def test_script_text_in_path_is_stored_as_unknown_operation(client, publis
 # --- admin API session rules (docs/contracts.md section 11) ----------------------------------------------------
 
 @pytest.fixture
-def admin(monkeypatch):
+def dashboard(monkeypatch, tmp_path, redis):
+    """Admin app with freshly generated dashboard users. Returns (client, {username: password})."""
+    init_secrets.main(tmp_path)
+    monkeypatch.setenv("HORKOS_SECRETS_DIR", str(tmp_path / "admin"))
+    monkeypatch.setenv("HORKOS_DB", str(tmp_path / "horkos.db"))
+    monkeypatch.setattr("redis.asyncio.from_url", lambda *args, **kwargs: redis)
     from admin.app import create_app as admin_app
-    return TestClient(admin_app())
+    users = json.loads((tmp_path / "client" / "dashboard_users.json").read_text(encoding="utf-8"))
+    # https: the session cookie is Secure, so a plain http client would never send it back.
+    return TestClient(admin_app(), base_url="https://testserver"), {u["username"]: u["password"] for u in users}
 
 
-def test_admin_write_without_session_is_401(admin):
-    response = admin.put("/admin/v1/settings/mode", json={"mode": "block"})
-    assert response.status_code == 401
+def _login(dashboard, username: str):
+    client, passwords = dashboard
+    response = client.post("/admin/v1/auth/login", json={"username": username, "password": passwords[username]})
+    assert response.status_code == 200, f"dashboard login returned {response.status_code}"
+    return client, response.json()["csrf_token"]
 
 
-def test_admin_read_without_session_is_401(admin):
-    assert admin.get("/admin/v1/summary").status_code == 401
+def test_admin_write_without_session_is_401(dashboard):
+    assert dashboard[0].put("/admin/v1/settings/mode", json={"mode": "block"}).status_code == 401
 
 
-def test_viewer_write_is_403_and_missing_csrf_is_403(admin):
-    login = admin.post("/admin/v1/auth/login", json={"username": "acme-viewer", "password": "x" * 16})
-    assert login.status_code == 200, "login is not implemented yet (returns 501)"
-    csrf = login.json()["csrf_token"]
-    assert admin.put("/admin/v1/settings/mode", json={"mode": "block"},
-                     headers={"X-CSRF-Token": csrf}).status_code == 403
-    assert admin.put("/admin/v1/settings/mode", json={"mode": "alert"}).status_code == 403
+def test_admin_read_without_session_is_401(dashboard):
+    assert dashboard[0].get("/admin/v1/summary").status_code == 401
+
+
+def test_viewer_write_is_403(dashboard):
+    client, csrf = _login(dashboard, "acme-viewer")
+    response = client.put("/admin/v1/settings/mode", json={"mode": "block"}, headers={"X-CSRF-Token": csrf})
+    assert response.status_code == 403
+
+
+def test_admin_write_without_csrf_is_403(dashboard):
+    client, _ = _login(dashboard, "acme-admin")
+    assert client.put("/admin/v1/settings/mode", json={"mode": "alert"}).status_code == 403

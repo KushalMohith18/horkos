@@ -24,10 +24,40 @@ async def test_spoofed_headers_do_not_change_a_public_read():
         assert response.status_code == 200 and response.json()["items"]
 
 
-async def test_demo_api_is_not_reachable_from_host():
-    async with httpx.AsyncClient(timeout=3) as c:
-        with pytest.raises(httpx.TransportError):
-            await c.get("http://127.0.0.1:8000/products")
+def compose(*args: str) -> str:
+    done = subprocess.run(["docker", "compose", *args], cwd=REPO, capture_output=True, text=True, timeout=120)
+    assert done.returncode == 0, f"docker compose {args[0]} failed"
+    return done.stdout
+
+
+def published_ports(service: str) -> str:
+    """Host ports of the running container, as `docker port` lists them. Empty means not published."""
+    container = compose("ps", "-q", service).strip()
+    assert container, f"{service} is not running"
+    done = subprocess.run(["docker", "port", container], capture_output=True, text=True, timeout=30)
+    assert done.returncode == 0, "docker port failed"
+    return done.stdout.strip()
+
+
+def test_demo_api_is_not_reachable_from_host():
+    assert published_ports("demo_api") == ""
+
+
+async def test_redis_stopped_refuses_logged_in_traffic():
+    from traffic.holdout.run import Env
+    token, status = Env().login("c1@acme.test")
+    assert token, f"login failed with {status}"
+    requests = [("GET", "/orders", None), ("POST", "/checkout", {"order_id": "ord-1001"}),
+                ("POST", "/payments/pay-1/pay", {}), ("POST", "/coupons/apply", {"order_id": "ord-1001", "code": "FEST20"}),
+                ("PATCH", "/admin/users/u-acme-c2/role", {"role": "admin"})]
+    compose("stop", "redis")
+    try:
+        async with httpx.AsyncClient(base_url=GATEWAY, timeout=20,
+                                     headers={"Authorization": f"Bearer {token}"}) as c:
+            for method, path, body in requests:
+                assert (await c.request(method, path, json=body)).status_code == 503, path
+    finally:
+        compose("start", "redis")
 
 
 def test_container_logs_contain_no_secret_material():

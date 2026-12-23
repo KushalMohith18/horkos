@@ -1,4 +1,5 @@
 """tools/secret_scan.py: planted secrets are caught, the output never shows the value, the repository is clean."""
+import hashlib
 import json
 import subprocess
 import sys
@@ -66,7 +67,43 @@ def test_logs_on_stdin_fail_on_a_token_and_pass_when_clean(repo):
     bad = scan(repo, "--logs", stdin=f"gateway ok\nAuthorization leaked {GITHUB_TOKEN}\n")
     assert bad.returncode == 1 and "<stdin>:2: github-token" in bad.stdout
     assert GITHUB_TOKEN not in bad.stdout
+    plant_secret(repo)
     assert scan(repo, "--logs", stdin="gateway ok\n").returncode == 0
+
+
+def plant_secret(repo: Path) -> None:
+    (repo / "secrets" / "client").mkdir(parents=True, exist_ok=True)
+    (repo / "secrets" / "client" / "test_key").write_text(SECRET_VALUE, encoding="utf-8")
+
+
+@pytest.mark.parametrize("encoding", ["utf-16", "utf-16-le", "utf-16-be", "utf-32"])
+def test_wide_encoded_file_is_scanned(repo, encoding):
+    path = repo / "dump.txt"
+    path.write_bytes(f"token {GITHUB_TOKEN}\n".encode(encoding))
+    subprocess.run(["git", "-C", str(repo), "add", "dump.txt"], check=True)
+    result = scan(repo)
+    assert result.returncode == 1 and "dump.txt:1: github-token" in result.stdout
+
+
+def test_missing_secrets_is_reported_and_logs_do_not_pass(repo):
+    track(repo, "src/app.py", "print('hello')\n")
+    tracked = scan(repo)
+    assert tracked.returncode == 0 and "known-value check skipped" in tracked.stderr
+    logs = scan(repo, "--logs", stdin="gateway ok\n")
+    assert logs.returncode == 2 and "known-value check skipped" in logs.stderr
+
+
+def test_checksum_manifest_passes_only_for_the_real_digest(repo):
+    track(repo, "set/run.py", "print(1)\n")
+    digest = hashlib.sha256((repo / "set" / "run.py").read_bytes()).hexdigest()
+    track(repo, "set/SHA256", f"{digest} *run.py\n")
+    assert scan(repo).returncode == 0
+    track(repo, "set/SHA256", f"{digest} *run.py\n{'ab' * 32} *run.py\n")
+    result = scan(repo)
+    assert result.returncode == 1
+    assert "set/SHA256:2: long-hex" in result.stdout and "SHA256:1:" not in result.stdout
+    track(repo, "notes.txt", f"{digest} *run.py\n")
+    assert "notes.txt:1: long-hex" in scan(repo).stdout
 
 
 def test_not_a_git_repository_exits_two(tmp_path):

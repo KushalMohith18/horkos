@@ -12,7 +12,7 @@ import httpx
 import jwt
 import pytest
 
-from common import config, keys
+from common import config, keys, seed
 from common.init_secrets import _keypair
 from common.rules import Rule
 from demo_api.app import create_app as demo_app
@@ -52,6 +52,17 @@ def token(keypair):
                   "company": company, "role": role, "sid": uuid.uuid4().hex, "jti": uuid.uuid4().hex, **extra}
         return jwt.encode(claims, key or keypair[0], algorithm=config.JWT_ALG)
     return make
+
+
+@pytest.fixture
+async def seed_ownership(redis):
+    """The records POST /admin/v1/ownership/import writes, for both companies."""
+    for company in seed.COMPANIES:
+        data = seed.ownership_import(company)
+        for o in data["objects"]:
+            await redis.hset(keys.owner(o["type"], o["id"]), mapping={"company": company, "owner": o["owner"]})
+        for a in data["accounts"]:
+            await redis.hset(keys.account(a["email"]), mapping={"company": company, "user_id": a["user_id"]})
 
 
 @pytest.fixture
