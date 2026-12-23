@@ -164,7 +164,9 @@ class BrokenRedis:
 @pytest.mark.parametrize("store", ["broken-client", "nothing-listening"])
 async def test_redis_down_gives_503_for_reads_and_sensitive_writes(store, keypair, token, hmac_key, monkeypatch):
     monkeypatch.setenv("HORKOS_CHECK_TIMEOUT_MS", "2000")
-    down = BrokenRedis() if store == "broken-client" else aioredis.Redis(port=1, socket_connect_timeout=0.2)
+    # Built like the gateway's own client, against a port with no server.
+    down = BrokenRedis() if store == "broken-client" else aioredis.Redis.from_url(
+        "redis://127.0.0.1:1/0", decode_responses=True, socket_timeout=0.5, socket_connect_timeout=0.5)
     seen = []
     upstream = httpx.AsyncClient(transport=httpx.MockTransport(lambda r: seen.append(r) or httpx.Response(200)),
                                  base_url="http://demo_api")

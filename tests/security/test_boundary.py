@@ -149,8 +149,12 @@ def _login(dashboard, username: str):
     return client, response.json()["csrf_token"]
 
 
+UNBLOCK = "/admin/v1/users/u-acme-c1/unblock"    # an admin-only write (contracts section 11)
+REASON = {"reason": "security test"}
+
+
 def test_admin_write_without_session_is_401(dashboard):
-    assert dashboard[0].put("/admin/v1/settings/mode", json={"mode": "block"}).status_code == 401
+    assert dashboard[0].post(UNBLOCK, json=REASON).status_code == 401
 
 
 def test_admin_read_without_session_is_401(dashboard):
@@ -159,10 +163,11 @@ def test_admin_read_without_session_is_401(dashboard):
 
 def test_viewer_write_is_403(dashboard):
     client, csrf = _login(dashboard, "acme-viewer")
-    response = client.put("/admin/v1/settings/mode", json={"mode": "block"}, headers={"X-CSRF-Token": csrf})
-    assert response.status_code == 403
+    assert client.post(UNBLOCK, json=REASON, headers={"X-CSRF-Token": csrf}).status_code == 403
 
 
-def test_admin_write_without_csrf_is_403(dashboard):
-    client, _ = _login(dashboard, "acme-admin")
-    assert client.put("/admin/v1/settings/mode", json={"mode": "alert"}).status_code == 403
+def test_admin_write_needs_the_csrf_token(dashboard):
+    client, csrf = _login(dashboard, "acme-admin")
+    assert client.post(UNBLOCK, json=REASON).status_code == 403
+    # Control: with the token the same call gets past authorisation (404 here, the user has no events yet).
+    assert client.post(UNBLOCK, json=REASON, headers={"X-CSRF-Token": csrf}).status_code not in (401, 403, 501)
