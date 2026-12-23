@@ -68,8 +68,8 @@ confirm. A 409 keeps the input and says "Someone else changed this table. Reload
 - Mode is a two-option radio group, **Alert** and **Block**, with the current one checked. Every change needs a dialog:
   - To Block: "Matching requests will be refused for all users of {company}." Disabled while `all_approved` is false,
     with "Approve every access rule first." A 409 shows the same text.
-  - To Alert: "Detections will be logged but forwarded. Only token, webhook signature, manual revoke or lock, bad
-    request and check-failure protections still refuse requests."
+  - To Alert: "Detections will be logged but forwarded. Only token, webhook signature, unverified order
+    confirmation, manual revoke or lock, bad request and check-failure protections still refuse requests."
 - Alert banner: "Alert mode: detected abuse is forwarded, not blocked."
 - Show the new mode only after the server confirms it.
 - Learning badge: "Model: not trained", "Model: training", "Model: ready" (icon and word). It opens a small panel with
