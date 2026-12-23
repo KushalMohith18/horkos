@@ -125,7 +125,9 @@ SEQUENCE_UNUSUAL, SEQUENCE_LOOP, CHECK_FAILED.
 | h:{company}:pay:{payment_id} | hash order_id, amount, user, state (created, paid, used) |
 | h:{company}:coupon:{code digest}:{user} | reserved or committed |
 | h:{company}:shadow:... | alert-mode consequences (`keys.shadow`) |
-| h:events | stream, field `e` = event JSON |
+| h:admin:sess:{token hash} | dashboard session, 8 h, void after an admin restart |
+| h:admin:login:{user or ip}:{digest} | login attempts per minute |
+| h:events | stream, field `e` = event JSON; the admin writer trims what it has stored |
 
 ## 9. Event record (`common/events.py`)
 {kind: decision|outcome, id, ts, request_id, company|null, user_id, role, session_ref, operation (template or
@@ -159,7 +161,7 @@ no session is 401. Times are unix seconds. Errors: {error}.
 | POST /auth/logout; GET /auth/me | 204; same body as login |
 | GET /summary?minutes=60 | {mode, learning, totals:{allow,flag,would_block,block,revoke}, open_incidents} |
 | GET /timeline?minutes=60&bucket=10 | {buckets:[{ts,allow,flag,would_block,block,revoke}]} |
-| GET /events?decision=&user=&before=&limit=50 | {items:[{id,ts,user_id,role,operation,decision,reasons,status,count}], next} |
+| GET /events?decision=&user=&before=&limit=50 | {items:[{id,ts,user_id,role,operation,decision,reasons,status,count}], next}; `next` is an opaque string, pass it back as `before` |
 | GET /events/{id} | event record + {messages:[text], action, call_chain:[op], session_revoked} |
 | POST /events/{id}/feedback | {verdict:"false_positive"/"confirmed"} -> 204 (admin) |
 | POST /sessions/{session_ref}/revoke, /unblock; POST /users/{user_id}/unblock | {reason} -> 204 (admin) |
@@ -173,7 +175,7 @@ no session is 401. Times are unix seconds. Errors: {error}.
 | GET /audit?before=&limit=50 | {items:[{ts,actor,action,target,detail}], next} |
 | GET /rate-limits/missing | {items:[operation]} (later) |
 
-Repeated denials of one kind by one user are grouped (`count`), e.g. ID enumeration. All event strings are
+Repeated denials of one kind by one user in the same clock minute are grouped (`count`), e.g. ID enumeration. All event strings are
 attacker-influenced: render as text only.
 
 ## 12. Check interface

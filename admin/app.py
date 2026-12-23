@@ -1,40 +1,62 @@
-"""Admin API /admin/v1 and dashboard static files. Handlers are TODO; shapes are in docs/contracts.md.
+"""Admin API /admin/v1 and dashboard static files. Shapes are in docs/contracts.md section 11.
 
 Run: uvicorn admin.app:create_app --factory
 """
+import asyncio
+import importlib
+import importlib.util
+import secrets
+from contextlib import asynccontextmanager
 from pathlib import Path
 
-from fastapi import APIRouter, Depends, FastAPI, HTTPException, Request
+import redis.asyncio as aioredis
+from fastapi import APIRouter, FastAPI, HTTPException, Request
+from fastapi.exceptions import RequestValidationError
+from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
 
+from admin import auth
+from admin.routes_auth import router as auth_router
+from admin.store import Store
 from common import config
 
-
-def require_session():
-    """TODO: admin/auth.py - cookie session; company and role come only from here; CSRF on writes.
-    Fails closed until implemented."""
-    raise HTTPException(501, "not implemented")
+# Each optional router is mounted only when its module exists, so the service runs while parts are missing.
+ROUTERS = ["routes_timeline", "routes_rules", "routes_settings", "routes_learning", "routes_reports"]
 
 
-def todo():
-    raise HTTPException(501, "not implemented")
+def _optional(name: str) -> bool:
+    return importlib.util.find_spec(f"admin.{name}") is not None
 
 
-api = APIRouter(prefix="/admin/v1")
-api.add_api_route("/auth/login", todo, methods=["POST"])
-for method, path in [
-    ("POST", "/auth/logout"), ("GET", "/auth/me"), ("GET", "/summary"), ("GET", "/timeline"), ("GET", "/events"),
-    ("GET", "/events/{event_id}"), ("POST", "/events/{event_id}/feedback"), ("POST", "/sessions/{ref}/revoke"),
-    ("POST", "/sessions/{ref}/unblock"), ("POST", "/users/{ref}/unblock"), ("POST", "/specs"),
-    ("GET", "/access-rules"), ("PATCH", "/access-rules/{rule_id}"), ("POST", "/access-rules/approve"),
-    ("POST", "/ownership/import"), ("GET", "/learning"), ("POST", "/learning/train"), ("GET", "/settings"),
-    ("PUT", "/settings/mode"), ("GET", "/audit"), ("GET", "/rate-limits/missing"),
-]:
-    api.add_api_route(path, todo, methods=[method], dependencies=[Depends(require_session)])
+def create_app(redis=None, db_path=None, users=None) -> FastAPI:
+    @asynccontextmanager
+    async def lifespan(app: FastAPI):
+        tasks = []
+        if _optional("event_writer"):
+            writer = importlib.import_module("admin.event_writer")
+            tasks.append(asyncio.create_task(writer.run(app.state.redis, app.state.store)))
+        if _optional("routes_rules"):
+            rules = importlib.import_module("admin.routes_rules")
+            await rules.on_startup(app)
+        try:
+            yield
+        finally:
+            for task in tasks:
+                task.cancel()
 
+    app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None, lifespan=lifespan)
+    app.state.redis = redis if redis is not None else aioredis.from_url(config.redis_url(), decode_responses=True)
+    app.state.store = Store(db_path or config.env("HORKOS_DB", "/data/horkos.db"))
+    app.state.users = auth.load_users(users)
+    app.state.boot = secrets.token_hex(16)
 
-def create_app() -> FastAPI:
-    app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
+    @app.exception_handler(HTTPException)
+    async def http_error(request: Request, exc: HTTPException):
+        return JSONResponse({"error": exc.detail}, status_code=exc.status_code, headers=exc.headers)
+
+    @app.exception_handler(RequestValidationError)
+    async def invalid_request(request: Request, exc: RequestValidationError):
+        return JSONResponse({"error": "invalid request"}, status_code=422)
 
     @app.middleware("http")
     async def security_headers(request: Request, call_next):
@@ -48,7 +70,13 @@ def create_app() -> FastAPI:
     def health():
         return {"ok": True}
 
+    api = APIRouter(prefix="/admin/v1")
+    api.include_router(auth_router)
+    for name in ROUTERS:
+        if _optional(name):
+            api.include_router(importlib.import_module(f"admin.{name}").router)
     app.include_router(api)
+
     static = Path(config.env("DASHBOARD_DIR", "dashboard/dist"))
     if static.is_dir():
         app.mount("/", StaticFiles(directory=static, html=True))

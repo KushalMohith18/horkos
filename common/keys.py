@@ -33,6 +33,11 @@ def payment_company(payment_id: str) -> str: return f"h:api:{API}:pay_company:{s
 def otp(kind: str, value: str) -> str: return f"h:api:{API}:otp:{safe(kind)}:{digest(value)}"  # kind: account|challenge|ip|resend
 
 
+# Admin service only
+def admin_session(token_hash: str) -> str: return f"h:admin:sess:{safe(token_hash)}"
+def admin_login(kind: str, value: str) -> str: return f"h:admin:login:{safe(kind)}:{digest(value)}"  # kind: user|ip
+
+
 # Per company
 def settings(company: str) -> str: return f"h:{safe(company)}:settings"            # hash mode, config_version
 def rules(company: str) -> str: return f"h:{safe(company)}:rules"                  # JSON list of Rule
