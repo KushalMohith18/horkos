@@ -209,14 +209,18 @@ async def test_train_writes_one_audit_row(admin_app):
         got = (await c.get(LEARNING)).json()
         assert got["data_hash"] == body["data_hash"]
         assert got["counts"] and all(type(n) is int for n in got["counts"].values())  # LearningBadge renders these
-    rows = admin_app.state.store.audit_list("acme", None, 10)
+    rows = [r for r in admin_app.state.store.audit_list("acme", None, 10) if r["action"] == "train"]
     assert [(r["actor"], r["action"], r["target"], r["detail"]) for r in rows] == [
         ("a1", "train", "model", body["data_hash"])]
 
 
 async def test_failed_audit_keeps_the_old_model(admin_app, redis, monkeypatch):
-    def broken(*args):
-        raise OSError("disk full")
+    real = admin_app.state.store.audit
+
+    def broken(company, actor, action, *args):
+        if action == "train":  # the login is audited too and must still work
+            raise OSError("disk full")
+        real(company, actor, action, *args)
     monkeypatch.setattr(admin_app.state.store, "audit", broken)
     async with browser(admin_app) as c:
         headers = await login(c)

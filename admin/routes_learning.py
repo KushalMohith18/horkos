@@ -36,7 +36,7 @@ async def post_train(request: Request, user: User = Depends(require_admin)):
             meta, save = await train(request.app.state.store, request.app.state.redis, user.company)
         except ValueError:
             raise HTTPException(409, "not enough clean sessions to train")
-        # audit row and new model together: if the audit fails the old model stays
+        # audit is committed before the model is written: if the audit fails the old model stays
         await _change(request, user, "train", "model", meta["data_hash"], redis_op=save)
     finally:
         _training.discard(user.company)
