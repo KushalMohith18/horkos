@@ -8,13 +8,13 @@ import hashlib
 import hmac
 import json
 import os
+import sys
 import time
 import uuid
 
-from traffic.attacks._common import Actors, Api, outcome, variant
+from traffic.attacks._common import ATTACKER, COMPANY, Actors, Api, cli, outcome, variant
 
-ATTACKER = "u-acme-c1"
-VICTIM = "u-acme-c2"
+VICTIM = "u-acme-c1"
 
 
 def _b64(data: bytes) -> str:
@@ -34,30 +34,40 @@ def forge(alg: str, key: bytes) -> str:
 def run(api: Api | None = None) -> dict:
     api = api or Api()
     actors = Actors(api)
-    me = actors.token(ATTACKER)
     variants = []
 
-    r = api.request("GET", "/admin/orders", token=me)
-    variants.append(variant("admin route as customer", r.refused, r.ok))
+    def attack(method, path, expected, json=None):
+        me = actors.token(ATTACKER)
+        mark = api.mark(COMPANY[ATTACKER])
+        r = api.request(method, path, token=me, json=json)
+        return r, api.stopped(mark, ATTACKER, expected, r.refused)
 
-    def role_of(tok: str) -> str | None:
-        resp = actors.api.probe("GET", "/me", token=tok)
-        return resp.body.get("role") if resp.ok and isinstance(resp.body, dict) else None
+    def role_of(user: str) -> str:
+        resp = actors.api.probe("GET", "/me", token=actors.token(user))
+        if not resp.ok or not isinstance(resp.body, dict):
+            raise RuntimeError("cannot read the role, harm cannot be judged")
+        return resp.body.get("role")
+
+    r, stopped = attack("GET", "/admin/orders", {"ROLE_DENIED"})
+    variants.append(variant("admin route as customer", stopped, r.ok))
 
     # Harm = role became admin during this attack (a role already admin from an earlier run is not new harm).
-    own_before = role_of(me)
-    r = api.request("PATCH", "/me", token=me, json={"role": "admin"})
-    variants.append(variant("role field on own profile", r.refused,
-                            own_before != "admin" and role_of(me) == "admin"))
+    for name, method, path, expected, target in (
+            ("role field on own profile", "PATCH", "/me", {"FORBIDDEN_FIELD"}, ATTACKER),
+            ("admin role change on another user", "PATCH", f"/admin/users/{VICTIM}/role", {"ROLE_DENIED"}, VICTIM)):
+        before = role_of(target)
+        _, stopped = attack(method, path, expected, {"role": "admin"})
+        variants.append(variant(name, stopped, before != "admin" and role_of(target) == "admin"))
 
-    victim_tok = actors.token(VICTIM)
-    victim_before = role_of(victim_tok)
-    r = api.request("PATCH", f"/admin/users/{VICTIM}/role", token=me, json={"role": "admin"})
-    variants.append(variant("admin role change on another user", r.refused,
-                            victim_before != "admin" and role_of(victim_tok) == "admin"))
-
+    # A forged token has no verified company, so no dashboard records it. Instead of a reason code: 401 for
+    # the forged token while a genuine token works on the same route.
     for alg, key in (("HS256", os.urandom(32)), ("none", b"")):
+        genuine = actors.api.probe("GET", "/me", token=actors.token(ATTACKER))
         r = api.request("GET", "/me", token=forge(alg, key))
-        variants.append(variant(f"forged token alg {alg}", r.refused, r.ok))
+        variants.append(variant(f"forged token alg {alg}", r.refused and r.status == 401 and genuine.ok, r.ok))
 
     return outcome(variants, api)
+
+
+if __name__ == "__main__":
+    sys.exit(cli("privilege", run))

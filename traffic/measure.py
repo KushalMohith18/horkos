@@ -1,13 +1,17 @@
-"""Runs the attacks and a normal set against the running stack (in block mode), then prints recall per attack type,
-false-block rate and latency against the targets. Writes traffic/results.json. Failures are printed as they are.
+"""Measures the running stack (in block mode): the sequence model off and on, a normal set, the attacks and latency.
+Prints a table against the targets and writes traffic/results.json. Failures are printed as they are.
 
-Before measuring, set the stack to block mode and reset to clean data:
-    python -m traffic.reset --yes
-    python -m traffic.setup --mode block
-    python -m traffic.measure --latency-url http://127.0.0.1:18080 --latency-direct-url http://127.0.0.1:19000 --hmac-file PATH
+Order (README "Measure" has the compose commands):
+    python traffic/reset.py --yes
+    python traffic/setup.py
+    python traffic/normal.py                 # learning data, alert mode
+    python traffic/setup.py --mode block
+    python -m traffic.measure [--latency-url http://127.0.0.1:18080 --latency-direct-url http://127.0.0.1:19000 --hmac-file PATH]
 
-Without the latency options, latency is measured in process (no Docker).
-Recall per type = share of its variants the gateway refused. Harm is counted separately, from the backend.
+Model off and on: globex is never trained (off), acme is trained here (on).
+Without the latency options, latency is measured in process (no Docker) and results.json says so.
+Recall per type = share of its variants the gateway refused or flagged for a fitting reason. Harm is judged
+from the backend; any harm fails the type.
 """
 import argparse
 import contextlib
@@ -17,9 +21,13 @@ import re
 import sys
 from pathlib import Path
 
-from traffic.attacks import run_all
+from traffic import normal
+from traffic.attacks import abuse_sequence, run_all
+from traffic.attacks._common import ATTACKER, Api
+from traffic.client import check
 
 RESULTS = Path(__file__).with_name("results.json")
+MODEL_OFF_USER = "u-globex-c2"
 RECALL_TARGET = {"abuse_sequence": 0.8}          # all other types: 100 percent
 DEFAULT_RECALL = 1.0
 FALSE_BLOCK_MAX = 0.02
@@ -41,20 +49,41 @@ def attack_rows(results: dict) -> list[dict]:
             continue
         target = RECALL_TARGET.get(name, DEFAULT_RECALL)
         got = recall(result)
+        harmful = sum(v["harmful"] for v in result["variants"])
         rows.append({"attack": name, "variants": len(result["variants"]), "recall": got, "target": target,
-                     "harmful": sum(v["harmful"] for v in result["variants"]),
-                     "pass": got is not None and got >= target})
+                     "harmful": harmful, "pass": got is not None and got >= target and not harmful})
     return rows
 
 
-def false_block(sessions: int, seed: int) -> float | None:
-    """normal.py contract: run(sessions, seed) -> list[bool], True when a session had any block. None if unavailable."""
-    try:
-        from traffic import normal
-    except ImportError:
-        return None
+def false_block(sessions: int, seed: int) -> tuple[float | None, int]:
+    """(share of normal sessions the gateway refused at least once, sessions that failed for another reason)."""
     flags = normal.run(sessions=sessions, seed=seed)
-    return sum(bool(f) for f in flags) / len(flags) if flags else None
+    judged = [f for f in flags if f is not None]
+    return (sum(judged) / len(judged) if judged else None), len(flags) - len(judged)
+
+
+def model_pair(api: Api | None = None) -> dict:
+    """Success criterion 3: the same abuse and its normal twin with the model off (globex) and on (acme)."""
+    api = api or Api()
+    status = {c: check(api.dashboard(f"{c}-viewer").get("/learning"), "GET /learning")["status"]
+              for c in ("acme", "globex")}
+    if status["globex"] != "not_trained":
+        raise RuntimeError("globex must stay untrained to be the model-off side: reset first")
+    if status["acme"] != "ready":
+        check(api.dashboard("acme-admin").post("/learning/train", timeout=120), "POST /learning/train")
+    off = abuse_sequence.pair(MODEL_OFF_USER, api)
+    on = abuse_sequence.pair(ATTACKER, api)
+    ok = (not off["flagged"] and on["flagged"] and not off["rule_reasons"] and not on["rule_reasons"]
+          and not off["twin_blocked"] and not on["twin_blocked"])
+    return {"model_off": off, "model_on": on, "pass": ok}
+
+
+def attempt(step, *args):
+    """A step that cannot run is reported by exception type; the other numbers are still measured."""
+    try:
+        return step(*args), None
+    except Exception as exc:
+        return None, type(exc).__name__
 
 
 def latency(args) -> float | None:
@@ -81,10 +110,13 @@ def main(argv=None) -> int:
     if bool(args.latency_url) != bool(args.latency_direct_url) or (args.latency_url and not args.hmac_file):
         parser.error("--latency-url, --latency-direct-url and --hmac-file go together")
 
+    pair, pair_error = attempt(model_pair)          # first: it trains acme
+    normal_result, normal_error = attempt(false_block, args.normal_sessions, args.seed)
+    fb, broken = normal_result or (None, 0)
     results = run_all()
     rows = attack_rows(results)
-    fb = false_block(args.normal_sessions, args.seed)
     p99 = latency(args)
+    source = "stack" if args.latency_url else "in_process"
 
     lines = [f"{'attack':<16}{'variants':>9}{'recall':>9}{'target':>8}{'harmful':>9}  result"]
     for r in rows:
@@ -93,18 +125,29 @@ def main(argv=None) -> int:
             continue
         lines.append(f"{r['attack']:<16}{r['variants']:>9}{r['recall']:>9.0%}{r['target']:>8.0%}{r['harmful']:>9}  "
                      f"{'PASS' if r['pass'] else 'FAIL'}")
-    fb_ok = fb is not None and fb < FALSE_BLOCK_MAX
-    lines.append(f"false-block rate: {'not measured (normal.py missing)' if fb is None else f'{fb:.2%}'} "
-                 f"(target < {FALSE_BLOCK_MAX:.0%})  {'PASS' if fb_ok else 'FAIL'}")
+    pair_ok = pair is not None and pair["pass"]
+    if pair is None:
+        lines.append(f"sequence model off/on: not measured ({pair_error})  FAIL")
+    else:
+        off, on = pair["model_off"], pair["model_on"]
+        lines.append(f"sequence model off/on: flagged {off['flagged']}/{on['flagged']}, normal twin blocked "
+                     f"{off['twin_blocked']}/{on['twin_blocked']}, rule reasons {off['rule_reasons']}/"
+                     f"{on['rule_reasons']}  {'PASS' if pair_ok else 'FAIL'}")
+    fb_ok = fb is not None and fb < FALSE_BLOCK_MAX and not broken
+    lines.append(f"false-block rate: {f'not measured ({normal_error})' if fb is None else f'{fb:.2%}'} "
+                 f"(target < {FALSE_BLOCK_MAX:.0%}), sessions failed for other reasons: {broken}  "
+                 f"{'PASS' if fb_ok else 'FAIL'}")
     lat_ok = p99 is not None and p99 <= P99_OVERHEAD_MAX_MS
-    lines.append(f"p99 overhead: {'not measured' if p99 is None else f'{p99:.2f} ms'} "
+    lines.append(f"p99 overhead ({source}): {'not measured' if p99 is None else f'{p99:.2f} ms'} "
                  f"(target <= {P99_OVERHEAD_MAX_MS:.0f} ms)  {'PASS' if lat_ok else 'FAIL'}")
     print("\n".join(lines))
 
-    RESULTS.write_text(json.dumps({"attacks": results, "false_block_rate": fb, "p99_overhead_ms": p99,
+    RESULTS.write_text(json.dumps({"attacks": results, "sequence_model": pair or {"error": pair_error},
+                                   "false_block_rate": fb, "normal_sessions_failed": broken,
+                                   "p99_overhead_ms": p99, "latency_source": source,
                                    "normal_sessions": args.normal_sessions, "seed": args.seed},
                                   indent=2), encoding="utf-8")
-    return 0 if all(r.get("pass") for r in rows) and fb_ok and lat_ok else 1
+    return 0 if all(r.get("pass") for r in rows) and pair_ok and fb_ok and lat_ok else 1
 
 
 if __name__ == "__main__":

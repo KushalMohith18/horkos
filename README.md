@@ -28,34 +28,58 @@ Port note: if a port is taken (Steam uses 8080 on some machines), set it before 
     .venv/Scripts/python -m pytest -q
 
 ## Demo walk-through
-Run these from the repository root, with the stack up.
+Run these from the repository root, in this order. On Linux and macOS use `.venv/bin/python`.
 
-1. Set up the company data (ownership, access rules approved, mode alert):
-
-       .venv/Scripts/python traffic/setup.py
-
-2. Run normal customer, owner and admin traffic (default 2000 sessions, fixed seed):
-
-       .venv/Scripts/python traffic/normal.py --sessions 2000 --seed 1
-
-   For data generation with many logins, start the stack with the override that raises the OTP and rate limits
+1. Start the stack for data generation. The override raises OTP and rate limits so many logins can run
    (it never raises the 5-try account lock):
 
        docker compose -f docker-compose.yml -f docker-compose.traffic.yml up -d --build
 
-3. Switch to block mode once the alert results look right:
+2. Set up the company data (ownership, access rules approved, mode alert):
 
-       .venv/Scripts/python traffic/setup.py --mode block
-
-4. Reset to a clean state (deletes Redis data and the dashboard database; needs `--yes`), then run setup again:
-
-       .venv/Scripts/python traffic/reset.py --yes
        .venv/Scripts/python traffic/setup.py
+
+3. Run normal customer, owner and admin traffic (default 2000 sessions, fixed seed):
+
+       .venv/Scripts/python traffic/normal.py --sessions 2000 --seed 1
+
+4. Go back to real rate limits and switch to block mode once the alert results look right:
+
+       docker compose -f docker-compose.yml -f docker-compose.measure.yml up -d
+       .venv/Scripts/python traffic/setup.py --mode block
 
 Open the dashboard at http://127.0.0.1:8081 and sign in with a dashboard account from `secrets/client/dashboard_users.json`
 (usernames `acme-admin`, `acme-viewer`, `globex-admin`, `globex-viewer`). Sessions and events appear there.
 
-Attack and measurement scripts (`traffic/attacks/`, `traffic/measure.py`) are described in their own files.
+## Attacks
+With the stack from step 4. Each command prints one JSON line and exits 1 if the attack errors or does harm.
+The `c2` customers are reserved for attacks, and each step first clears its user's lock and risk counters
+through the admin API (audited).
+
+    .venv/Scripts/python -m traffic.attacks.bola
+    .venv/Scripts/python -m traffic.attacks.enumeration
+    .venv/Scripts/python -m traffic.attacks.privilege
+    .venv/Scripts/python -m traffic.attacks.otp
+    .venv/Scripts/python -m traffic.attacks.coupon
+    .venv/Scripts/python -m traffic.attacks.payment
+    .venv/Scripts/python -m traffic.attacks.abuse_sequence
+    .venv/Scripts/python -m traffic.attacks              # all of them
+
+The OTP attack locks its two accounts for 10 minutes.
+
+## Measure
+After step 4. Trains the sequence model for `acme` (leave `globex` untrained: it is the model-off side), then
+prints recall per attack type, model off and on, false-block rate and latency, and writes `traffic/results.json`:
+
+    .venv/Scripts/python -m traffic.measure
+
+Latency is measured in process unless `--latency-url`, `--latency-direct-url` and `--hmac-file` are given;
+`results.json` records which. The command exits 1 if any target is missed.
+
+## Reset
+Deletes Redis data and the dashboard database (needs `--yes`). Then start again at step 1.
+
+    .venv/Scripts/python traffic/reset.py --yes
 
 ## Features
 - Access rules drafted from the API specification, with approval before enforcement
@@ -83,7 +107,8 @@ TLS hardening, protecting several APIs at once.
 - Single gateway instance.
 - Some response fields are not annotated, so the gateway cannot check them by name.
 - In Docker, all clients share one source IP, so IP-based limits treat them as one client.
-- `docker-compose.traffic.yml` sets OTP and rate variables that no service reads until those checks are built.
+- The OTP and rate variables in the compose overrides have an effect only once the gateway OTP and rate-limit
+  checks are built.
 
 ## Layout
 | Path | Content |

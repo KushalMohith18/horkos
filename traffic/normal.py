@@ -7,6 +7,8 @@ import argparse
 import random
 import re
 import sys
+import time
+import uuid
 from collections import Counter
 from pathlib import Path
 
@@ -15,9 +17,9 @@ import httpx
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from common.seed import COMPANIES, PRODUCTS  # noqa: E402
-from traffic.client import ApiError, check, dashboard_login, gateway_client, login  # noqa: E402
+from traffic.client import ApiError, check, dashboard_login, gateway_client, is_refusal, login  # noqa: E402
 
-CUSTOMERS = [f"{c}@{co}.test" for co in COMPANIES for c in ("c1", "c2")]
+CUSTOMERS = [f"c1@{co}.test" for co in COMPANIES]   # the c2 customers are reserved for the attacks
 ADMINS = [f"a1@{co}.test" for co in COMPANIES]
 PRODUCT_IDS = [p["id"] for p in PRODUCTS]
 ADDRESSES = ["1 Harbour Road", "22 Lake View", "5 Mill Lane"]
@@ -27,6 +29,10 @@ ID_LIKE = re.compile(r"/(?:[a-z]+-[^/]+|[^/]*\d[^/]*)")   # object ids, so the c
 class JourneyAbort(Exception):
     """A step failed, so the rest of the journey cannot run."""
 
+    def __init__(self, key: str, refused: bool):
+        super().__init__(key)
+        self.refused = refused
+
 
 class Stats:
     def __init__(self):
@@ -34,6 +40,7 @@ class Stats:
         self.sessions = 0
         self.aborted = 0
         self.unexpected = Counter()
+        self.admins: dict[str, tuple[float, str]] = {}   # company -> (login time, token) for coupon creation
 
 
 def call(st: Stats, client: httpx.Client, method: str, path: str, **kwargs) -> dict | None:
@@ -42,11 +49,27 @@ def call(st: Stats, client: httpx.Client, method: str, path: str, **kwargs) -> d
     key = f"{method} {ID_LIKE.sub('/{id}', path)} {response.status_code}"
     if response.status_code >= 300:
         st.unexpected[key] += 1
-        raise JourneyAbort(key)
+        try:
+            body = response.json()
+        except ValueError:
+            body = None
+        raise JourneyAbort(key, is_refusal(response.status_code, body))
     return response.json() if response.content else None
 
 
-def shop(rng: random.Random, st: Stats, c: httpx.Client) -> None:
+def new_coupon(st: Stats, company: str) -> str:
+    """A company admin issues a fresh code: coupons are single use per user, so reusing one would be abuse."""
+    at, token = st.admins.get(company, (0.0, ""))
+    if time.monotonic() - at > 1200:            # tokens live 30 minutes
+        token = login(f"a1@{company}.test")
+        st.admins[company] = (time.monotonic(), token)
+    code = f"N{uuid.uuid4().hex[:12].upper()}"
+    with gateway_client(token) as c:
+        call(st, c, "POST", "/admin/coupons", json={"code": code, "percent": 10})
+    return code
+
+
+def shop(rng: random.Random, st: Stats, c: httpx.Client, company: str) -> None:
     call(st, c, "GET", "/products")
     for pid in rng.sample(PRODUCT_IDS, rng.randint(1, 3)):
         call(st, c, "GET", f"/products/{pid}")
@@ -58,6 +81,8 @@ def shop(rng: random.Random, st: Stats, c: httpx.Client) -> None:
     if rng.random() < 0.2:   # abandons the cart
         call(st, c, "DELETE", f"/orders/{order}")
         return
+    if rng.random() < 0.2:
+        call(st, c, "POST", "/coupons/apply", json={"order_id": order, "code": new_coupon(st, company)})
     payment = call(st, c, "POST", "/checkout", json={"order_id": order})["payment_id"]
     call(st, c, "POST", f"/payments/{payment}/pay", json={})
     invoice = call(st, c, "POST", f"/orders/{order}/confirm", json={"payment_id": payment})["invoice_id"]
@@ -81,7 +106,7 @@ def account(rng: random.Random, st: Stats, c: httpx.Client) -> None:
 def customer_session(rng: random.Random, st: Stats, email: str) -> None:
     with gateway_client(login(email, resend=rng.random() < 0.1)) as c:   # some customers ask for a new code
         if rng.random() < 0.7:
-            shop(rng, st, c)
+            shop(rng, st, c, email.split("@")[1].split(".")[0])
         account(rng, st, c)
 
 
@@ -99,16 +124,16 @@ def dashboard_session(rng: random.Random, st: Stats, dash: httpx.Client) -> None
         call(st, dash, "GET", f"/events/{rng.choice(events)['id']}")
 
 
-def main() -> int:
-    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("--sessions", type=int, default=2000)
-    parser.add_argument("--seed", type=int, default=1)
-    args = parser.parse_args()
-    rng = random.Random(args.seed)
+def simulate(sessions: int, seed: int) -> tuple[Stats, list[bool | None]]:
+    """Returns the counters and one flag per gateway session: True the gateway refused it, False it completed,
+    None it failed for another reason. Dashboard sessions use the admin API, so they get no flag."""
+    rng = random.Random(seed)
     st = Stats()
+    flags: list[bool | None] = []
     with dashboard_login(f"{COMPANIES[0]}-viewer") as dash:
-        for _ in range(args.sessions):
+        for _ in range(sessions):
             roll = rng.random()
+            flag = False
             try:
                 if roll < 0.9:
                     customer_session(rng, st, rng.choice(CUSTOMERS))
@@ -117,14 +142,31 @@ def main() -> int:
                 else:
                     dashboard_session(rng, st, dash)
                 st.sessions += 1
-            except JourneyAbort:
+            except (JourneyAbort, ApiError) as error:
                 st.aborted += 1
-            except ApiError as error:
-                st.aborted += 1
-                st.unexpected[str(error)] += 1
+                if isinstance(error, ApiError):
+                    st.unexpected[str(error)] += 1
+                flag = True if error.refused else None
             except httpx.HTTPError:
                 st.aborted += 1
                 st.unexpected["transport error"] += 1
+                flag = None
+            if roll < 0.97:
+                flags.append(flag)
+    return st, flags
+
+
+def run(sessions: int, seed: int) -> list[bool | None]:
+    """Used by measure.py for the false-block rate."""
+    return simulate(sessions, seed)[1]
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("--sessions", type=int, default=2000)
+    parser.add_argument("--seed", type=int, default=1)
+    args = parser.parse_args()
+    st, _ = simulate(args.sessions, args.seed)
     print(f"sessions {st.sessions}, requests {st.requests}, aborted {st.aborted}")
     for key, count in st.unexpected.most_common():
         print(f"  unexpected {count:5d}  {key}")

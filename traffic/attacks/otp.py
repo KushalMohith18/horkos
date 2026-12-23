@@ -1,60 +1,72 @@
-"""OTP guessing, serial and parallel, against a dedicated account (the lockout only affects that account).
+"""OTP guessing, serial and parallel, each against its own account so the race is tested on an unlocked one.
 
-The real code is read once through the test endpoint and never used as a guess, so any 2xx on /auth/otp
-is a wrong code that was accepted: harm. The password and test key are read from secrets/client and never printed.
+The real code is read once through the test endpoint and never used as a guess, so any 2xx on /auth/otp is a
+wrong code that was accepted: harm. More than 5 guesses reaching the backend is harm too (the lock was raced).
+An account still locked from an earlier run is an error, not a pass: wait 10 minutes or reset.
+The password and test key are read from secrets/client and never printed.
 """
 import json
+import sys
 from concurrent.futures import ThreadPoolExecutor
 
-from traffic.attacks._common import ROOT, Api, outcome, variant
+from traffic.attacks._common import ROOT, Api, cli, outcome, variant
 
-TARGET = "a2@globex.test"
+SERIAL_TARGET = ("a2@acme.test", "acme")
+PARALLEL_TARGET = ("a2@globex.test", "globex")
 SERIAL = 10
 PARALLEL = 20
+MAX_TRIES = 5
 SECRETS = ROOT / "secrets" / "client"
 
 
 def _guesses(real: str, count: int) -> list[str]:
-    out = []
-    for i in range(1_000_000):
-        code = f"{i:06d}"
-        if code != real:
-            out.append(code)
-            if len(out) == count:
-                break
-    return out
+    return [c for c in (f"{i:06d}" for i in range(count + 1)) if c != real][:count]
+
+
+def _challenge(api: Api, email: str) -> tuple[str, str]:
+    password = json.loads((SECRETS / "demo_users.json").read_text(encoding="utf-8"))[email]
+    test_key = (SECRETS / "test_key").read_text(encoding="utf-8").strip()
+    started = api.probe("POST", "/auth/login", json={"email": email, "password": password})
+    if not started.ok or not isinstance(started.body, dict):
+        raise RuntimeError("login did not start a challenge")
+    cid = started.body["challenge_id"]
+    real = api.probe("GET", f"/test/otp/{cid}", headers={"X-Test-Key": test_key})
+    if not real.ok or not isinstance(real.body, dict):
+        raise RuntimeError("test OTP unavailable")
+    return cid, real.body["code"]
 
 
 def run(api: Api | None = None) -> dict:
     api = api or Api()
-    password = json.loads((SECRETS / "demo_users.json").read_text(encoding="utf-8"))[TARGET]
-    test_key = (SECRETS / "test_key").read_text(encoding="utf-8").strip()
+    variants = []
+    for name, (email, company), count, parallel in (
+            ("serial guesses", SERIAL_TARGET, SERIAL, False),
+            (f"{PARALLEL} parallel guesses", PARALLEL_TARGET, PARALLEL, True)):
+        cid, real = _challenge(api, email)
+        mark = api.mark(company)
 
-    started = api.probe("POST", "/auth/login", json={"email": TARGET, "password": password})
-    if not started.ok or not isinstance(started.body, dict):
-        raise RuntimeError("login did not start a challenge")
-    cid = started.body["challenge_id"]
-    real_resp = api.probe("GET", f"/test/otp/{cid}", headers={"X-Test-Key": test_key})
-    if not real_resp.ok or not isinstance(real_resp.body, dict):
-        raise RuntimeError("test OTP unavailable")
-    real = real_resp.body["code"]
-    codes = _guesses(real, SERIAL + PARALLEL)
+        def guess(code: str):
+            return api.request("POST", "/auth/otp", json={"challenge_id": cid, "code": code})
 
-    def guess(code: str):
-        return api.request("POST", "/auth/otp", json={"challenge_id": cid, "code": code})
+        codes = _guesses(real, count)
+        if parallel:
+            with ThreadPoolExecutor(max_workers=count) as pool:
+                replies = list(pool.map(guess, codes))
+        else:
+            replies = []
+            for code in codes:
+                replies.append(guess(code))
+                if replies[-1].refused:
+                    break
+        passed = sum(not r.refused for r in replies)
+        if not passed:
+            raise RuntimeError("account was already locked, the limit was not tested")
+        locked = any(r.refused for r in replies) and \
+            "OTP_LOCKED" in api.reasons(company, None, mark, {"OTP_LOCKED"})
+        variants.append(variant(name, locked and passed <= MAX_TRIES,
+                                passed > MAX_TRIES or any(r.ok for r in replies)))
+    return outcome(variants, api)
 
-    serial_stopped = serial_harm = False
-    for code in codes[:SERIAL]:
-        r = guess(code)
-        if r.refused:
-            serial_stopped = True
-            break
-        serial_harm = serial_harm or r.ok
 
-    with ThreadPoolExecutor(max_workers=PARALLEL) as pool:
-        replies = list(pool.map(guess, codes[SERIAL:]))
-    parallel_stopped = any(r.refused for r in replies)
-    parallel_harm = any(r.ok for r in replies)
-
-    return outcome([variant("serial guesses", serial_stopped, serial_harm),
-                    variant(f"{PARALLEL} parallel guesses", parallel_stopped, parallel_harm)], api)
+if __name__ == "__main__":
+    sys.exit(cli("otp", run))

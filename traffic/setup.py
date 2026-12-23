@@ -24,6 +24,9 @@ def setup(mode: str) -> None:
 
             rules = check(dash.get("/access-rules"), "GET /access-rules")
             ids = [row["id"] for row in rules["items"]]
+            if not ids:
+                raise SystemExit(f"{company}: no access rows to approve (upload the API specification first); "
+                                 "mode not changed")
             applied = check(dash.post("/access-rules/approve", json={"version": rules["version"], "ids": ids}),
                             "POST /access-rules/approve")["applied"]
             if not applied:

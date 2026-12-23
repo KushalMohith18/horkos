@@ -1,0 +1,9 @@
+# Measurement runs (traffic/measure.py, traffic/attacks). All host traffic shares one source IP and a few demo
+# accounts, so only the OTP request and IP limits are raised. Rate limits and the 5-try account lock stay real.
+# Use: docker compose -f docker-compose.yml -f docker-compose.measure.yml up -d
+services:
+  gateway:
+    environment:
+      HORKOS_OTP_ACCOUNT_REQUESTS: "100000"
+      HORKOS_OTP_IP_REQUESTS: "100000"
+      HORKOS_OTP_IP_TRIES: "100000"

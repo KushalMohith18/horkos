@@ -14,9 +14,18 @@ TIMEOUT = 10.0
 
 
 class ApiError(RuntimeError):
-    def __init__(self, label: str, status: int):
+    def __init__(self, label: str, status: int, refused: bool = False):
         super().__init__(f"{label} -> {status}")
         self.status = status
+        self.refused = refused          # True: the gateway refused the request
+
+
+REFUSED = {401, 403, 429, 503}
+
+
+def is_refusal(status: int, body) -> bool:
+    """The gateway refuses with {error, request_id} only (contracts.md section 6). The backend does not."""
+    return status in REFUSED and isinstance(body, dict) and "error" in body and "request_id" in body
 
 
 def gateway_url() -> str:
@@ -37,7 +46,11 @@ def _secret(name: str) -> str:
 def check(response: httpx.Response, label: str) -> dict | None:
     """Returns the JSON body (None for 204) or raises ApiError. Only the label and status are reported."""
     if response.status_code >= 300:
-        raise ApiError(label, response.status_code)
+        try:
+            body = response.json()
+        except ValueError:
+            body = None
+        raise ApiError(label, response.status_code, is_refusal(response.status_code, body))
     return response.json() if response.content else None
 
 
