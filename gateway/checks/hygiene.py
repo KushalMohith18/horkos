@@ -4,7 +4,7 @@ import re
 from urllib.parse import parse_qsl
 
 MAX_BODY = 64 * 1024
-_BAD_PATH = re.compile(r"%2f|%5c|%00|%2e|\\|//|/\.\.?(/|$)", re.IGNORECASE)
+_BAD_PATH = re.compile(r"%25(2f|5c|2e)|%2f|%5c|%00|%2e|\\|//|/\.\.?(/|$)", re.IGNORECASE)
 
 
 class Malformed(Exception):
