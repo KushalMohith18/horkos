@@ -30,7 +30,7 @@ def load_spec(data: bytes) -> dict:
     except (ValueError, RecursionError):
         try:
             spec = yaml.safe_load(data)
-        except (yaml.YAMLError, ValueError, RecursionError) as exc:
+        except Exception as exc:  # bad tags raise KeyError, AttributeError and others, not only YAMLError
             raise SpecError("specification is neither valid JSON nor YAML") from exc
     if not isinstance(spec, dict) or not isinstance(spec.get("paths"), dict):
         raise SpecError("specification must have paths")
@@ -66,15 +66,55 @@ def _resolve(spec: dict, node) -> dict:
     return node if isinstance(node, dict) else {}
 
 
-def _props(spec: dict, schema) -> dict:
-    props = _resolve(spec, schema).get("properties")
-    return props if isinstance(props, dict) else {}
-
-
 def _json_schema(spec: dict, node):
     content = _resolve(spec, node).get("content")
     media = content.get("application/json") if isinstance(content, dict) else None
     return media.get("schema") if isinstance(media, dict) else None
+
+
+def _typed(value, kind: type, what: str):
+    """A missing value is empty. A wrong shape rejects the specification instead of silently drafting no refs."""
+    if value is None:
+        return kind()
+    if not isinstance(value, kind):
+        raise SpecError(f"{what} has the wrong type")
+    return value
+
+
+def _branches(spec: dict, schema):
+    """The schema and every allOf/oneOf/anyOf member. Iterative with a seen-set, so cycles and depth are safe."""
+    seen, stack = set(), [schema]
+    while stack:
+        node = _resolve(spec, stack.pop())
+        if id(node) in seen:
+            continue
+        seen.add(id(node))
+        yield node
+        for key in ("anyOf", "oneOf", "allOf"):
+            stack.extend(reversed(_typed(node.get(key), list, key)))
+
+
+def _props(spec: dict, schema):
+    """(name, subschema) pairs of an object schema, composed members included."""
+    for node in _branches(spec, schema):
+        for name, sub in _typed(node.get("properties"), dict, "properties").items():
+            if not isinstance(name, str):
+                raise SpecError("property names must be strings")
+            yield name, sub
+
+
+def _items(spec: dict, schema):
+    """Item schemas of an array schema, composed members included."""
+    return [node["items"] for node in _branches(spec, schema) if "items" in node]
+
+
+def _fields(spec: dict, schema):
+    """(prefix, name, subschema): object fields, and the item fields of a top-level array ("[].")."""
+    for name, sub in _props(spec, schema):
+        yield "", name, sub
+    for item in _items(spec, schema):
+        for name, sub in _props(spec, item):
+            yield "[].", name, sub
 
 
 def _obj_type(name: str):
@@ -90,35 +130,39 @@ def _operations(spec: dict):
             raise SpecError("path keys must be strings")
         if not isinstance(item, dict):
             continue
+        shared = _typed(item.get("parameters"), list, "parameters")
         for method, op in item.items():
             if method in METHODS and isinstance(op, dict):
-                yield method.upper(), path, op
+                params = shared + _typed(op.get("parameters"), list, "parameters")
+                yield method.upper(), path, op, params
 
 
-def _refs(spec: dict, method: str, path: str, op: dict, body_schema) -> list[ObjectRef]:
+def _refs(spec: dict, method: str, path: str, op: dict, params: list, body_schema) -> list[ObjectRef]:
     refs = []
     for name in re.findall(r"{([^}]+)}", path):
         if _obj_type(name):
             refs.append(ObjectRef(type=_obj_type(name), location="path", name=name))
-    for param in op.get("parameters") or []:
+    for param in params:
         param = _resolve(spec, param)
         if param.get("in") == "query" and isinstance(param.get("name"), str) and _obj_type(param["name"]):
             refs.append(ObjectRef(type=_obj_type(param["name"]), location="query", name=param["name"]))
-    for name in _props(spec, body_schema):
+    for prefix, name, _ in _fields(spec, body_schema):
         if _obj_type(name):
-            refs.append(ObjectRef(type=_obj_type(name), location="body", name=name))
+            refs.append(ObjectRef(type=_obj_type(name), location="body", name=prefix + name))
     if method == "GET":
-        responses = op.get("responses") or {}
+        responses = _typed(op.get("responses"), dict, "responses")
         ok = responses.get("200") or responses.get(200)
-        schema = _json_schema(spec, ok)
-        props = _props(spec, schema)
-        segment = path.rsplit("/", 1)[-1]
-        if segment in COLLECTIONS and "id" in _props(spec, _resolve(spec, props.get("items")).get("items")):
-            refs.append(ObjectRef(type=COLLECTIONS[segment], location="response", name="items[].id"))
-        for name in props:
-            if _obj_type(name):
-                refs.append(ObjectRef(type=_obj_type(name), location="response", name=name))
-    return refs
+        collection = COLLECTIONS.get(path.rsplit("/", 1)[-1])
+        for prefix, name, sub in _fields(spec, _json_schema(spec, ok)):
+            if collection and prefix == "[]." and name == "id":
+                refs.append(ObjectRef(type=collection, location="response", name="[].id"))
+            elif collection and prefix == "" and name == "items" and any(
+                    key == "id" for item in _items(spec, sub) for key, _ in _props(spec, item)):
+                refs.append(ObjectRef(type=collection, location="response", name="items[].id"))
+            elif _obj_type(name):
+                refs.append(ObjectRef(type=_obj_type(name), location="response", name=prefix + name))
+    # path-level and operation-level parameters, or two composed members, may name the same ref
+    return [r for i, r in enumerate(refs) if r not in refs[:i]]
 
 
 def _flow(path: str):
@@ -129,16 +173,18 @@ def _flow(path: str):
 
 def draft(spec: dict) -> list[Rule]:
     rules = []
-    for method, path, op in _operations(spec):
+    for method, path, op, params in _operations(spec):
         public = not op.get("security", spec.get("security"))
         flow = _flow(path)
         admin = "/admin/" in path
         roles = [] if public else (["admin"] if admin else ["customer", "admin"])
         body_schema = _json_schema(spec, op.get("requestBody"))
-        refs = _refs(spec, method, path, op, body_schema)
-        if public and method == "GET" and not refs and not path.startswith("/test/"):
+        refs = _refs(spec, method, path, op, params, body_schema)
+        # a signed-in route with a path id we cannot map to an owner ({id}, {orderId}) needs review
+        unknown_id = not public and any(not _obj_type(n) for n in re.findall(r"{([^}]+)}", path))
+        if public and method == "GET" and not refs and not admin and not path.startswith("/test/"):
             sensitivity = "public_read"
-        elif method != "GET" or flow or admin or path.startswith("/test/"):
+        elif method != "GET" or flow or admin or unknown_id or path.startswith("/test/"):
             sensitivity = "sensitive"
         else:
             sensitivity = "normal"

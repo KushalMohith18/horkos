@@ -109,3 +109,91 @@ def test_diff_reports_added_changed_removed():
         "changed": ["GET /orders/{order_id}/export"],
         "removed": ["GET /products"],
     }
+
+
+SECURED = [{"HTTPBearer": []}]
+
+
+def _one(path, method="get", item=None, components=None, **op):
+    op.setdefault("security", SECURED)
+    spec = {"paths": {path: {method: op, **(item or {})}}, "components": {"schemas": components or {}}}
+    return draft(load_spec(json.dumps(spec).encode()))[0]
+
+
+def _json(schema):
+    return {"content": {"application/json": {"schema": schema}}}
+
+
+def _obj(*names):
+    return {"type": "object", "properties": {n: {"type": "string"} for n in names}}
+
+
+def test_path_level_parameters_are_merged():
+    order = {"in": "query", "name": "order_id"}
+    rule = _one("/x", item={"parameters": [order]}, parameters=[order, {"in": "query", "name": "card_id"}])
+    assert rule.object_refs == [_ref("order", "query", "order_id"), _ref("card", "query", "card_id")]
+
+
+@pytest.mark.parametrize("key", ["allOf", "oneOf", "anyOf"])
+def test_composed_schemas_yield_refs(key):
+    schema = {key: [{"$ref": "#/components/schemas/A"}, {key: [_obj("card_id")]}]}
+    rule = _one("/x", "post", requestBody=_json(schema), components={"A": _obj("order_id")})
+    assert rule.object_refs == [_ref("order", "body", "order_id"), _ref("card", "body", "card_id")]
+    page = {"type": "object", "properties": {"items": {"type": "array", "items": {key: [_obj("id")]}}}}
+    rule = _one("/orders", responses={"200": _json({key: [page]})})
+    assert rule.object_refs == [_ref("order", "response", "items[].id")]
+
+
+def test_top_level_arrays_yield_refs():
+    array = {"type": "array", "items": {"$ref": "#/components/schemas/A"}}
+    parts = {"A": _obj("id", "user_id")}
+    rule = _one("/orders", responses={"200": _json(array)}, components=parts)
+    assert rule.object_refs == [_ref("order", "response", "[].id"), _ref("user", "response", "[].user_id")]
+    rule = _one("/x", "post", requestBody=_json(array), components=parts)
+    assert rule.object_refs == [_ref("user", "body", "[].user_id")]
+
+
+def test_self_referencing_and_long_composition_terminate():
+    loop = {"allOf": [{"$ref": "#/components/schemas/A"}, _obj("order_id")]}
+    rule = _one("/x", "post", requestBody=_json(loop), components={"A": loop})
+    assert rule.object_refs == [_ref("order", "body", "order_id")]
+    deep = _obj("order_id")
+    for _ in range(200):
+        deep = {"allOf": [deep]}
+    assert _one("/x", "post", requestBody=_json(deep)).object_refs == [_ref("order", "body", "order_id")]
+
+
+@pytest.mark.parametrize("path", ["/orders/{id}", "/orders/{orderId}", "/a/{order_id}/b/{ref}"])
+def test_unrecognised_path_parameter_is_sensitive(path):
+    assert _one(path).sensitivity == "sensitive"
+
+
+def test_unsecured_admin_get_is_never_public_read():
+    rule = _one("/admin/users", security=[])
+    assert (rule.public, rule.sensitivity, rule.roles) == (True, "sensitive", [])
+
+
+@pytest.mark.parametrize("data", [
+    b'{"paths": {"/a": {"get": {"parameters": 5}}}}',
+    b'{"paths": {"/a": {"get": {"parameters": {"in": "query", "name": "order_id"}}}}}',
+    b'{"paths": {"/a": {"parameters": "x", "get": {}}}}',
+    b'{"paths": {"/a": {"get": {"responses": [1]}}}}',
+    b"paths:\n  /a:\n    post:\n      requestBody: {content: {application/json: {schema: {properties: {1: {}}}}}}\n",
+    b'{"paths": {"/a": {"post": {"requestBody": {"content": {"application/json": {"schema": {"allOf": 5}}}}}}}}',
+    b'{"paths": {"/a": {"post": {"requestBody": {"content": {"application/json": {"schema": {"properties": [1]}}}}}}}}',
+])
+def test_malformed_shapes_raise_spec_error(data):
+    spec = load_spec(data)
+    with pytest.raises(SpecError):
+        draft(spec)
+
+
+@pytest.mark.parametrize("data", [
+    b"[" * 200_000,
+    b'{"paths": ' * 100_000,
+    b"paths: {}\nx: !!bool nope\n",
+    b"paths: {}\nx: !!timestamp nope\n",
+])
+def test_deeply_nested_and_bad_tags_raise_spec_error(data):
+    with pytest.raises(SpecError):
+        load_spec(data)
