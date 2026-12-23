@@ -11,10 +11,12 @@ const OBJECT_TYPES: string[] = ['user', 'order', 'invoice', 'account', 'card', '
 const LOCATIONS: ObjectRef['location'][] = ['path', 'query', 'body', 'response'];
 const CREATES = ['order', 'payment', 'invoice'];
 const MAX_SPEC_BYTES = 1024 * 1024;
-const CONFLICT = 'Someone else changed this table. Reload to see the latest version.';
+const CONFLICT = 'Someone else changed this table. Check the latest version, then save again.';
+const ROW_CHANGED = 'Someone else changed this rule. The form now shows the latest values: make your change again.';
 
 type Draft = {
   version: number; // table version the admin was looking at when editing started
+  base: string; // the rule as it was then
   roles: string[];
   sensitivity: Sensitivity;
   object_refs: ObjectRef[];
@@ -52,9 +54,14 @@ function weakens(orig: AccessItem, d: Draft): boolean {
   );
 }
 
+function ruleKey(r: AccessItem): string {
+  return JSON.stringify([r.public, r.flow, r.roles, r.sensitivity, r.object_refs, r.creates, r.prev_step, r.admin_any_object, r.rate_limit_per_min]);
+}
+
 function toDraft(r: AccessItem, version: number): Draft {
   return {
     version,
+    base: ruleKey(r),
     roles: [...r.roles],
     sensitivity: r.sensitivity,
     object_refs: r.object_refs.map((o) => ({ ...o })),
@@ -88,6 +95,19 @@ export default function AccessTable({ me }: { me: Me }) {
     if (editId === null || !data || data.items.some((r) => r.id === editId)) return;
     cancelEdit();
     setActionError('The rule you were editing is no longer in the table. Your edit was not saved.');
+  }, [data, editId]);
+
+  // After a reload the edit moves to the new table version, but only if its own rule is unchanged.
+  useEffect(() => {
+    const row = data?.items.find((r) => r.id === editId);
+    if (!data || !row || !draft || draft.version === data.version) return;
+    if (ruleKey(row) === draft.base) {
+      setDraft({ ...draft, version: data.version });
+    } else {
+      setDraft(toDraft(row, data.version));
+      setConfirmWeaken(false);
+      setDraftError(ROW_CHANGED);
+    }
   }, [data, editId]);
 
   function toggle(id: number) {
@@ -211,7 +231,7 @@ export default function AccessTable({ me }: { me: Me }) {
     } catch (e) {
       if (e instanceof ApiError && e.status === 409) {
         setDraftError(CONFLICT);
-        reload(); // refresh the table; the typed input stays
+        reload(); // the effect above keeps the typed input unless this rule itself changed
       }
       else if (e instanceof ApiError && e.status === 403) setDraftError(ADMIN_REQUIRED);
       else setDraftError(`Not saved: ${messageOf(e)}`);
@@ -307,7 +327,15 @@ export default function AccessTable({ me }: { me: Me }) {
                         disabled={!admin || busy}
                       />
                     </td>
-                    <td className="mono">{r.operation}</td>
+                    <td>
+                      <span className="mono">{r.operation}</span>
+                      {/* What an approval also grants, so it is never approved unseen. */}
+                      <div className="muted">
+                        {[r.public && 'Public', r.creates && `Creates ${r.creates.type}`, r.admin_any_object && 'Admin may access any object']
+                          .filter(Boolean)
+                          .join(' \u00B7 ')}
+                      </div>
+                    </td>
                     <td>{r.roles.join(', ')}</td>
                     <td>{r.sensitivity}</td>
                     <td className="mono">

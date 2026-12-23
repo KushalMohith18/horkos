@@ -143,7 +143,8 @@ export default function Timeline({ me }: { me: Me }) {
   const [olderCursor, setOlderCursor] = useState<string | null | undefined>(undefined);
   const [loadingOlder, setLoadingOlder] = useState(false);
   const [olderError, setOlderError] = useState<string | null>(null);
-  const [frozen, setFrozen] = useState<EventItem[] | null>(null);
+  // A snapshot keeps its own cursor: "Load older" must continue from the rows on screen, not from the live page.
+  const [frozen, setFrozen] = useState<EventList | null>(null);
 
   const ms = paused ? 0 : POLL_MS;
   const filters = filterQuery(decision, user);
@@ -161,10 +162,10 @@ export default function Timeline({ me }: { me: Me }) {
   const current = events.data?.filters === filters ? events.data : null;
   const loaded = current !== null;
   const liveItems = current?.items ?? [];
-  const liveRef = useRef(liveItems);
-  liveRef.current = liveItems;
+  const liveRef = useRef(current);
+  liveRef.current = current;
 
-  const holding = focusHold || pointerHold || older.length > 0;
+  const holding = focusHold || pointerHold || loadingOlder || older.length > 0;
 
   // Freeze the visible rows while the user is in the table or has loaded older rows.
   useEffect(() => {
@@ -190,20 +191,40 @@ export default function Timeline({ me }: { me: Me }) {
   }, [decision, user]);
 
   // The first cursor is only valid once the list on screen belongs to the current filter.
-  const firstCursor = current?.next ?? null;
+  const firstCursor = (frozen ?? current)?.next ?? null;
   const cursor = olderCursor !== undefined ? olderCursor : firstCursor;
 
   const visible = useMemo(() => {
-    const base = frozen ?? liveItems;
+    const base = frozen?.items ?? liveItems;
     const seen = new Set<string>();
     return [...base, ...older].filter((e) => (seen.has(e.id) ? false : (seen.add(e.id), true)));
   }, [frozen, liveItems, older]);
 
-  const frozenIds = new Set((frozen ?? []).map((e) => e.id));
+  const frozenIds = new Set((frozen?.items ?? []).map((e) => e.id));
   const newCount = frozen ? liveItems.filter((e) => !frozenIds.has(e.id)).length : 0;
+
+  function showNew() {
+    if (!current) return;
+    const bottom = current.items[current.items.length - 1];
+    // Same (ts, id) order as the server's paging.
+    const isOlder = (e: EventItem) => e.ts < bottom.ts || (e.ts === bottom.ts && e.id < bottom.id);
+    const top = frozen?.items[0];
+    if (older.length > 0 && current.next !== null && top && !isOlder(top)) {
+      // The latest page reaches the rows on screen: keep those that fell off it.
+      setFrozen({ ...current, items: [...current.items, ...frozen.items.filter(isOlder)] });
+      return;
+    }
+    // Otherwise there may be a gap: restart from the latest page, whose cursor leads to everything older.
+    filterGen.current++;
+    setLoadingOlder(false);
+    setOlder([]);
+    setOlderCursor(undefined);
+    setFrozen(current);
+  }
 
   async function loadOlder() {
     if (!cursor) return;
+    setFrozen((prev) => prev ?? current);
     setLoadingOlder(true);
     setOlderError(null);
     const gen = filterGen.current;
@@ -314,7 +335,7 @@ export default function Timeline({ me }: { me: Me }) {
 
         {newCount > 0 && (
           <p className="new-events" role="status" aria-live="polite">
-            <button type="button" className="btn" onClick={() => setFrozen(liveRef.current)}>
+            <button type="button" className="btn" onClick={showNew}>
               {newCount} new events, show
             </button>
           </p>
