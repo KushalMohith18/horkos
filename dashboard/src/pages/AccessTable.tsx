@@ -1,7 +1,7 @@
-import { useId, useState, type ChangeEvent } from 'react';
+import { useEffect, useId, useState, type ChangeEvent } from 'react';
 import { api, ApiError } from '../api';
 import type { AccessItem, AccessList, ObjectRef, Sensitivity, SpecResult } from '../types';
-import { ADMIN_REQUIRED, ConfirmDialog, LoadError, messageOf, useLoad, type Me } from './ui';
+import { ADMIN_REQUIRED, ConfirmDialog, LoadError, Skeleton, messageOf, useLoad, type Me } from './ui';
 
 // Role names follow docs/contracts.md section 10.
 const ROLES: string[] = ['customer', 'admin'];
@@ -45,6 +45,9 @@ function weakens(orig: AccessItem, d: Draft): boolean {
     (d.admin_any_object && !orig.admin_any_object) ||
     RANK[d.sensitivity] < RANK[orig.sensitivity] ||
     d.roles.some((role) => !orig.roles.includes(role)) ||
+    Number(d.rate_limit_per_min) > orig.rate_limit_per_min ||
+    (!!orig.prev_step && d.prev_step?.trim() !== orig.prev_step) ||
+    (!!orig.creates && d.creates !== orig.creates.type) ||
     orig.object_refs.some((o) => !kept.has(refKey(o)))
   );
 }
@@ -79,6 +82,13 @@ export default function AccessTable({ me }: { me: Me }) {
 
   const items = data?.items ?? [];
   const unapproved = items.filter((r) => !r.approved).length;
+
+  // An upload or reload can remove the row being edited; drop the edit or Edit stays disabled.
+  useEffect(() => {
+    if (editId === null || !data || data.items.some((r) => r.id === editId)) return;
+    cancelEdit();
+    setActionError('The rule you were editing is no longer in the table. Your edit was not saved.');
+  }, [data, editId]);
 
   function toggle(id: number) {
     setSelected((prev) => {
@@ -258,7 +268,7 @@ export default function AccessTable({ me }: { me: Me }) {
       {notice && <p className="banner" role="status">{notice}</p>}
       {actionError && <p className="banner error" role="alert">{actionError}</p>}
 
-      {loading && !data && <p className="muted" aria-busy="true">Loading access rules...</p>}
+      {loading && !data && <Skeleton label="Loading access rules..." />}
       {error && !data && <LoadError message="Could not load the access table." onRetry={reload} />}
       {error && data && (
         <p className="banner error" role="alert">

@@ -61,7 +61,8 @@ Columns: select, Operation, Roles, Sensitivity, ID fields, Previous step, Limit 
 
 Edit is an inline form with **Save** and **Cancel**: roles (checkboxes), sensitivity, ID fields (type, location, name),
 creates, previous step, admin may access any object, rate limit. `flow` and `public` are read-only. Checking
-"admin may access any object" or lowering sensitivity shows "This weakens protection for this operation." and asks to
+"admin may access any object", adding a role, removing an ID field, lowering sensitivity, raising the rate limit,
+clearing or changing "creates", or clearing or changing the previous step shows "This weakens protection for this operation." and asks to
 confirm. A 409 keeps the input and says "Someone else changed this table. Reload to see the latest version."
 
 ### Mode switch and learning badge
