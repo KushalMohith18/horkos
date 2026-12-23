@@ -188,6 +188,15 @@ async def test_slow_response_check_withholds_the_response(redis, monkeypatch):
     assert ctx.decision == "block" and ctx.severity == "low"
 
 
+@pytest.mark.parametrize("body", [None, {"items": [{}]}, {"items": [{"id": "bad id"}]}])
+async def test_unverifiable_response_is_withheld_without_blaming_the_user(redis, body):
+    listing = rule("GET", "/orders", [ObjectRef(type="order", location="response", name="items[].id")])
+    ctx = make_ctx(redis, listing, claims())
+    leak = await pipeline.run_after(ctx, [ownership], Upstream("response", 200, body), 0.05)
+    assert leak is not None and leak.reasons == [Reason.RESPONSE_LEAK]
+    assert ctx.decision == "block" and ctx.severity == "low"
+
+
 @pytest.fixture
 def flawed_routes(monkeypatch):
     monkeypatch.setenv("DEMO_TEST_ENDPOINTS", "1")     # must be set before the client builds the backend

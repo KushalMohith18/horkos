@@ -109,18 +109,15 @@ def _leak(severity: str = "high") -> Result:
 
 
 async def _check_response(ctx: Ctx, data) -> Result | None:
-    try:
-        pairs = []
-        for ref in ctx.rule.object_refs:
-            if ref.location != "response":
-                continue
-            for value in _response_values(data, ref.name):
-                if value is not None:               # e.g. invoice_id is null before payment
-                    pairs.append((ref.type, value))
-        if any(_verdict(ctx, owner) is not None for owner in await _owners(ctx, pairs)):
-            return _leak()
-    except Exception as exc:                         # cannot verify, so withhold
-        log.error("response check failed: %s", type(exc).__name__)
+    """Raising means "cannot verify": after_failed then withholds the response."""
+    pairs = []
+    for ref in ctx.rule.object_refs:
+        if ref.location != "response":
+            continue
+        for value in _response_values(data, ref.name):
+            if value is not None:               # e.g. invoice_id is null before payment
+                pairs.append((ref.type, value))
+    if any(_verdict(ctx, owner) is not None for owner in await _owners(ctx, pairs)):
         return _leak()
     return None
 
@@ -142,7 +139,7 @@ def _guards_response(ctx: Ctx) -> bool:
 
 
 def after_failed(ctx: Ctx, up: Upstream) -> Result | None:
-    """after() timed out or raised: an unchecked response is withheld. Slowness does not count against the user."""
+    """after() timed out or raised: an unchecked response is withheld. Our failure does not count against the user."""
     if ctx.claims is None or ctx.rule is None or not _guards_response(ctx):
         return None
     if up.outcome != "response" or up.status is None or not 200 <= up.status < 300:
