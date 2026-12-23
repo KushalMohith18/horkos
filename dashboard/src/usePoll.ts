@@ -17,9 +17,11 @@ export function usePoll<T>(fn: () => Promise<T>, ms: number): PollState<T> {
   fnRef.current = fn;
 
   const seq = useRef(0);
+  const inFlight = useRef(0);
 
   const reload = useCallback(async () => {
     const id = ++seq.current;
+    inFlight.current++;
     try {
       const result = await fnRef.current();
       if (id !== seq.current) return;
@@ -28,6 +30,8 @@ export function usePoll<T>(fn: () => Promise<T>, ms: number): PollState<T> {
       setUpdatedAt(Date.now());
     } catch (err) {
       if (id === seq.current) setError(err);
+    } finally {
+      inFlight.current--;
     }
   }, []);
 
@@ -41,7 +45,10 @@ export function usePoll<T>(fn: () => Promise<T>, ms: number): PollState<T> {
     };
     const start = () => {
       if (ms > 0 && timer === undefined && !document.hidden) {
-        timer = window.setInterval(() => void reload(), ms);
+        // A tick never supersedes a slow request, or its answer would be thrown away.
+        timer = window.setInterval(() => {
+          if (inFlight.current === 0) void reload();
+        }, ms);
       }
     };
     const onVisibility = () => {

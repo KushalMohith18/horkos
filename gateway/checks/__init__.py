@@ -2,6 +2,7 @@
 
     async def check(ctx: Ctx) -> Result                      # required, runs before forwarding
     async def after(ctx: Ctx, up: Upstream) -> Result | None  # optional, runs after (or instead of) forwarding
+    def after_failed(ctx: Ctx, up: Upstream) -> Result | None # optional, used when after() raises or times out
 
 Rules:
 - Return Result.ok() when the check does not apply to ctx.rule.

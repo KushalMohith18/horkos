@@ -120,6 +120,7 @@ SEQUENCE_UNUSUAL, SEQUENCE_LOOP, CHECK_FAILED.
 | h:{company}:rev:{sid or jti}, lock:{user} | revocations and locks, with expiry |
 | h:{company}:rev:{session_ref} | written by risk and admin; the revocation check matches it, so it must match `session_ref(sid)` |
 | h:{company}:rl:{user}:{op digest}, risk:{user} | limits and risk |
+| h:{company}:revocations:{user} | session revocations in the last hour; an admin user unblock deletes it |
 | h:{company}:seq:{user}:{sid}, hist:{user}, objmiss:{user} | history and denied IDs |
 | h:{company}:pay:{payment_id} | hash order_id, amount, user, state (created, paid, used) |
 | h:{company}:coupon:{code digest}:{user} | reserved or committed |

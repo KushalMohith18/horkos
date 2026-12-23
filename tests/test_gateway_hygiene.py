@@ -35,7 +35,8 @@ async def gw(redis, keypair, publish, monkeypatch):
 
 
 @pytest.mark.parametrize("path", ["/products%2Fp-1", "/products/%2e%2e/admin", "/products/%2E/p-1",
-                                  "/products//p-1", "/products/p-1%5c..", "/products%00"])
+                                  "/products//p-1", "/products/p-1%5c..", "/products%00",
+                                  "/webhooks/p%61yment", "/orders/ord%2D1003"])
 async def test_ambiguous_path_is_refused_before_backend(gw, path):
     client, hits = gw
     response = await client.get(path)
