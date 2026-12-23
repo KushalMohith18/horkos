@@ -141,6 +141,8 @@ def test_admin_api_reasons_skip_old_events_and_release_tolerates_only_unknown_us
     items += [{"id": "2", "user_id": None, "reasons": ["OTP_LOCKED"]},
               {"id": "3", "user_id": "u-acme-c1", "reasons": ["ROLE_DENIED"]}]
     assert api.reasons("acme", "u-acme-c2", mark, {"NOT_OWNER"}) == {"OTP_LOCKED"}
+    items[0]["count"] = 2                               # the same denial again, grouped into the old row
+    assert api.reasons("acme", "u-acme-c2", mark, {"NOT_OWNER"}) == {"NOT_OWNER", "OTP_LOCKED"}
     api.release("u-acme-c2")
     api.release("u-acme-c2")
     with pytest.raises(_common.client.ApiError):

@@ -10,6 +10,7 @@ from fastapi.testclient import TestClient
 
 from common import config, init_secrets, seed, signing
 from demo_api.app import create_app as demo_create
+from gateway.checks.ownership import ENUM_LIMIT
 from payment_fake.app import create_app as payment_create
 from traffic.attacks import _common
 
@@ -82,7 +83,7 @@ class Stack:
         code = "UNKNOWN_OWNER" if not row else "NOT_OWNER" if row["company"] == user["company"] else "OTHER_COMPANY"
         ids = self.denied.setdefault(user["id"], set())
         ids.add(oid)
-        return (code, "ID_ENUMERATION") if len(ids) >= 10 else (code,)
+        return (code, "ID_ENUMERATION") if len(ids) >= ENUM_LIMIT else (code,)
 
     def check(self, method, path, user, body, raw, headers) -> tuple[int, str | None, dict | None, tuple] | None:
         """(status, company, user, reasons) for a refusal, else None."""

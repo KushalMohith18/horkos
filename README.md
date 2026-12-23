@@ -107,8 +107,7 @@ TLS hardening, protecting several APIs at once.
 - Single gateway instance.
 - Some response fields are not annotated, so the gateway cannot check them by name.
 - In Docker, all clients share one source IP, so IP-based limits treat them as one client.
-- The OTP and rate variables in the compose overrides have an effect only once the gateway OTP and rate-limit
-  checks are built.
+- The OTP variables in the compose overrides have an effect only once the gateway OTP check is built.
 
 ## Layout
 | Path | Content |
