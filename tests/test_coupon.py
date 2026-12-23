@@ -8,6 +8,8 @@ import pytest
 from common import keys
 from common.rules import Rule
 from gateway.app import create_app as gateway_app
+from gateway.checks import coupon
+from gateway.context import Claims, Ctx, Upstream
 
 HMAC_KEY = uuid.uuid4().hex.encode()
 APPLY = Rule(operation="POST /coupons/apply", method="POST", path="/coupons/apply", roles=["customer"],
@@ -89,6 +91,31 @@ async def test_reservation_held_on_timeout(gw, publish, redis, token):
     state["outcome"] = httpx.ReadTimeout("slow")
     await apply(client, token())
     assert await redis.get(KEY) == "reserved"
+
+
+async def test_reservation_released_when_not_forwarded(gw, publish, redis, token, monkeypatch):
+    client, state = gw
+    await publish([APPLY], company="acme", mode="block")
+
+    async def down(*args, **kwargs):
+        raise ConnectionError("event store down")
+
+    monkeypatch.setattr(redis, "xadd", down)            # refused after the coupon was reserved
+    assert (await apply(client, token())).status_code == 503
+    assert state["hits"] == 0 and await redis.get(KEY) is None
+
+
+async def test_failed_request_does_not_release_a_committed_coupon(redis):
+    """Alert mode: A reserves, duplicate B is forwarded and succeeds, then A fails."""
+    a, b = (Ctx(request_id=r, method="POST", path="/coupons/apply", query={}, headers={}, body=b"",
+                json={"code": "welcome10"}, client_ip="127.0.0.1", redis=redis, rule=APPLY,
+                claims=Claims(sub="u-acme-c1", company="acme", role="customer", sid="s", jti=r, exp=0),
+                company="acme", mode="alert") for r in ("a", "b"))
+    await coupon.check(a)
+    await coupon.check(b)
+    await coupon.after(b, Upstream("response", 200))
+    await coupon.after(a, Upstream("response", 400))
+    assert await redis.get(KEY) == "committed"
 
 
 async def test_alert_mode_forwards_second_use_as_would_block(gw, publish, token):

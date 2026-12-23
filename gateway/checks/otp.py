@@ -9,26 +9,28 @@ from common.reasons import Reason
 from gateway.context import Ctx, Result, Upstream
 
 FLOWS = {"login", "otp", "otp_resend"}
-WINDOW = 600             # seconds; a locked counter also expires WINDOW after its last over-limit attempt
+WINDOW = 600             # seconds
 ACCOUNT_TRIES = 5
 CHALLENGE_TRIES = 5
 
-# Counts every key in one step so parallel requests cannot slip past a limit. KEYS[i] has limit ARGV[i + 1].
-# The expiry is set on the first hit and on every hit over the limit, so a lock lasts WINDOW after the last try.
+# Counts in one step so parallel requests cannot slip past a limit. KEYS[i] has limit ARGV[i + 2]; KEYS[1] is the IP
+# and once it is over, nothing else is counted, so a blocked address cannot use up an account's limit.
+# ARGV[2] = 1 (code attempts): each hit over the limit renews the expiry. 0 (code requests): fixed window, because
+# these are counted before the password is checked and renewal would let anyone keep an account blocked.
 _COUNT = """
-local out = {}
 for i, k in ipairs(KEYS) do
   local n = redis.call('INCR', k)
-  if n == 1 or n > tonumber(ARGV[i + 1]) then redis.call('EXPIRE', k, ARGV[1]) end
-  out[i] = n
+  local over = n > tonumber(ARGV[i + 2])
+  if n == 1 or (over and ARGV[2] == '1') then redis.call('EXPIRE', k, ARGV[1]) end
+  if over then return 1 end
 end
-return out
+return 0
 """
 
 
-async def _over_limit(ctx: Ctx, pairs: list[tuple[str, int]]) -> bool:
-    counts = await ctx.redis.eval(_COUNT, len(pairs), *[k for k, _ in pairs], WINDOW, *[lim for _, lim in pairs])
-    return any(n > lim for n, (_, lim) in zip(counts, pairs))
+async def _over_limit(ctx: Ctx, pairs: list[tuple[str, int]], *, lock: bool) -> bool:
+    return bool(await ctx.redis.eval(_COUNT, len(pairs), *[k for k, _ in pairs], WINDOW, int(lock),
+                                     *[lim for _, lim in pairs]))
 
 
 async def _account_of(ctx: Ctx, challenge_id: str) -> str | None:
@@ -46,7 +48,7 @@ async def _check_otp(ctx: Ctx, body: dict) -> Result:
         account = await _account_of(ctx, cid)
         if account:                 # a new code for the same account does not reset this count
             pairs.append((keys.otp("account", account), ACCOUNT_TRIES))
-    if await _over_limit(ctx, pairs):
+    if await _over_limit(ctx, pairs, lock=True):
         return Result.block(Reason.OTP_LOCKED, 429)
     return Result.ok()
 
@@ -65,7 +67,7 @@ async def _check_request(ctx: Ctx, body: dict) -> Result:
     pairs = [(keys.otp("resend", f"ip:{ctx.client_ip}"), int(config.env("HORKOS_OTP_IP_REQUESTS", "100")))]
     if account:
         pairs.append((keys.otp("resend", account), int(config.env("HORKOS_OTP_ACCOUNT_REQUESTS", "5"))))
-    if await _over_limit(ctx, pairs):
+    if await _over_limit(ctx, pairs, lock=False):
         return Result.block(Reason.OTP_REQUEST_FLOOD, 429)
     return Result.ok()
 

@@ -3,12 +3,14 @@ import asyncio
 import json
 import time
 
+import httpx
 import pytest
 
 from common import keys, signing
 from common.reasons import Reason
 from common.rules import Rule
 from gateway import identity, pipeline
+from gateway.app import create_app as gateway_app
 from gateway.checks import payment
 from gateway.context import Claims, Ctx, Upstream
 
@@ -100,6 +102,61 @@ async def test_checkout_never_overwrites_existing_payment(redis):
     await checkout(redis, amount=500, payment_id="pay-x")
     await checkout(redis, amount=1, payment_id="pay-x")
     assert await redis.hget(keys.payment("acme", "pay-x"), "amount") == "500"
+
+
+async def test_checkout_record_is_one_atomic_write(redis, monkeypatch):
+    sent, real = [], redis.execute_command
+
+    async def spy(*args, **options):
+        sent.append(args[0])
+        return await real(*args, **options)
+
+    monkeypatch.setattr(redis, "execute_command", spy)
+    await checkout(redis)
+    assert sent == ["EVAL"]
+
+
+async def test_checkout_never_remaps_a_payment_to_another_company(redis):
+    await checkout(redis, payment_id="pay-x")
+    other = Claims(sub="u-globex-c1", company="globex", role="customer", sid="s3", jti="j3", exp=0)
+    await checkout(redis, claims=other, payment_id="pay-x")
+    assert await redis.get(keys.payment_company("pay-x")) == "acme"
+    assert await redis.hget(keys.owner("payment", "pay-x"), "company") == "acme"
+
+
+@pytest.mark.parametrize("mode", ["alert", "block"])
+async def test_webhook_over_http_through_the_gateway(redis, keypair, publish, mode):
+    hits = []
+
+    def backend(request: httpx.Request) -> httpx.Response:
+        hits.append(request.url.path)
+        return httpx.Response(200, json={})
+
+    upstream = httpx.AsyncClient(transport=httpx.MockTransport(backend), base_url="http://demo_api")
+    app = gateway_app(redis=redis, upstream=upstream, public_key=keypair[1], hmac_key=b"test-gateway-key-not-real")
+    hook = Rule(operation="POST /webhooks/payment", method="POST", path="/webhooks/payment", public=True,
+                flow="payment_webhook", sensitivity="sensitive", approved=True)
+    await publish([hook], company="acme", mode=mode)
+    await checkout(redis)
+    raw = json.dumps({"event_id": "e1", "payment_id": "pay-1", "order_id": "ord-1", "amount": 500,
+                      "status": "succeeded"}).encode()
+    ts = str(int(time.time()))
+    good = signing.webhook_signature(SECRET, ts, raw)
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://gateway") as client:
+        async def post(signature):
+            headers = {"content-type": "application/json", signing.PAY_TS_HEADER: ts}
+            if signature is not None:
+                headers[signing.PAY_SIG_HEADER] = signature
+            return await client.post("/webhooks/payment", content=raw, headers=headers)
+
+        for bad in (None, signing.webhook_signature(b"forged-key", ts, raw)):
+            assert (await post(bad)).status_code == 401
+        assert hits == [] and await state(redis, "pay-1") == "created"
+        assert (await post(good)).status_code == 200
+        assert hits == ["/webhooks/payment"] and await state(redis, "pay-1") == "paid"
+        # the replay is forwarded or refused by this company's mode, so the company lookup worked
+        assert (await post(good)).status_code == (200 if mode == "alert" else 403)
+    await upstream.aclose()
 
 
 async def test_confirm_without_verified_payment_is_refused_in_both_modes(redis):

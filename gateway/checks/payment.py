@@ -2,7 +2,7 @@
 
 check: flow "payment_webhook": signature first (always), then created -> paid only if order and amount match.
   flow "confirm": paid -> used for this order and user, atomically; anything else is refused (always).
-after: flow "checkout" 2xx records the payment from the backend response only (HSETNX, never overwrite).
+after: flow "checkout" 2xx records the payment from the backend response only (one Lua script, never overwrite).
   flow "confirm": back to paid only on not_forwarded or 4xx; hold on unknown or 5xx.
 """
 from common import config, keys, signing
@@ -29,6 +29,17 @@ if st ~= 'paid' then return 'INVALID' end
 if redis.call('HGET', KEYS[1], 'order_id') ~= ARGV[1] or redis.call('HGET', KEYS[1], 'user') ~= ARGV[2] then return 'INVALID' end
 redis.call('HSET', KEYS[1], 'state', 'used')
 return 'OK'
+"""
+
+
+# KEYS payment hash, payment_company, owner hash; ARGV order_id, amount, user, company. One script: all or nothing.
+RECORD_LUA = """
+if redis.call('EXISTS', KEYS[1]) == 1 then return 0 end
+redis.call('HSET', KEYS[1], 'state', 'created', 'order_id', ARGV[1], 'amount', ARGV[2], 'user', ARGV[3])
+redis.call('SET', KEYS[2], ARGV[4], 'NX')
+redis.call('HSETNX', KEYS[3], 'company', ARGV[4])
+redis.call('HSETNX', KEYS[3], 'owner', ARGV[3])
+return 1
 """
 
 
@@ -94,14 +105,9 @@ async def _record(ctx: Ctx, data) -> None:
     if not isinstance(oid, str) or not _is_amount(amount):
         raise ValueError("bad checkout response")
     company, user = ctx.claims.company, ctx.claims.sub
-    key = keys.payment(company, pid)
-    if not await ctx.redis.hsetnx(key, "state", "created"):   # never overwrite an existing payment
+    names = keys.payment(company, pid), keys.payment_company(pid), keys.owner("payment", pid)
+    if not await ctx.redis.eval(RECORD_LUA, 3, *names, oid, str(amount), user, company):
         raise ValueError("payment exists")
-    await ctx.redis.hset(key, mapping={"order_id": oid, "amount": str(amount), "user": user})
-    await ctx.redis.set(keys.payment_company(pid), company)
-    owner = keys.owner("payment", pid)
-    await ctx.redis.hsetnx(owner, "company", company)
-    await ctx.redis.hsetnx(owner, "owner", user)
 
 
 async def after(ctx: Ctx, up: Upstream) -> Result | None:
