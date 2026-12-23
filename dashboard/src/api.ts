@@ -13,6 +13,13 @@ export class ApiError extends Error {
 let csrfToken: string | null = null;
 let unauthorizedHandler: (() => void) | null = null;
 
+let staleCsrfHandler: (() => Promise<boolean>) | null = null;
+
+// The handler re-reads the session; true means same user with a fresh token, so the refused write can be resent.
+export function onStaleCsrf(handler: (() => Promise<boolean>) | null): void {
+  staleCsrfHandler = handler;
+}
+
 export function setCsrfToken(token: string | null): void {
   csrfToken = token;
 }
@@ -23,7 +30,7 @@ export function onUnauthorized(handler: (() => void) | null): void {
 
 const WRITE_METHODS = new Set(["POST", "PUT", "PATCH", "DELETE"]);
 
-export async function api<T>(method: string, path: string, body?: unknown): Promise<T> {
+export async function api<T>(method: string, path: string, body?: unknown, retried = false): Promise<T> {
   if (import.meta.env.VITE_MOCK === "1") {
     const mock = await import("./mock");
     return mock.mockApi<T>(method, path, body);
@@ -61,6 +68,11 @@ export async function api<T>(method: string, path: string, body?: unknown): Prom
     if (response.status === 401 && path !== "/auth/login") {
       csrfToken = null;
       unauthorizedHandler?.();
+    }
+    // Signing in again in another tab replaces the token. The server refused the write, so nothing was done yet.
+    if (response.status === 403 && message === "csrf token missing or wrong" && !retried && staleCsrfHandler) {
+      if (await staleCsrfHandler()) return api<T>(method, path, body, true);
+      throw new ApiError(0, "Your session changed. Try again.");
     }
     throw new ApiError(response.status, message);
   }

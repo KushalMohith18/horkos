@@ -63,7 +63,7 @@ Edit is an inline form with **Save** and **Cancel**: roles (checkboxes), sensiti
 creates, previous step, admin may access any object, rate limit. `flow` and `public` are read-only. Checking
 "admin may access any object", adding a role, removing an ID field, lowering sensitivity, raising the rate limit,
 clearing or changing "creates", or clearing or changing the previous step shows "This weakens protection for this operation." and asks to
-confirm. A 409 keeps the input and says "Someone else changed this table. Reload to see the latest version."
+confirm. A 409 keeps the input and says "Someone else changed this table. Check the latest version, then save again."
 
 ### Mode switch and learning badge
 - Mode is a two-option radio group, **Alert** and **Block**, with the current one checked. Every change needs a dialog:

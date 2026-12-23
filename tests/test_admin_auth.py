@@ -19,7 +19,9 @@ def redis_store():
 
 
 @pytest.fixture
-async def admin_client(redis_store, tmp_path):
+async def admin_client(redis_store, tmp_path, monkeypatch):
+    # A built dashboard is mounted at "/" and would shadow the test-only route added below.
+    monkeypatch.setenv("DASHBOARD_DIR", str(tmp_path / "no-dashboard"))
     app = create_app(redis=redis_store, db_path=str(tmp_path / "t.db"), users=USERS)
 
     @app.post("/admin/v1/_test_write")  # test-only write route to exercise require_admin
