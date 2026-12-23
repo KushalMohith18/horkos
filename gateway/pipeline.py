@@ -64,7 +64,8 @@ async def run_after(ctx: Ctx, ran: list, up: Upstream, timeout: float) -> Result
             result = await asyncio.wait_for(hook(ctx, up), timeout)
         except Exception as exc:
             log.error("after hook %s failed: %s", module.__name__, type(exc).__name__)
-            continue
+            fallback = getattr(module, "after_failed", None)     # fail closed where the hook guards the response
+            result = fallback(ctx, up) if fallback else None
         if result is not None and apply(ctx, result):
             withheld = result
     return withheld

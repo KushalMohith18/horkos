@@ -1,10 +1,10 @@
 import { useState } from 'react';
 import { api } from '../api';
 import type { AuditList } from '../types';
-import { LoadError, Time, messageOf, useLoad, type Me } from './ui';
+import { LoadError, Skeleton, Time, messageOf, useLoad, type Me } from './ui';
 
 export default function Audit(_: { me: Me }) {
-  const { data, setData, error, loading, reload } = useLoad<AuditList>(() =>
+  const { data, setData, error, loading, reload, updatedAt } = useLoad<AuditList>(() =>
     api<AuditList>('GET', '/audit?limit=50'),
   );
   const [olderBusy, setOlderBusy] = useState(false);
@@ -35,11 +35,11 @@ export default function Audit(_: { me: Me }) {
         <h2 id="audit-title">Audit</h2>
       </div>
 
-      {loading && !data && <p className="muted" aria-busy="true">Loading audit log...</p>}
+      {loading && !data && <Skeleton label="Loading audit log..." />}
       {error && !data && <LoadError message="Could not load the audit log." onRetry={reload} />}
       {error && data && (
         <p className="banner error" role="alert">
-          Connection lost. Showing the last loaded entries.
+          Connection lost. Showing data from {updatedAt ? new Date(updatedAt * 1000).toLocaleTimeString() : 'earlier'}.
         </p>
       )}
       {data && items.length === 0 && <p>No audit entries yet.</p>}

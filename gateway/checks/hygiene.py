@@ -4,7 +4,8 @@ import re
 from urllib.parse import parse_qsl
 
 MAX_BODY = 64 * 1024
-_BAD_PATH = re.compile(r"%25(2f|5c|2e)|%2f|%5c|%00|%2e|\\|//|/\.\.?(/|$)", re.IGNORECASE)
+# No "%" at all: no route or ID needs it, and the backend decodes it, so "p%61y" would dodge the route table.
+_BAD_PATH = re.compile(r"%|\\|//|/\.\.?(/|$)")
 
 
 class Malformed(Exception):

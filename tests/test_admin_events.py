@@ -76,7 +76,7 @@ async def test_company_none_and_foreign_ids_are_invisible(store, app, client):
 
 
 async def test_denials_of_one_kind_by_one_user_are_grouped(store, app, client):
-    now = time.time()
+    now = time.time() // 60 * 60 - 1          # last second of a clock minute
     store.ingest([ev(id="a", ts=now), ev(id="b", ts=now - 10), ev(id="c", ts=now - 20),
                   ev(id="d", user="u-acme-c2", ts=now - 5), ev(id="e", ts=now - 300)], "9-0")
     as_user(app, role="viewer")

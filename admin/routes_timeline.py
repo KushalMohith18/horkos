@@ -1,8 +1,10 @@
 """Timeline, event detail, feedback, revoke and unblock, audit. Mounted under /admin/v1 by admin.app.
 
 Company comes only from the verified session. Every ID is looked up inside that company, so a foreign ID is 404.
-Each change writes its audit row in the same transaction as the change; if either fails, neither is kept.
+The audit row is committed before Redis is touched, so no change can exist without one. If Redis then fails, a
+"<action>.failed" row is added.
 """
+import math
 import time
 from typing import Literal, Optional
 
@@ -16,7 +18,6 @@ from common.reasons import MESSAGES
 router = APIRouter()
 
 TOTALS = ("allow", "flag", "would_block", "block", "revoke")
-GROUP_SECONDS = 60
 SESSION_TTL = 86400
 ACTIONS = {
     "allow": "Allowed.",
@@ -38,18 +39,22 @@ class FeedbackBody(BaseModel):
 
 async def _change(request: Request, user: User, action: str, target: str, detail: str, redis_op=None,
                   event_id: Optional[str] = None) -> None:
-    """Audit row, optional feedback row and optional Redis change commit together or not at all."""
+    """Commits the audit row (and feedback row), then makes the Redis change."""
     store = request.app.state.store
-    async with store.lock:
-        try:
-            with store.transaction() as c:
-                store.audit(c, user.company, user.username, action, target, detail)
-                if event_id is not None:
-                    store.feedback(c, user.company, event_id, detail, user.username)
-                if redis_op is not None:
-                    await redis_op()
-        except Exception:
-            raise HTTPException(503, "change failed; nothing was saved")
+    try:
+        with store.transaction():
+            store.audit(user.company, user.username, action, target, detail)
+            if event_id is not None:
+                store.feedback(user.company, event_id, detail, user.username)
+    except Exception:
+        raise HTTPException(503, "change failed; nothing was saved")
+    if redis_op is None:
+        return
+    try:
+        await redis_op()
+    except Exception:
+        store.audit(user.company, user.username, f"{action}.failed", target, detail)
+        raise HTTPException(503, "change failed; retry")
 
 
 def _session_known(store, company: str, ref: str) -> bool:
@@ -64,26 +69,18 @@ def _user_known(store, company: str, user_id: str) -> bool:
     return store.user_known(company, user_id)
 
 
-def _group(rows: list[dict]) -> list[dict]:
-    """Denials of one kind by one user with the same first reason, within GROUP_SECONDS, become one item."""
-    items: list[dict] = []
-    open_groups: dict[tuple, dict] = {}
-    for r in rows:
-        key = (r["user_id"], r["decision"], (r["reasons"] or [None])[0])
-        group = open_groups.get(key)
-        if r["decision"] != "allow" and group is not None and group["_oldest"] - r["ts"] <= GROUP_SECONDS:
-            group["count"] += 1
-            group["_oldest"] = r["ts"]
-            continue
-        item = {"id": r["id"], "ts": r["ts"], "user_id": r["user_id"], "role": r["role"], "operation": r["operation"],
-                "decision": r["decision"], "reasons": r["reasons"], "status": r["status"], "count": 1,
-                "_oldest": r["ts"]}
-        items.append(item)
-        if r["decision"] != "allow":
-            open_groups[key] = item
-    for item in items:
-        del item["_oldest"]
-    return items
+def _cursor(before: Optional[str]) -> Optional[tuple[float, str]]:
+    """"ts" or "ts:id", as returned in `next`."""
+    if before is None:
+        return None
+    ts, _, event_id = before.partition(":")
+    try:
+        value = float(ts)
+    except ValueError:
+        value = math.nan
+    if not math.isfinite(value):
+        raise HTTPException(422, "invalid request")
+    return value, event_id
 
 
 @router.get("/summary")
@@ -121,11 +118,11 @@ async def timeline(request: Request, minutes: int = Query(60, ge=1, le=1440),
 async def list_events(request: Request,
                       decision: Optional[Literal["allow", "flag", "would_block", "block", "revoke"]] = None,
                       user: Optional[str] = Query(None, max_length=64),
-                      before: Optional[float] = None,
+                      before: Optional[str] = Query(None, max_length=200),
                       limit: int = Query(50, ge=1, le=200),
                       current: User = Depends(require_user)):
-    rows = request.app.state.store.events(current.company, decision, user, before, limit)
-    return {"items": _group(rows), "next": rows[-1]["ts"] if len(rows) == limit else None}
+    rows = request.app.state.store.events(current.company, decision, user, _cursor(before), limit)
+    return {"items": rows, "next": f"{rows[-1]['ts']!r}:{rows[-1]['id']}" if len(rows) == limit else None}
 
 
 @router.get("/events/{event_id}")
@@ -178,14 +175,15 @@ async def unblock_user(user_id: str, body: ReasonBody, request: Request, admin: 
     if not _user_known(request.app.state.store, admin.company, user_id):
         raise HTTPException(404, "not found")
     redis, c = request.app.state.redis, admin.company
-    keys_to_clear = [keys.lock(c, user_id), keys.risk(c, user_id), keys.object_miss(c, user_id)]
+    keys_to_clear = [keys.lock(c, user_id), keys.risk(c, user_id), keys.object_miss(c, user_id),
+                     keys.revocations(c, user_id)]
     await _change(request, admin, "user.unblock", f"user:{user_id}", body.reason,
                   redis_op=lambda: redis.delete(*keys_to_clear))
     return Response(status_code=204)
 
 
 @router.get("/audit")
-async def audit_log(request: Request, before: Optional[int] = None, limit: int = Query(50, ge=1, le=200),
+async def audit_log(request: Request, before: Optional[int] = Query(None, ge=1, le=2**63 - 1), limit: int = Query(50, ge=1, le=200),
                     user: User = Depends(require_user)):
     rows = request.app.state.store.audit_list(user.company, before, limit)
     return {"items": rows, "next": rows[-1]["id"] if len(rows) == limit else None}
