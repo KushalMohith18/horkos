@@ -240,3 +240,12 @@ def test_test_routes_are_absent_unless_enabled(keypair, monkeypatch):
     monkeypatch.delenv("DEMO_TEST_ENDPOINTS", raising=False)
     paths = create_app(public_key=keypair[1], hmac_key=HMAC_KEY).openapi()["paths"]
     assert not [p for p in paths if p.startswith("/test/")]
+
+
+def test_flawed_patch_and_delete_have_no_owner_check(api, tok):
+    # Test route only: c1 changes and removes a globex order.
+    body = {"items": [{"product_id": "p-4", "qty": 1}]}
+    r = call(api, "PATCH", "/test/flawed/orders/ord-1005", tok["c1"], body)
+    assert r.status_code == 200 and r.json()["total"] == 12000
+    assert call(api, "DELETE", "/test/flawed/orders/ord-1005", tok["c1"]).status_code == 204
+    assert call(api, "GET", "/orders/ord-1005", tok["g1"]).status_code == 404

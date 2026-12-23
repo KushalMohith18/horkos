@@ -134,8 +134,8 @@ def main(argv=None) -> int:
     args = parser.parse_args(argv)
     if bool(args.url) != bool(args.direct_url):
         parser.error("--url and --direct-url must be given together (omit both to measure in process)")
-    if args.direct_url and not args.hmac_file:
-        parser.error("--hmac-file is required with --direct-url")
+    if args.direct_url and not (args.hmac_file and Path(args.hmac_file).is_file()):
+        parser.error("--hmac-file must name the gateway HMAC secret file when --direct-url is given")
     if args.n < 1 or args.rate <= 0:
         parser.error("--n must be at least 1 and --rate above 0")
     return asyncio.run(through_stack(args) if args.url else in_process(args))
