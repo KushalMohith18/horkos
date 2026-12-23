@@ -1,7 +1,7 @@
 FROM node:22-alpine AS ui
 WORKDIR /ui
 COPY dashboard/ ./
-RUN npm install --no-audit --no-fund && npm run build
+RUN npm ci --no-audit --no-fund && npm run build
 
 FROM python:3.11-slim
 WORKDIR /app

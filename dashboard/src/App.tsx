@@ -88,7 +88,7 @@ export default function App() {
       }
     }
     setCsrfToken(null);
-    setSessionEnded(false);
+    setSessionEnded(true);
     setMe(null);
   }
 
