@@ -46,6 +46,8 @@ export async function api<T>(method: string, path: string, body?: unknown): Prom
     headers,
     body: payload,
     credentials: "same-origin",
+    // Reads must fail rather than hang. Writes are left alone: aborting one leaves its outcome unknown.
+    signal: method === "GET" ? AbortSignal.timeout(10_000) : undefined,
   });
 
   if (!response.ok) {

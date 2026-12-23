@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type KeyboardEvent } from "react";
+import { useEffect, useRef, useState } from "react";
 import { ConfirmDialog } from "./ui";
 import { api, ApiError } from "../api";
 import { usePoll } from "../usePoll";
@@ -38,40 +38,20 @@ export default function Drawer({ id, me, onClose }: Props) {
   const [reason, setReason] = useState("");
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState<{ ok: boolean; text: string } | null>(null);
-  const panelRef = useRef<HTMLElement>(null);
+  const panelRef = useRef<HTMLDialogElement>(null);
   const closeRef = useRef<HTMLButtonElement>(null);
   const opener = useRef<Element | null>(null);
   const isAdmin = me.role === "admin";
 
   useEffect(() => {
-    opener.current = document.activeElement;
+    opener.current ??= document.activeElement;
+    // A native modal dialog makes the page behind it inert: no focus, no clicks.
+    if (!panelRef.current?.open) panelRef.current?.showModal();
     closeRef.current?.focus();
     return () => {
       if (opener.current instanceof HTMLElement) opener.current.focus();
     };
   }, []);
-
-  function onKeyDown(event: KeyboardEvent<HTMLElement>) {
-    // Escape inside the native dialog is handled by the dialog itself.
-    if ((event.target as HTMLElement).closest("dialog")) return;
-    if (event.key === "Escape") {
-      event.preventDefault();
-      onClose();
-      return;
-    }
-    if (event.key !== "Tab" || !panelRef.current) return;
-    const items = panelRef.current.querySelectorAll<HTMLElement>("button:not([disabled]), a[href], input, select, textarea");
-    if (items.length === 0) return;
-    const first = items[0];
-    const last = items[items.length - 1];
-    if (event.shiftKey && document.activeElement === first) {
-      event.preventDefault();
-      last.focus();
-    } else if (!event.shiftKey && document.activeElement === last) {
-      event.preventDefault();
-      first.focus();
-    }
-  }
 
   async function runAction(action: PendingAction, reason: string) {
     setBusy(true);
@@ -110,13 +90,19 @@ export default function Drawer({ id, me, onClose }: Props) {
   const d = detail.data;
 
   return (
-    <aside
+    <dialog
       ref={panelRef}
       className="drawer"
-      role="dialog"
-      aria-modal="true"
       aria-labelledby="drawer-title"
-      onKeyDown={onKeyDown}
+      // React also delivers these from the nested confirm dialog, so check the target.
+      onCancel={(e) => {
+        if (e.target !== e.currentTarget) return;
+        e.preventDefault();
+        onClose();
+      }}
+      onClose={(e) => {
+        if (e.target === e.currentTarget) onClose();
+      }}
     >
       <header className="drawer-head">
         <h2 id="drawer-title">Event details</h2>
@@ -319,7 +305,7 @@ export default function Drawer({ id, me, onClose }: Props) {
           <textarea value={reason} maxLength={500} required onChange={(e) => setReason(e.target.value)} />
         </label>
       </ConfirmDialog>
-    </aside>
+    </dialog>
   );
 }
 
