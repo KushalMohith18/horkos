@@ -38,10 +38,15 @@ async def test_missing_and_forged_tokens_are_rejected_in_alert_mode(client, publ
     assert response.status_code == 401
 
 
-async def test_unimplemented_check_fails_closed(client, publish, token):
+async def test_unimplemented_check_fails_closed(client, publish, token, monkeypatch):
+    from gateway.checks import sequence
+
+    async def unfinished(ctx):
+        raise NotImplementedError
+    monkeypatch.setattr(sequence, "check", unfinished)
     await publish([ORDER], company="acme", mode="alert")
     response = await client.get("/orders/ord-1001", headers={"Authorization": f"Bearer {token()}"})
-    assert response.status_code == 503      # update once ownership is implemented
+    assert response.status_code == 503
 
 
 async def test_unknown_route_blocked_without_company(client, publish):
