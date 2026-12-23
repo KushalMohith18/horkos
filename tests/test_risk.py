@@ -117,3 +117,17 @@ async def test_parallel_denials_from_one_session_are_one_revocation(client, publ
     await asyncio.gather(*(client.get("/admin/users", headers=headers) for _ in range(8)))
     assert await redis.exists(keys.revoked("acme", session_ref(_sid(headers["Authorization"]))))
     assert not await redis.exists(keys.lock("acme", "u-acme-c1"))
+
+
+async def test_clearing_the_revocation_count_prevents_an_immediate_relock(client, publish, token, redis):
+    await publish([ME, ADMIN], company="acme", mode="block")
+    first = auth(token)
+    for _ in range(3):
+        await client.get("/admin/users", headers=first)
+    user = ("acme", "u-acme-c1")
+    assert await redis.get(keys.revocations(*user)) == "1"
+    await redis.delete(keys.lock(*user), keys.risk(*user), keys.revocations(*user))     # what unblock must do
+    second = auth(token)
+    for _ in range(3):
+        await client.get("/admin/users", headers=second)
+    assert not await redis.exists(keys.lock(*user))

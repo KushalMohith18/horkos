@@ -21,9 +21,6 @@ REVOKE_TTL = 1800
 LOCK_AFTER = 2            # revocations in the hour
 LOCK_TTL = 900
 REVOCATION_COUNT_TTL = 3600
-# shortcut: revocation counter reuses keys.rate under a reserved operation name because keys.py has no
-#   revocation key; add a keys.revocations() helper when docs/contracts.md is next changed.
-REVOCATION_OP = "__revocations__"
 
 # KEYS[1] bucket hash, KEYS[2] risk counter. ARGV[1] base limit per minute, ARGV[2] now in ms.
 BUCKET = """
@@ -93,8 +90,8 @@ async def after(ctx: Ctx, up: Upstream) -> Result | None:
         ctx.decision = "revoke"
     if not newly:                               # parallel denials from one session are one revocation
         return None
-    revocations = await r.eval(INCR_WINDOW, 1,
-                               _scoped(ctx, keys.rate(c.company, c.sub, REVOCATION_OP)), REVOCATION_COUNT_TTL)
+    revocations = await r.eval(INCR_WINDOW, 1, _scoped(ctx, keys.revocations(c.company, c.sub)),
+                               REVOCATION_COUNT_TTL)
     if int(revocations) >= LOCK_AFTER:
         await r.set(_scoped(ctx, keys.lock(c.company, c.sub)), "1", ex=LOCK_TTL)
     return None
