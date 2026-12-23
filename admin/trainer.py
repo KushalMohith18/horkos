@@ -1,4 +1,5 @@
 """Trains gateway.model per role on one company's own clean session events and saves the JSON model in Redis."""
+import asyncio
 import hashlib
 import json
 import time
@@ -7,11 +8,32 @@ from common import keys
 from gateway import model as seqmodel
 
 
-async def train(store, redis, company: str) -> dict:
-    """Returns the saved meta. Raises ValueError when no role has enough clean sessions (no model is saved)."""
+async def train(store, redis, company: str):
+    """Returns (meta, save). Nothing is written until save() is awaited, so the caller can audit first.
+
+    Raises ValueError when no role has enough clean sessions.
+    """
+    try:
+        previous = json.loads(await redis.get(keys.model(company)) or "{}")
+    except ValueError:
+        previous = {}  # a corrupt model is replaced, retraining is the repair
+    rows = store.session_events(company)  # sqlite stays on the loop thread, the connection is shared
+    meta, models = await asyncio.to_thread(_fit, rows, previous)
+
+    async def save() -> None:
+        async with redis.pipeline(transaction=True) as p:
+            p.set(keys.model(company), json.dumps({**models, "meta": meta}))
+            p.hincrby(keys.settings(company), "config_version", 1)
+            await p.execute()
+
+    return meta, save
+
+
+def _fit(rows: list[dict], previous: dict) -> tuple[dict, dict]:
+    """CPU work, run off the event loop. A role without enough sessions now keeps its previous model."""
     sessions: dict[str, dict] = {}
     dropped: set[str] = set()
-    for row in store.session_events(company):
+    for row in rows:
         ref = row["session_ref"]
         if not ref:
             continue
@@ -29,18 +51,21 @@ async def train(store, redis, company: str) -> dict:
     items = sorted(json.dumps([role, toks]) for role, group in by_role.items() for toks in group)
     models, counts = {}, {}
     for role, group in by_role.items():
+        group.sort()  # row order from the database is not fixed; the holdout split must be
         trained = len(group) >= seqmodel.MIN_SESSIONS
         counts[role] = {"sessions": len(group), "trained": trained}
         if trained:
             models[role] = seqmodel.train(group)
     if not models:
         raise ValueError("not enough clean sessions")
+    for role, old in previous.items():
+        if role != "meta" and role not in models:
+            models[role] = old
+            counts[role] = {"sessions": len(by_role.get(role, [])), "trained": True, "kept": True}
 
     meta = {
         "trained_at": int(time.time()),
         "data_hash": hashlib.sha256("\n".join(items).encode()).hexdigest(),
         "counts": counts,
     }
-    await redis.set(keys.model(company), json.dumps({**models, "meta": meta}))
-    await redis.hincrby(keys.settings(company), "config_version", 1)
-    return meta
+    return meta, models

@@ -1,14 +1,17 @@
 """Sequence model maths, the trainer and the learning routes. No Docker: fakeredis and a fake store."""
+import asyncio
 import json
-from types import SimpleNamespace
+import random
+import threading
 
 import httpx
 import pytest
-from fastapi import FastAPI
 
-from admin.routes_learning import make_router
+from admin import routes_learning
+from admin.app import create_app
 from admin.trainer import train as train_company
 from common import keys
+from common.events import Event
 from gateway import model as m
 
 LOGIN, LIST, VIEW, BUY = "login|2xx", "list|2xx", "view|2xx", "buy|2xx"
@@ -46,6 +49,20 @@ def test_held_out_normal_sessions_stay_under_thresholds():
     assert model["low"] <= model["high"]
 
 
+def random_session(rng) -> list[str]:
+    browse = [step for _ in range(rng.choice([1, 1, 1, 2, 2, 3])) for step in (LIST, VIEW)]
+    return [LOGIN, *browse, *([BUY] if rng.random() < 0.7 else [])]
+
+
+def test_unseen_normal_sessions_stay_under_the_flag_threshold():
+    train_rng, test_rng = random.Random(1), random.Random(2)
+    model = m.train([random_session(train_rng) for _ in range(500)])
+    unseen = [random_session(test_rng) for _ in range(500)]  # used for neither counts nor thresholds
+    flagged = sum(any(m.score(model, s[:i])[0] > model["low"] for i in range(1, len(s) + 1)) for s in unseen)
+    assert flagged / len(unseen) < 0.02
+    assert m.score(model, [BUY, LOGIN, BUY])[0] > model["low"]
+
+
 def test_abnormal_order_scores_above_low():
     model = fit()
     abnormal = [BUY, LOGIN, BUY]
@@ -79,13 +96,9 @@ def test_too_few_sessions_is_refused():
 class FakeStore:
     def __init__(self, rows):
         self.rows = rows
-        self.audited = []
 
     def session_events(self, company):
         return [r for r in self.rows if r["company"] == company]
-
-    def audit(self, company, actor, action, target, detail):
-        self.audited.append((company, actor, action, target, detail))
 
 
 def rows_for(company: str, flows: list[list[str]], role="customer", decision="allow", offset=0):
@@ -104,7 +117,9 @@ async def test_trainer_uses_only_clean_sessions_of_the_company(redis):
     other = rows_for("globex", [normal(i) for i in range(12)], offset=200)
     store = FakeStore(clean + flagged + other)
 
-    meta = await train_company(store, redis, "acme")
+    meta, save = await train_company(store, redis, "acme")
+    assert await redis.get(keys.model("acme")) is None  # nothing is written before save
+    await save()
 
     assert meta["counts"]["customer"] == {"sessions": 12, "trained": True}
     saved = json.loads(await redis.get(keys.model("acme")))
@@ -120,21 +135,111 @@ async def test_trainer_refuses_without_enough_clean_sessions(redis):
     assert await redis.get(keys.model("acme")) is None
 
 
+async def test_retraining_keeps_the_model_of_a_role_with_too_few_sessions(redis):
+    both = rows_for("acme", [normal(i) for i in range(12)]) + rows_for(
+        "acme", [normal(i) for i in range(12)], role="admin", offset=50)
+    _, save = await train_company(FakeStore(both), redis, "acme")
+    await save()
+    before = json.loads(await redis.get(keys.model("acme")))["admin"]
+
+    fewer = [r for r in both if r["role"] == "customer"] + rows_for("acme", [normal(0)], role="admin", offset=90)
+    meta, save = await train_company(FakeStore(fewer), redis, "acme")
+    await save()
+
+    assert json.loads(await redis.get(keys.model("acme")))["admin"] == before
+    assert meta["counts"]["admin"] == {"sessions": 1, "trained": True, "kept": True}
+
+
+async def test_same_data_in_any_row_order_gives_the_same_model(redis):
+    rows = rows_for("acme", [normal(i) if i % 7 else [LOGIN, BUY, LIST] for i in range(40)])
+    seen = []
+    for seed in range(4):
+        random.Random(seed).shuffle(rows)
+        meta, save = await train_company(FakeStore(list(rows)), redis, "acme")
+        await save()
+        saved = json.loads(await redis.get(keys.model("acme")))
+        seen.append((meta["data_hash"], saved["customer"]))
+    assert all(s == seen[0] for s in seen)
+
+
+USERS = [{"username": "a1", "company": "acme", "role": "admin", "password": "pw-admin-1"},
+         {"username": "v1", "company": "acme", "role": "viewer", "password": "pw-viewer-1"}]
+TRAIN = "/admin/v1/learning/train"
+LEARNING = "/admin/v1/learning"
+
+
 @pytest.fixture
-def learning_app(redis):
-    user = SimpleNamespace(username="a1", company="acme", role="admin")
-    app = FastAPI()
-    app.include_router(make_router(lambda: user, lambda: user))
-    app.state.redis = redis
-    app.state.store = FakeStore(rows_for("acme", [normal(i) for i in range(12)]))
+def admin_app(redis, tmp_path):
+    """The real admin service and store."""
+    app = create_app(redis=redis, db_path=str(tmp_path / "a.db"), users=USERS)
+    events = [Event(id=f"e{n}", ts=n + 1, request_id="r", company=r["company"], role=r["role"],
+                    session_ref=r["session_ref"], operation=r["operation"], status=r["status"],
+                    decision=r["decision"]).model_dump_json()
+              for n, r in enumerate(rows_for("acme", [normal(i) for i in range(12)]))]
+    app.state.store.ingest(events, "1-0")
     return app
 
 
-async def test_learning_status_then_train_audits(learning_app):
-    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=learning_app), base_url="http://admin") as c:
-        assert (await c.get("/learning")).json() == {"status": "not_trained"}
-        body = (await c.post("/learning/train")).json()
+def browser(app):
+    return httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="https://admin.test")
+
+
+async def login(c, name="a1", password="pw-admin-1") -> dict:
+    r = await c.post("/admin/v1/auth/login", json={"username": name, "password": password})
+    return {"X-CSRF-Token": r.json()["csrf_token"]}
+
+
+async def test_learning_needs_session_csrf_and_admin_role(admin_app, redis):
+    async with browser(admin_app) as c:
+        assert (await c.get(LEARNING)).status_code == 401
+        assert (await c.post(TRAIN)).status_code == 401
+        await login(c)
+        assert (await c.post(TRAIN)).status_code == 403  # no CSRF header
+        headers = await login(c, "v1", "pw-viewer-1")
+        assert (await c.post(TRAIN, headers=headers)).status_code == 403
+        assert (await c.get(LEARNING)).json() == {"status": "not_trained"}
+    assert await redis.get(keys.model("acme")) is None
+
+
+async def test_train_writes_one_audit_row(admin_app):
+    async with browser(admin_app) as c:
+        headers = await login(c)
+        body = (await c.post(TRAIN, headers=headers)).json()
         assert body["status"] == "ready"
-        assert (await c.get("/learning")).json()["data_hash"] == body["data_hash"]
-    store = learning_app.state.store
-    assert store.audited == [("acme", "a1", "train", "model", body["data_hash"])]
+        assert (await c.get(LEARNING)).json()["data_hash"] == body["data_hash"]
+    rows = admin_app.state.store.audit_list("acme", None, 10)
+    assert [(r["actor"], r["action"], r["target"], r["detail"]) for r in rows] == [
+        ("a1", "train", "model", body["data_hash"])]
+
+
+async def test_failed_audit_keeps_the_old_model(admin_app, redis, monkeypatch):
+    def broken(*args):
+        raise OSError("disk full")
+    monkeypatch.setattr(admin_app.state.store, "audit", broken)
+    async with browser(admin_app) as c:
+        headers = await login(c)
+        assert (await c.post(TRAIN, headers=headers)).status_code == 503
+    assert await redis.get(keys.model("acme")) is None
+
+
+async def test_training_runs_off_the_loop_and_reports_status(admin_app, monkeypatch):
+    release = threading.Event()
+    real = m.train
+
+    def slow(sessions):
+        assert release.wait(5), "event loop was blocked"
+        return real(sessions)
+    monkeypatch.setattr(m, "train", slow)
+    async with browser(admin_app) as c:
+        headers = await login(c)
+        running = asyncio.create_task(c.post(TRAIN, headers=headers))
+        for _ in range(100):
+            if (await c.get(LEARNING)).json()["status"] == "training":
+                break
+            await asyncio.sleep(0.02)
+        assert (await c.get(LEARNING)).json()["status"] == "training"
+        assert (await c.post(TRAIN, headers=headers)).status_code == 409
+        release.set()
+        assert (await running).json()["status"] == "ready"
+        assert (await c.get(LEARNING)).json()["status"] == "ready"
+    assert routes_learning._training == set()

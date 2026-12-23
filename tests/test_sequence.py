@@ -1,12 +1,16 @@
 """Sequence check: thresholds, loop count, history bookkeeping. Redis is fakeredis, the model is hand-made."""
+import asyncio
 import json
+
+import pytest
 
 from common import keys
 from common.reasons import Reason
 from common.rules import Rule
+from gateway import pipeline
 from gateway import model as seq_model
-from gateway.checks import sequence
-from gateway.context import Claims, Ctx, Upstream
+from gateway.checks import ownership, sequence
+from gateway.context import Claims, Ctx, Result, Upstream
 
 OP = "GET /orders/{order_id}"
 MODEL = {"low": 1.0, "high": 3.0, "loop": {OP: 2}}
@@ -81,17 +85,45 @@ async def test_below_low_allows(redis, monkeypatch):
     assert (await sequence.check(make_ctx(redis))).action == "allow"
 
 
-async def test_session_loop_flags_then_blocks_sensitive(redis, monkeypatch):
+async def test_session_loop_flags_over_the_limit_and_blocks_over_twice_the_limit(redis, monkeypatch):
     await store_model(redis)
     monkeypatch.setattr(seq_model, "score", fake_score(0.0))
-    for i in range(2):   # two finished calls of OP in this session, loop limit is 2
+    results = []
+    for i in range(5):   # loop limit is 2: calls 3 and 4 are flagged, call 5 is blocked
         ctx = make_ctx(redis, request_id=f"a{i}")
-        await sequence.check(ctx)
+        results.append(await sequence.check(ctx))
         await sequence.after(ctx, Upstream("response", 200))
-    third = await sequence.check(make_ctx(redis, request_id="b"))
-    assert (third.action, third.reasons) == ("block", [Reason.SEQUENCE_LOOP])
+    assert [r.action for r in results] == ["allow", "allow", "flag", "flag", "block"]
+    assert results[-1].reasons == [Reason.SEQUENCE_LOOP]
     normal = await sequence.check(make_ctx(redis, request_id="c", sensitivity="normal"))
     assert (normal.action, normal.reasons) == ("flag", [Reason.SEQUENCE_LOOP])
+
+
+async def test_parallel_requests_count_each_other(redis, monkeypatch):
+    await store_model(redis)
+    monkeypatch.setattr(seq_model, "score", fake_score(0.0))
+    results = await asyncio.gather(*(sequence.check(make_ctx(redis, request_id=f"p{i}")) for i in range(20)))
+    actions = [r.action for r in results]
+    assert (actions.count("allow"), actions.count("flag"), actions.count("block")) == (2, 2, 16)
+
+
+@pytest.mark.parametrize("decision", ["block", "revoke"])
+async def test_refused_decisions_are_not_history(redis, decision):
+    ctx = make_ctx(redis)
+    await sequence.check(ctx)
+    ctx.decision = decision
+    await sequence.after(ctx, Upstream("response", 200))
+    assert await history(redis) == []
+
+
+async def test_another_companys_model_and_history_are_not_used(redis, monkeypatch):
+    await redis.set(keys.model("globex"), json.dumps({"customer": MODEL}))
+    await redis.lpush(keys.history("globex", "u-acme-c1"), f"{OP}|2xx")
+    await redis.lpush(keys.seq("globex", "u-acme-c1", "s1"), *[f"{OP}|2xx"] * 9)
+    monkeypatch.setattr(seq_model, "score", fake_score(5.0))
+    ctx = make_ctx(redis)
+    assert (await sequence.check(ctx)).action == "allow"
+    assert ctx.score is None and ctx.snapshot.recent_ops == [OP]
 
 
 async def test_response_replaces_pending_with_status_class(redis):
@@ -138,3 +170,42 @@ async def test_unknown_outcome_records_unk_class(redis):
     await sequence.check(ctx)
     await sequence.after(ctx, Upstream("unknown"))
     assert await history(redis) == [seq_model.token(OP, "unk")]
+
+
+# through the gateway, with a trained model
+
+ORDERS = "GET /orders"
+
+
+async def through_gateway(publish, redis, company="acme"):
+    await publish([Rule(operation=ORDERS, method="GET", path="/orders", roles=["customer"],
+                        sensitivity="sensitive")], company=company, mode="block")
+    model = seq_model.train([[seq_model.token(ORDERS, 200)]] * 10)
+    await redis.set(keys.model(company), json.dumps({"customer": model, "meta": {"trained_at": 1}}))
+
+
+async def test_gateway_flags_then_blocks_a_loop(client, token, publish, redis):
+    await through_gateway(publish, redis)
+    headers = {"authorization": f"Bearer {token(sid='s1')}"}
+    statuses = [(await client.get("/orders", headers=headers)).status_code for _ in range(4)]
+    assert statuses[:2] == [200, 200] and statuses[2:] == [403, 403]  # trained limit is 1 call per session
+
+
+async def test_gateway_corrupt_model_fails_closed(client, token, publish, redis):
+    await through_gateway(publish, redis)
+    await redis.set(keys.model("acme"), "{not json")
+    r = await client.get("/orders", headers={"authorization": f"Bearer {token()}"})
+    assert r.status_code == 503
+    assert await history(redis) == []
+
+
+async def test_gateway_withheld_response_is_not_history(client, token, publish, redis, monkeypatch):
+    await through_gateway(publish, redis)
+
+    async def leak(ctx, up):
+        return Result.block(Reason.RESPONSE_LEAK, severity="high")
+    monkeypatch.setattr(ownership, "after", leak)
+    assert pipeline.PIPELINE.index(ownership) < pipeline.PIPELINE.index(sequence)
+    r = await client.get("/orders", headers={"authorization": f"Bearer {token()}"})
+    assert r.status_code == 403
+    assert await history(redis) == []
