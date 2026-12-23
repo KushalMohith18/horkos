@@ -206,7 +206,9 @@ async def test_train_writes_one_audit_row(admin_app):
         headers = await login(c)
         body = (await c.post(TRAIN, headers=headers)).json()
         assert body["status"] == "ready"
-        assert (await c.get(LEARNING)).json()["data_hash"] == body["data_hash"]
+        got = (await c.get(LEARNING)).json()
+        assert got["data_hash"] == body["data_hash"]
+        assert got["counts"] and all(type(n) is int for n in got["counts"].values())  # LearningBadge renders these
     rows = admin_app.state.store.audit_list("acme", None, 10)
     assert [(r["actor"], r["action"], r["target"], r["detail"]) for r in rows] == [
         ("a1", "train", "model", body["data_hash"])]

@@ -16,7 +16,7 @@ def _summary(meta: dict | None) -> dict:
     if not meta:
         return {"status": "not_trained"}
     return {"status": "ready", "trained_at": meta["trained_at"], "data_hash": meta["data_hash"],
-            "counts": meta["counts"]}
+            "counts": {role: c["sessions"] for role, c in meta["counts"].items()}}  # a number per role, the dashboard renders it
 
 
 @router.get("/learning")
