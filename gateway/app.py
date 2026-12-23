@@ -15,7 +15,7 @@ from common.events import Event, session_ref
 from common.reasons import Reason
 from common.rules import Rule
 from gateway import identity, pipeline, routing
-from gateway.checks import hygiene
+from gateway.checks import hygiene, revocation
 from gateway.context import Ctx, Result, Upstream
 
 log = logging.getLogger("horkos.gateway")
@@ -155,15 +155,15 @@ def create_app(redis=None, upstream: httpx.AsyncClient | None = None,
 
         if not healthy and pipeline.apply(ctx, pipeline.failed(ctx)):
             return await deny(Result.block(Reason.CHECK_FAILED, 503, always=True))
-        ran = []
+        modules = pipeline.PIPELINE
         if ctx.rule is None:
             unknown = Result.block(Reason.UNKNOWN_ROUTE)
             if pipeline.apply(ctx, unknown):
                 return await deny(unknown)
-        else:
-            ran, blocked = await pipeline.run_checks(ctx, timeout)
-            if blocked:
-                return await deny(blocked, ran)
+            modules = [revocation]      # alert mode forwards it, but revocations and locks still apply
+        ran, blocked = await pipeline.run_checks(ctx, timeout, modules)
+        if blocked:
+            return await deny(blocked, ran)
 
         decision = event(ctx)
         if not await emit(decision) and not pipeline.is_safe_public_read(ctx):

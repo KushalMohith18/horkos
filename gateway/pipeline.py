@@ -38,10 +38,10 @@ def apply(ctx: Ctx, result: Result) -> bool:
     return False
 
 
-async def run_checks(ctx: Ctx, timeout: float) -> tuple[list, Result | None]:
+async def run_checks(ctx: Ctx, timeout: float, modules=PIPELINE) -> tuple[list, Result | None]:
     """Returns (modules that ran, blocking result or None)."""
     ran = []
-    for module in PIPELINE:
+    for module in modules:
         ran.append(module)
         try:
             result = await asyncio.wait_for(module.check(ctx), timeout)

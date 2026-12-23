@@ -118,6 +118,7 @@ SEQUENCE_UNUSUAL, SEQUENCE_LOOP, CHECK_FAILED.
 | h:{company}:settings | hash mode (alert default, block), config_version |
 | h:{company}:rules, model | JSON |
 | h:{company}:rev:{sid or jti}, lock:{user} | revocations and locks, with expiry |
+| h:{company}:rev:{session_ref} | written by risk and admin; the revocation check matches it, so it must match `session_ref(sid)` |
 | h:{company}:rl:{user}:{op digest}, risk:{user} | limits and risk |
 | h:{company}:seq:{user}:{sid}, hist:{user}, objmiss:{user} | history and denied IDs |
 | h:{company}:pay:{payment_id} | hash order_id, amount, user, state (created, paid, used) |
@@ -179,4 +180,5 @@ See `gateway/checks/__init__.py` and `gateway/context.py`. Pipeline order: hygie
 role, ownership, otp, payment, coupon, sequence. A check that raises or times out fails closed (503); only a public
 `public_read` GET with no object ref passes, flagged. Alert mode turns blocks into `would_block`, except
 `always=True` (bad request, token, webhook signature, manual revoke or lock, check failure).
-Unknown company (no token, unknown account) is treated as block mode.
+Unknown company (no token, unknown account) is treated as block mode. This includes anonymous requests with no
+known account: they are block mode even though FR-05 would allow alert mode (PM decision, issue #2).

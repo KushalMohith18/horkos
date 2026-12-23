@@ -14,10 +14,15 @@ def _mac(secret: bytes, message: bytes) -> str:
     return hmac.new(secret, message, hashlib.sha256).hexdigest()
 
 
+def _equal(given: str, expected: str) -> bool:
+    # compare_digest raises on non-ASCII str; client headers can carry any text, so compare bytes.
+    return hmac.compare_digest(given.encode("utf-8", "surrogatepass"), expected.encode())
+
+
 def _fresh(ts: str) -> bool:
     try:
         return abs(time.time() - int(ts)) <= WINDOW_S
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):   # client-supplied
         return False
 
 
@@ -29,7 +34,7 @@ def gateway_signature(secret: bytes, ts: str, method: str, path: str, query: str
 def verify_gateway(secret: bytes, sig: str, ts: str, method: str, path: str, query: str, authorization: str, body: bytes) -> bool:
     if not sig or not _fresh(ts):
         return False
-    return hmac.compare_digest(sig, gateway_signature(secret, ts, method, path, query, authorization, body))
+    return _equal(sig, gateway_signature(secret, ts, method, path, query, authorization, body))
 
 
 def webhook_signature(secret: bytes, ts: str, body: bytes) -> str:
@@ -37,4 +42,4 @@ def webhook_signature(secret: bytes, ts: str, body: bytes) -> str:
 
 
 def verify_webhook(secret: bytes, sig: str, ts: str, body: bytes) -> bool:
-    return bool(sig) and _fresh(ts) and hmac.compare_digest(sig, webhook_signature(secret, ts, body))
+    return bool(sig) and _fresh(ts) and _equal(sig, webhook_signature(secret, ts, body))

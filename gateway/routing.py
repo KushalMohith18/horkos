@@ -6,16 +6,26 @@ from common.rules import Rule
 _PARAM = re.compile(r"\{([A-Za-z_][A-Za-z0-9_]*)\}")
 
 
+def _pattern(template: str) -> re.Pattern:
+    """Static text is escaped (a '.' in the spec is a dot); parameters match one safe segment; fullmatch rejects a trailing newline."""
+    out, pos = [], 0
+    for found in _PARAM.finditer(template):
+        out.append(re.escape(template[pos:found.start()]))
+        out.append(f"(?P<{found.group(1)}>[A-Za-z0-9_-]{{1,64}})")
+        pos = found.end()
+    out.append(re.escape(template[pos:]))
+    return re.compile("".join(out))
+
+
 def compile_table(rules: list[Rule]) -> list[tuple[re.Pattern, Rule]]:
     table = []
     for rule in sorted(rules, key=lambda r: len(_PARAM.findall(r.path))):   # static before templated
-        pattern = _PARAM.sub(r"(?P<\1>[A-Za-z0-9_-]{1,64})", rule.path)
-        table.append((re.compile(f"^{pattern}$"), rule))
+        table.append((_pattern(rule.path), rule))
     return table
 
 
 def match(table, method: str, path: str):
     for pattern, rule in table:
-        if rule.method == method and (found := pattern.match(path)):
+        if rule.method == method and (found := pattern.fullmatch(path)):
             return rule, found.groupdict()
     return None, {}
