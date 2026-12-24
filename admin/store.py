@@ -57,6 +57,16 @@ CREATE TABLE IF NOT EXISTS feedback (
     ts REAL NOT NULL
 );
 CREATE TABLE IF NOT EXISTS consumer (name TEXT PRIMARY KEY, last_id TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS grants (
+    grant_id TEXT PRIMARY KEY,
+    company TEXT NOT NULL,
+    type TEXT NOT NULL,
+    record_id TEXT NOT NULL,
+    user_id TEXT NOT NULL,
+    level TEXT NOT NULL,
+    expires_at INTEGER NOT NULL,
+    withdrawn_at REAL
+);
 """
 
 EVENT_COLUMNS = ("id, kind, ts, request_id, user_id, role, session_ref, operation, status, decision, reasons, "

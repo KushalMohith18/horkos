@@ -27,6 +27,13 @@ def world(tmp_path, monkeypatch):
     return stack
 
 
+def test_first_coupon_logs_the_admin_in_on_a_freshly_booted_host(world, monkeypatch):
+    monkeypatch.setattr(normal, "time", argparse.Namespace(monotonic=lambda: 5.0))
+    st = normal.Stats()
+    normal.new_coupon(st, "acme")
+    assert st.admins["acme"][1] and not st.unexpected
+
+
 def test_normal_journeys_succeed_on_the_real_backend_and_apply_fresh_coupons(world):
     st, flags = normal.simulate(sessions=40, seed=1)
     assert not st.unexpected and st.aborted == 0

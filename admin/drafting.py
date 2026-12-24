@@ -4,10 +4,11 @@ Drafted rows are never approved. Remote $ref and oversize input are rejected bef
 """
 import json
 import re
+from typing import get_args
 
 import yaml
 
-from common.rules import Creates, ObjectRef, Rule
+from common.rules import Creates, Flow, ObjectRef, Rule
 
 MAX_BYTES = 1024 * 1024
 METHODS = ("get", "put", "post", "delete", "patch", "head", "options", "trace")
@@ -133,11 +134,17 @@ def _fields(spec: dict, schema):
             yield "[].", name, sub
 
 
-def _obj_type(name: str):
-    """'order_id' -> 'order' when it is one of the object types, else None."""
+def _obj_type(name: str, names=None):
+    """'order_id' -> 'order' when it is one of the object types, else None. The built-in types win over `names`,
+    so an existing record type cannot be dropped. `names` maps other ID names to a record type, or None (unowned)."""
     if name.endswith("_id") and name[:-3] in OBJECT_TYPES:
         return name[:-3]
-    return None
+    return (names or {}).get(name)
+
+
+def _covered(name: str, names) -> bool:
+    """A mapped ID name (to a type or unowned) or a built-in one. Anything else is unresolved."""
+    return name in (names or {}) or _obj_type(name) is not None
 
 
 def _operations(spec: dict):
@@ -156,18 +163,18 @@ def _operations(spec: dict):
                 yield method.upper(), path, op, params
 
 
-def _refs(spec: dict, method: str, path: str, op: dict, params: list, body_schema) -> list[ObjectRef]:
+def _refs(spec: dict, method: str, path: str, op: dict, params: list, body_schema, names) -> list[ObjectRef]:
     refs = []
     for name in re.findall(r"{([^}]+)}", path):
-        if _obj_type(name):
-            refs.append(ObjectRef(type=_obj_type(name), location="path", name=name))
+        if _obj_type(name, names):
+            refs.append(ObjectRef(type=_obj_type(name, names), location="path", name=name))
     for param in params:
         param = _resolve(spec, param)
-        if param.get("in") == "query" and isinstance(param.get("name"), str) and _obj_type(param["name"]):
-            refs.append(ObjectRef(type=_obj_type(param["name"]), location="query", name=param["name"]))
+        if param.get("in") == "query" and isinstance(param.get("name"), str) and _obj_type(param["name"], names):
+            refs.append(ObjectRef(type=_obj_type(param["name"], names), location="query", name=param["name"]))
     for prefix, name, _ in _fields(spec, body_schema):
-        if _obj_type(name):
-            refs.append(ObjectRef(type=_obj_type(name), location="body", name=prefix + name))
+        if _obj_type(name, names):
+            refs.append(ObjectRef(type=_obj_type(name, names), location="body", name=prefix + name))
     if method == "GET":
         responses = _typed(op.get("responses"), dict, "responses")
         ok = responses.get("200") or responses.get(200)
@@ -178,29 +185,54 @@ def _refs(spec: dict, method: str, path: str, op: dict, params: list, body_schem
             elif collection and prefix == "" and name == "items" and any(
                     key == "id" for item in _items(spec, sub) for key, _ in _props(spec, item)):
                 refs.append(ObjectRef(type=collection, location="response", name="items[].id"))
-            elif _obj_type(name):
-                refs.append(ObjectRef(type=_obj_type(name), location="response", name=prefix + name))
+            elif _obj_type(name, names):
+                refs.append(ObjectRef(type=_obj_type(name, names), location="response", name=prefix + name))
     # path-level and operation-level parameters, or two composed members, may name the same ref
     return [r for i, r in enumerate(refs) if r not in refs[:i]]
 
 
-def _flow(path: str):
+def _flow(path: str, op: dict):
+    """The specification may name the flow of any path (x-horkos-flow); demo paths are built in."""
+    declared = op.get("x-horkos-flow")
+    if declared is not None:
+        if declared not in get_args(Flow):
+            raise SpecError("unknown flow")
+        return declared
     if path in FLOWS:
         return FLOWS[path]
     return "confirm" if path.endswith("/confirm") else None
 
 
-def draft(spec: dict) -> list[Rule]:
+def unresolved(spec: dict, names=None) -> dict:
+    """ID names with no record type and no unowned mark: path IDs (approval is refused while any exist) and
+    query or body ID fields, listed for review."""
+    path_ids, fields = [], []
+    for method, path, op, params in _operations(spec):
+        op_name = f"{method} {path}"
+        path_ids += [{"operation": op_name, "name": n} for n in re.findall(r"{([^}]+)}", path) if not _covered(n, names)]
+        for param in params:
+            param = _resolve(spec, param)
+            name = param.get("name")
+            if param.get("in") == "query" and isinstance(name, str) and name.endswith("_id") and not _covered(name, names):
+                fields.append({"operation": op_name, "location": "query", "name": name})
+        for prefix, name, _ in _fields(spec, _json_schema(spec, op.get("requestBody"))):
+            if name.endswith("_id") and not _covered(name, names):
+                fields.append({"operation": op_name, "location": "body", "name": prefix + name})
+    return {"path_ids": path_ids, "fields": fields}
+
+
+def draft(spec: dict, names=None) -> list[Rule]:
+    """`names` maps ID names to record types (or None for unowned)."""
     rules = []
     for method, path, op, params in _operations(spec):
         public = not op.get("security", spec.get("security"))
-        flow = _flow(path)
+        flow = _flow(path, op)
         admin = "/admin/" in path
         roles = [] if public else (["admin"] if admin else ["customer", "admin"])
         body_schema = _json_schema(spec, op.get("requestBody"))
-        refs = _refs(spec, method, path, op, params, body_schema)
+        refs = _refs(spec, method, path, op, params, body_schema, names)
         # a signed-in route with a path id we cannot map to an owner ({id}, {orderId}) needs review
-        unknown_id = not public and any(not _obj_type(n) for n in re.findall(r"{([^}]+)}", path))
+        unknown_id = not public and any(not _obj_type(n, names) for n in re.findall(r"{([^}]+)}", path))
         if public and method == "GET" and not refs and not admin and not path.startswith("/test/"):
             sensitivity = "public_read"
         elif method != "GET" or flow or admin or unknown_id or path.startswith("/test/"):

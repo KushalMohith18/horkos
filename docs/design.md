@@ -135,7 +135,7 @@ adds the short label for table cells and the next step for the drawer. Unknown c
 | UNKNOWN_OWNER | The owner of this object is not known. | Unknown owner | Check whether an ownership import is needed. |
 | RESPONSE_LEAK | The response contained another user's object and was withheld. | Response withheld | The backend returned foreign data; fix that operation. |
 | ID_ENUMERATION | Many object IDs were guessed. | ID guessing | Review the user and keep the session revoked. |
-| OTP_LOCKED | Too many code attempts. | Code attempts | Possible brute force on this account. |
+| OTP_LOCKED | Too many attempts. | Login or code attempts | Possible brute force on this account. |
 | OTP_REQUEST_FLOOD | Too many code requests. | Code flood | Check for automated code requests. |
 | COUPON_REUSED | This coupon was already used. | Coupon reuse | Parallel attempts suggest scripting. |
 | PAYMENT_MISSING | No verified payment exists for this order. | No payment | Possible checkout skip. |

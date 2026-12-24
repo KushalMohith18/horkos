@@ -26,6 +26,15 @@ FORWARD_HEADERS = ("authorization", "content-type", "accept", "x-test-key",
 MAX_BACKLOG = 10_000
 
 
+def client_address(peer: str, forwarded_for: str | None, hops: int) -> str:
+    """Socket peer by default. With HORKOS_TRUSTED_PROXY_HOPS=n (n proxies in front, each appending to X-Forwarded-For),
+    the client is the n-th entry from the right. Entries further left were supplied by the client and are ignored."""
+    if hops <= 0 or not forwarded_for:
+        return peer
+    entries = [e.strip() for e in forwarded_for.split(",")]
+    return entries[-hops] if len(entries) >= hops and entries[-hops] else peer
+
+
 class Tables:
     """Compiled route and rule tables, cached on the stored JSON itself: a restored Redis can reuse a version
     number for different content. A failed reload keeps the last good set."""
@@ -118,9 +127,11 @@ def create_app(redis=None, upstream: httpx.AsyncClient | None = None,
             # Unknown to this company. The route row stays so alert mode still checks ownership and records owners.
             ctx.rule = ctx.rule.model_copy(update={"approved": False, "admin_any_object": False})
             return True
-        # Object refs, flow, sensitivity, public and prev_step stay from the route table.
+        # Flow, sensitivity, public and prev_step stay from the route table. So do its object refs: the company's row
+        # can only add checks (record types the company mapped), never drop one.
         merged = {name: getattr(own, name) for name in COMPANY_FIELDS}
         merged["rate_limit_per_min"] = min(own.rate_limit_per_min, ctx.rule.rate_limit_per_min)
+        merged["object_refs"] = ctx.rule.object_refs + [r for r in own.object_refs if r not in ctx.rule.object_refs]
         ctx.rule = ctx.rule.model_copy(update={**merged, "approved": True})
         return True
 
@@ -153,8 +164,11 @@ def create_app(redis=None, upstream: httpx.AsyncClient | None = None,
             body += chunk
             if len(body) > hygiene.MAX_BODY:
                 break
+        peer = request.client.host if request.client else ""
         ctx = Ctx(request_id=request_id, method=request.method, path=raw_path, query={}, headers=headers,
-                  body=body, json=None, client_ip=request.client.host if request.client else "", redis=redis)
+                  body=body, json=None,
+                  client_ip=client_address(peer, headers.get("x-forwarded-for"),
+                                           int(config.env("HORKOS_TRUSTED_PROXY_HOPS", "0"))), redis=redis)
 
         async def deny(result: Result, ran=()):
             pipeline.apply(ctx, result)

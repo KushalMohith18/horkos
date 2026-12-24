@@ -20,6 +20,7 @@ Host ports can be overridden with `HORKOS_GATEWAY_PORT` and `HORKOS_DASHBOARD_PO
 | REDIS_HOST / REDIS_PORT | redis / 6379 | gateway, admin |
 | UPSTREAM_URL | http://demo_api:8000 | gateway |
 | HORKOS_CHECK_TIMEOUT_MS | 50 | gateway |
+| HORKOS_TRUSTED_PROXY_HOPS | 0 (proxies in front; each must append to X-Forwarded-For) | gateway |
 | HORKOS_DB | /data/horkos.db | admin |
 | DASHBOARD_DIR | dashboard/dist | admin |
 | PAYMENT_URL | http://payment_fake:8000 | demo_api |
@@ -114,7 +115,7 @@ SEQUENCE_UNUSUAL, SEQUENCE_LOOP, CHECK_FAILED.
 | h:api:demo:acct:{email digest} | hash company, user_id |
 | h:api:demo:chal:{challenge_id} | account digest, 10 min |
 | h:api:demo:pay_company:{payment_id} | company |
-| h:api:demo:otp:{account,challenge,ip,resend}:{digest} | counters |
+| h:api:demo:otp:{account,challenge,ip,resend,login}:{digest} | counters |
 | h:{company}:settings | hash mode (alert or block; the publisher fills a missing mode with the last one an admin chose, else alert, and never overwrites), config_version |
 | h:{company}:rules, model | JSON |
 | h:{company}:rev:{sid or jti}, lock:{user} | revocations and locks, with expiry |
@@ -148,13 +149,14 @@ Never stored: tokens, OTPs, passwords, emails, bodies, raw paths.
  "admin_any_object":false,"rate_limit_per_min":120,"approved":false}
 ```
 - `sensitivity`: public_read, normal, sensitive (default). `location`: path, query, body, response (`items[].id`).
-- `flow`: login, otp, otp_resend, coupon, checkout, payment_webhook, confirm; drafted from the path, not editable.
+- `flow`: login, otp, otp_resend, coupon, checkout, payment_webhook, confirm; drafted from the path, or from `x-horkos-flow` on the operation in the specification; not editable.
 - `creates`: POST /orders -> order `id`; POST /checkout -> payment `payment_id`; confirm -> invoice `invoice_id`.
-- Object types: user, order, invoice, account, card, payment.
+- Object types: user, order, invoice, account, card, payment. A company may add types for its own ID names (PUT /identifiers).
 - Field ownership when a company row is merged onto the route row (`gateway/app.py` `load_company`):
   - From the company row: `roles`, `admin_any_object`, `approved`, and `rate_limit_per_min` (capped at the route value, never above it).
-  - From the route row, always: `public`, `flow`, `object_refs`, `creates`, `sensitivity`, `prev_step`, `operation`, `method`, `path`.
-  - A missing company row, or one with `approved: false`, refuses a non-public operation with `RULE_NOT_APPROVED`: 403 in block mode, `would_block` in alert mode, where the remaining checks still run on the route row (owners are checked and recorded). A row whose `operation` differs counts as missing. Public operations use the route row. A missing row means the company table exists without it; a missing table is the next point.
+  - `object_refs`: every route row ref, plus refs only the company row has (its mapped types). A company row adds checks, never drops one.
+  - From the route row, always: `public`, `flow`, `creates`, `sensitivity`, `prev_step`, `operation`, `method`, `path`.
+  - A missing company row, or one with `approved: false`, refuses a non-public operation with `RULE_NOT_APPROVED`: 403 in block mode, `would_block` in alert mode, where the remaining checks still run on the route row (owners are checked and recorded). A row whose `operation` differs counts as missing. Public operations use the route row.
   - Missing data is never a default. No route table key, no `mode` of `alert` or `block` in the company settings, or no company rules key refuses a protected request with `CHECK_FAILED` 503 in every mode, and it is not forwarded. An empty list is a published table. A safe public read (public `public_read` GET with no object ref) still passes, flagged, while a route table is available. A login request without a token, for a company whose mode or rules are missing, is handled in block mode like one for an unknown account, so the answer does not reveal which accounts exist. The admin service must publish the route table, every company's rules and mode before the gateway can serve signed-in requests.
   - The company-editable list is `common.rules.COMPANY_FIELDS`. A company row may widen `roles` and `admin_any_object` for its own company only, so every write to it is company admin only and audited.
   - Learning: a `would_block` event whose only reason is `RULE_NOT_APPROVED` passed every other check, so it counts as clean.
@@ -192,8 +194,13 @@ no session is 401. Times are unix seconds. Errors: {error}.
 | POST /specs | multipart `file` (max 1 MB, local $ref only, string keys, no YAML aliases) -> {added:[],changed:[],removed:[]} when it matches the published routes (admin). Any route change -> 403, audited as spec.upload.refused; the route table is shared, so only the API owner may change it (D6). A repeated path parameter -> 422 |
 | GET /access-rules | {version, items:[row + {id:int, change}]} |
 | PATCH /access-rules/{id} | {version, roles?, admin_any_object?, rate_limit_per_min?} -> row; company admin only, audited; 422 for any other field or a rate limit above the route value; 409 if stale |
-| POST /access-rules/approve | {version, ids:[int]} -> {applied:bool} |
+| POST /access-rules/approve | {version, ids:[int]} -> {applied:bool}; 422, audited, nothing applied, while a non-public row has a path ID with no ownership check and no unowned mark |
+| GET /identifiers | {path_ids:[{operation,name}], fields:[{operation,location,name}], names:[{name,type}]}: path IDs still unmapped, unmatched query and body `*_id` fields, the company's mappings (type null = unowned) |
+| PUT /identifiers/{name} | exactly one of {type} or {unowned:true} -> {name,type}; company admin with step-up until the API owner role exists, audited as identifier.map; built-in ID names are 422. Changed rows need approval again. Owners of an added type come only from the API owner import, so until then its records are refused (UNKNOWN_OWNER) |
 | POST /ownership/import | {objects:[{type,id,owner}], accounts:[{email,user_id}]}: company admins get 403, audited as ownership.import.refused, nothing written (D9: an unregistered ID cannot be claimed by a company). Demo owners are seeded at admin startup from common/seed. The API owner role will take this over |
+| GET /shares | {items:[{id,type,record_id,user_id,level,expires_at}]} live explicit grants of the company (company admin) |
+| POST /shares | {type,id,email (same company),level: read/update,reason (required, 200 max),expires_at (unix seconds, required, future)} -> 201 {id,type,record_id,user_id,level,expires_at}; a record or grantee of another company is 404; writes the gateway grant key (section 8); company admin with step-up, audited as share.create before it takes effect |
+| DELETE /shares/{id} | -> 204; removes the grant key, so the next request is refused; company admin with step-up, audited as share.withdraw; another company's id is 404 |
 | GET /learning; POST /learning/train | {status:"not_trained"/"training"/"ready", trained_at, data_hash, counts} |
 | GET /settings; PUT /settings/mode | {mode (alert, block, or null when none is published), all_approved}; {mode} -> same; block with unapproved rows is 409 |
 | GET /audit?before=&limit=50 | {items:[{ts,actor,action,target,detail}], next} |
