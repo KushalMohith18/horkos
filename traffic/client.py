@@ -14,6 +14,7 @@ import time
 from pathlib import Path
 
 import httpx
+from cryptography.fernet import Fernet, InvalidToken
 
 ROOT = Path(__file__).resolve().parents[1]
 CLIENT_SECRETS = ROOT / "secrets" / "client"
@@ -91,18 +92,36 @@ def session_cookie(response: httpx.Response, name: str = "__Host-horkos_session"
     raise ApiError("dashboard cookie missing", response.status_code)
 
 
-STATE_FILE = "dashboard_state.json"  # {username: {password, secret, last_step}}
+STATE_FILE = "dashboard_state.json"  # {username: {password, secret, last_step}}, encrypted with STATE_KEY_FILE
+STATE_KEY_FILE = "dashboard_state.key"
+
+
+def _fernet() -> Fernet:
+    path = CLIENT_SECRETS / STATE_KEY_FILE
+    if not path.exists():
+        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        with os.fdopen(fd, "wb") as f:
+            f.write(Fernet.generate_key())
+    return Fernet(path.read_bytes().strip())
 
 
 def _state() -> dict:
     path = CLIENT_SECRETS / STATE_FILE
-    return json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
+    if not path.exists():
+        return {}
+    raw = path.read_bytes()
+    if raw.lstrip().startswith(b"{"):  # written before encryption: read once, rewritten encrypted on next save
+        return json.loads(raw)
+    try:
+        return json.loads(_fernet().decrypt(raw))
+    except InvalidToken:
+        raise RuntimeError(f"{STATE_FILE} cannot be read with {STATE_KEY_FILE}; delete both to start over")
 
 
 def _remember(username: str, **values) -> None:
     state = _state()
     state.setdefault(username, {}).update(values)
-    (CLIENT_SECRETS / STATE_FILE).write_text(json.dumps(state, indent=2), encoding="utf-8")
+    (CLIENT_SECRETS / STATE_FILE).write_bytes(_fernet().encrypt(json.dumps(state).encode()))
 
 
 def totp(secret_b32: str, step: int) -> str:

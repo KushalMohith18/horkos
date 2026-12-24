@@ -69,6 +69,10 @@ def test_dashboard_login_against_the_real_admin_service(tmp_path, monkeypatch, r
     traffic_client.step_up(dash, "acme-admin")
     current[0] = apps[1]  # volumes deleted (traffic/reset.py), secrets and state file kept
     assert traffic_client.dashboard_login("acme-admin").get("/auth/me").status_code == 200
+    saved = traffic_client._state()["acme-admin"]
+    raw = (tmp_path / "client" / traffic_client.STATE_FILE).read_bytes()
+    assert saved["password"] and saved["secret"]
+    assert saved["password"].encode() not in raw and saved["secret"].encode() not in raw  # encrypted at rest
 
 
 def test_reset_command_prints_credentials_once_and_refuses_unknown_names(tmp_path, monkeypatch, capsys):
@@ -82,3 +86,12 @@ def test_reset_command_prints_credentials_once_and_refuses_unknown_names(tmp_pat
             reset_account.main(argv)
     seeded = json.loads((tmp_path / "client" / "dashboard_setup_codes.json").read_text(encoding="utf-8"))
     assert len(set(seeded.values())) == 4
+
+
+def test_plain_state_from_before_encryption_is_rewritten_encrypted(tmp_path, monkeypatch):
+    monkeypatch.setattr(traffic_client, "CLIENT_SECRETS", tmp_path)
+    (tmp_path / traffic_client.STATE_FILE).write_text(json.dumps({"acme-admin": {"secret": "ABCDEF234"}}))
+    assert traffic_client._state()["acme-admin"]["secret"] == "ABCDEF234"
+    traffic_client._remember("acme-admin", last_step=5)
+    assert b"ABCDEF234" not in (tmp_path / traffic_client.STATE_FILE).read_bytes()
+    assert traffic_client._state()["acme-admin"] == {"secret": "ABCDEF234", "last_step": 5}
