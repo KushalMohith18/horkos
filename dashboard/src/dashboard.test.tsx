@@ -699,3 +699,60 @@ test("a 401 on a poll ends the session and returns to sign-in", async () => {
   await tick(2000);
   expect(host.textContent).toContain("Your session ended. Sign in again.");
 });
+
+test("every status tag on the access table and timeline pairs an icon with a word", async () => {
+  handler = (_, path) => {
+    if (path.startsWith("/access-rules")) {
+      return {
+        version: 1,
+        items: [
+          rule({ id: 1, approved: true }),
+          rule({ id: 2, approved: false }),
+          rule({ id: 3, approved: false, change: "new" }),
+          rule({ id: 4, approved: false, change: "changed" }),
+          rule({ id: 5, approved: false, change: "removed" }),
+        ],
+      };
+    }
+    if (path.startsWith("/timeline")) return { buckets: [] };
+    if (path.startsWith("/summary")) return never();
+    return { items: [event("e1"), { ...event("e2"), decision: "block" }], next: null };
+  };
+  const expectIconAndWord = (nodes: Element[]) => {
+    expect(nodes.length).toBeGreaterThan(0);
+    for (const n of nodes) {
+      expect(n.querySelector("svg.icon[aria-hidden='true']")).not.toBeNull();
+      expect(n.textContent!.replace(/\s+/g, " ").trim()).toMatch(/[A-Za-z]{3}/);
+    }
+  };
+  await show(<AccessTable me={admin} />);
+  const access = [...host.querySelectorAll(".status")];
+  expectIconAndWord(access);
+  expect(access.map((n) => n.textContent!.trim())).toEqual(["Approved", "Needs approval", "New", "Changed", "Removed"]);
+  await show(<Timeline me={admin} />);
+  expectIconAndWord([...host.querySelectorAll(".tag")]);
+});
+
+test("access table and timeline render without console warnings or errors", async () => {
+  const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+  const error = vi.spyOn(console, "error").mockImplementation(() => {});
+  handler = (_, path) =>
+    path.startsWith("/access-rules")
+      ? { version: 1, items: [rule({ approved: false, change: "new" })] }
+      : path.startsWith("/timeline") ? { buckets: [] } : path.startsWith("/summary") ? never() : { items: [event("e1")], next: null };
+  await show(<AccessTable me={admin} />);
+  await show(<Timeline me={admin} />);
+  expect(warn).not.toHaveBeenCalled();
+  expect(error).not.toHaveBeenCalled();
+});
+
+test("access table controls are native buttons and checkboxes, so keyboard users reach them with Tab", async () => {
+  handler = () => ({ version: 1, items: [rule({ approved: false })] });
+  await show(<AccessTable me={admin} />);
+  const box = host.querySelector<HTMLInputElement>('tbody input[type="checkbox"]')!;
+  const edit = host.querySelector<HTMLButtonElement>("tbody button")!;
+  expect(box.tagName).toBe("INPUT");
+  expect(edit.tagName).toBe("BUTTON");
+  expect(box.tabIndex).toBeGreaterThanOrEqual(0);
+  expect(edit.tabIndex).toBeGreaterThanOrEqual(0);
+});
