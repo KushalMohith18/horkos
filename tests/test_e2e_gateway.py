@@ -1,16 +1,20 @@
 """Payment flow and explicit sharing through the real gateway and back, in process."""
+import asyncio
 import json
 import shutil
 import time
 
 import httpx
 
+from admin.auth import User
+from admin.routes_shares import GrantIn, _create, _withdraw
+from admin.store import Store
 from common import init_secrets, keys, seed
 from common.rules import Creates, ObjectRef, Rule
 from demo_api.app import create_app as demo_app
 from gateway import pipeline
 from gateway.app import create_app as gateway_app
-from gateway.checks import ownership, revocation, role
+from gateway.checks import ownership, revocation, risk, role
 from payment_fake.app import create_app as payment_app
 
 
@@ -79,7 +83,9 @@ async def test_shared_record_through_gateway_and_demo_api(tmp_path, monkeypatch,
     monkeypatch.setenv("HORKOS_SECRETS_DIR", str(merged))
     monkeypatch.setenv("DEMO_TEST_ENDPOINTS", "1")
     monkeypatch.setenv("HORKOS_CHECK_TIMEOUT_MS", "2000")
-    monkeypatch.setattr(pipeline, "PIPELINE", [revocation, role, ownership])
+    # The grantee makes about eight denied requests here; the risk revocation (REVOKE_AFTER) has its own tests in
+    # tests/test_risk.py. Raised so the sharing path, not the per-user denial budget, is what this test checks.
+    monkeypatch.setattr(risk, "REVOKE_AFTER", 1000)
     ref = [ObjectRef(type="order", location="path", name="order_id")]
     records = [rule(m, "/orders/{order_id}" + tail, roles=["customer"], object_refs=ref)
                for m, tail in (("GET", ""), ("PATCH", ""), ("DELETE", ""), ("GET", "/export"), ("POST", "/share"))]
@@ -108,29 +114,38 @@ async def test_shared_record_through_gateway_and_demo_api(tmp_path, monkeypatch,
         order_id = r.json()["id"]
         r = await c.post("/orders", json={"items": [{"product_id": "p-1", "qty": 1}]}, headers=owner)
         unshared = f"/orders/{r.json()['id']}"
-        key = keys.grant(company, "order", order_id, "u-acme-c2")
+        # The grant goes through the admin share writer (the same code the admin API calls), not a hand-set Redis key.
+        await redis.hset(keys.account("c2@acme.test"), mapping={"company": company, "user_id": "u-acme-c2"})
+        store = Store(str(tmp_path / "shares.db"))
+        admin = User(username="acme-admin", company=company, role="admin")
 
-        async def grant(level, expires_at=None):     # the hash of docs/contracts.md section 8
-            await redis.hset(key, mapping={"company": company, "user": "u-acme-c2", "level": level,
-                                           "expires_at": str(expires_at or time.time() + 600), "grant_id": "g-1"})
+        async def share(level, ttl=600):
+            body = GrantIn(type="order", id=order_id, email="c2@acme.test", level=level, reason="test",
+                           expires_at=int(time.time()) + ttl)
+            return (await _create(redis, store, admin, body))["id"]
+
+        async def withdraw(grant_id):
+            await _withdraw(redis, store, admin, grant_id)
 
         assert (await c.get(path, headers=other)).status_code == 403
-        await grant("read")
+        grant_id = await share("read")
         r = await c.get(path, headers=other)
         assert r.status_code == 200 and r.json()["id"] == order_id
         assert (await c.patch(path, json=items, headers=other)).status_code == 403
         assert (await c.get(unshared, headers=other)).status_code == 403
         assert (await c.get(path, headers=outsider)).status_code == 403
 
-        await grant("update")
+        await withdraw(grant_id)
+        grant_id = await share("update")
         assert (await c.patch(path, json=items, headers=other)).status_code == 200
         assert (await c.get(path, headers=owner)).json()["items"] == items["items"]
         assert (await c.delete(path, headers=other)).status_code == 403
         assert (await c.get(path + "/export", headers=other)).status_code == 403
         assert (await c.post(path + "/share", json={"email": "c2@acme.test"}, headers=other)).status_code == 403
 
-        await grant("update", expires_at=time.time() - 1)
+        await withdraw(grant_id)                     # withdrawn through the admin API path
         assert (await c.get(path, headers=other)).status_code == 403
-        await redis.delete(key)                      # withdrawn
+        await share("update", ttl=1)                 # expires on its own
+        await asyncio.sleep(1.5)
         assert (await c.get(path, headers=other)).status_code == 403
     await upstream.aclose()
