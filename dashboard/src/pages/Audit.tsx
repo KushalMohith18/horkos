@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import { api } from '../api';
 import type { AuditList } from '../types';
-import { LoadError, Skeleton, Time, messageOf, useLoad, type Me } from './ui';
+import { ConnectionLost, LoadError, Skeleton, Time, messageOf, useLoad, type Me } from './ui';
 
 export default function Audit(_: { me: Me }) {
   const { data, setData, error, loading, reload, updatedAt } = useLoad<AuditList>(() =>
@@ -37,11 +37,7 @@ export default function Audit(_: { me: Me }) {
 
       {loading && !data && <Skeleton label="Loading audit log..." />}
       {error && !data && <LoadError message="Could not load the audit log." onRetry={reload} />}
-      {error && data && (
-        <p className="banner error" role="alert">
-          Connection lost. Showing data from {updatedAt ? new Date(updatedAt * 1000).toLocaleTimeString() : 'earlier'}.
-        </p>
-      )}
+      <ConnectionLost since={error && data ? (updatedAt ? new Date(updatedAt * 1000).toLocaleTimeString() : 'earlier') : null} />
       {data && items.length === 0 && <p>No audit entries yet.</p>}
 
       {items.length > 0 && (

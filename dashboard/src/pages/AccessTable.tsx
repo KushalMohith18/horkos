@@ -1,11 +1,13 @@
 import { useEffect, useId, useRef, useState, type ChangeEvent } from 'react';
 import { api, ApiError } from '../api';
-import type { AccessItem, AccessList, ObjectRef, Sensitivity, SpecResult } from '../types';
-import { ADMIN_REQUIRED, ConfirmDialog, LoadError, Skeleton, messageOf, useLoad, type Me } from './ui';
+import type { AccessItem, AccessList, IconName, ObjectRef, Sensitivity, SpecResult } from '../types';
+import { ADMIN_REQUIRED, ConfirmDialog, ConnectionLost, LoadError, Skeleton, messageOf, useLoad, type Me } from './ui';
+import { Icon } from './Icon';
 
 // Role names follow docs/contracts.md section 10.
 const ROLES: string[] = ['customer', 'admin'];
 const SENSITIVITIES: Sensitivity[] = ['public_read', 'normal', 'sensitive'];
+const SENSITIVITY_LABEL: Record<Sensitivity, string> = { public_read: 'Public read', normal: 'Normal', sensitive: 'Sensitive' };
 const RANK: Record<string, number> = { public_read: 0, normal: 1, sensitive: 2 };
 const OBJECT_TYPES: string[] = ['user', 'order', 'invoice', 'account', 'card', 'payment'];
 const LOCATIONS: ObjectRef['location'][] = ['path', 'query', 'body', 'response'];
@@ -26,12 +28,12 @@ type Draft = {
   rate_limit_per_min: string;
 };
 
-const STATUS: Record<string, { icon: string; word: string }> = {
-  approved: { icon: '\u2713', word: 'Approved' },
-  needs: { icon: '!', word: 'Needs approval' },
-  new: { icon: '+', word: 'New' },
-  changed: { icon: '~', word: 'Changed' },
-  removed: { icon: '\u2212', word: 'Removed' },
+const STATUS: Record<string, { icon: IconName; word: string }> = {
+  approved: { icon: 'check', word: 'Approved' },
+  needs: { icon: 'bang', word: 'Needs approval' },
+  new: { icon: 'plus', word: 'New' },
+  changed: { icon: 'tilde', word: 'Changed' },
+  removed: { icon: 'minus', word: 'Removed' },
 };
 
 function statusOf(r: AccessItem) {
@@ -305,11 +307,7 @@ export default function AccessTable({ me }: { me: Me }) {
 
       {loading && !data && <Skeleton label="Loading access rules..." />}
       {error && !data && <LoadError message="Could not load the access table." onRetry={reload} />}
-      {error && data && (
-        <p className="banner error" role="alert">
-          Connection lost. Showing data from {updatedAt ? new Date(updatedAt * 1000).toLocaleTimeString() : 'earlier'}.
-        </p>
-      )}
+      <ConnectionLost since={error && data ? (updatedAt ? new Date(updatedAt * 1000).toLocaleTimeString() : 'earlier') : null} />
       {data && items.length === 0 && <p>No rules yet. Upload an OpenAPI specification.</p>}
 
       {items.length > 0 && (
@@ -352,7 +350,7 @@ export default function AccessTable({ me }: { me: Me }) {
                       </div>
                     </td>
                     <td>{r.roles.join(', ')}</td>
-                    <td>{r.sensitivity}</td>
+                    <td>{SENSITIVITY_LABEL[r.sensitivity]}</td>
                     <td className="mono">
                       {r.object_refs.length
                         ? r.object_refs.map((o) => `${o.name} (${o.type}, ${o.location})`).join('; ')
@@ -362,7 +360,7 @@ export default function AccessTable({ me }: { me: Me }) {
                     <td>{r.rate_limit_per_min}</td>
                     <td>
                       <span className={`status status-${st.word.toLowerCase().replace(/\s+/g, '-')}`}>
-                        <span aria-hidden="true">{st.icon}</span> {st.word}
+                        <Icon name={st.icon} /> {st.word}
                       </span>
                     </td>
                     <td>
@@ -484,7 +482,7 @@ function EditForm({
         >
           {SENSITIVITIES.map((s) => (
             <option key={s} value={s}>
-              {s}
+              {SENSITIVITY_LABEL[s]}
             </option>
           ))}
         </select>
@@ -495,7 +493,7 @@ function EditForm({
         {draft.object_refs.map((o, i) => (
           <div className="id-row" key={i}>
             <label>
-              <span className="visually-hidden">Type</span>
+              <span className="sr-only">Type</span>
               <select value={o.type} onChange={(e) => setRef(i, { type: e.target.value })}>
                 {(OBJECT_TYPES.includes(o.type) ? OBJECT_TYPES : [o.type, ...OBJECT_TYPES]).map((t) => (
                   <option key={t} value={t}>
@@ -505,7 +503,7 @@ function EditForm({
               </select>
             </label>
             <label>
-              <span className="visually-hidden">Location</span>
+              <span className="sr-only">Location</span>
               <select value={o.location} onChange={(e) => setRef(i, { location: e.target.value as ObjectRef['location'] })}>
                 {LOCATIONS.map((l) => (
                   <option key={l} value={l}>
@@ -515,7 +513,7 @@ function EditForm({
               </select>
             </label>
             <label>
-              <span className="visually-hidden">Name</span>
+              <span className="sr-only">Name</span>
               <input
                 className="mono"
                 value={o.name}
