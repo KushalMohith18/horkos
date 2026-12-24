@@ -47,7 +47,7 @@ async def run_checks(ctx: Ctx, timeout: float, modules=PIPELINE) -> tuple[list, 
             result = await asyncio.wait_for(module.check(ctx), timeout)
         except Exception as exc:                    # includes timeout and NotImplementedError
             log.warning("check %s failed: %s", module.__name__, type(exc).__name__)
-            result = failed(ctx)
+            result = Result.ok() if getattr(module, "ADVISORY", False) else failed(ctx)
         if apply(ctx, result):
             return ran, result
     return ran, None

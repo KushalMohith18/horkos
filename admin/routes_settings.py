@@ -3,7 +3,7 @@ import json
 from typing import Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Request
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from admin.auth import User, require_admin, require_step_up, require_user
 from admin.routes_rules import all_approved, save_mode
@@ -15,6 +15,11 @@ router = APIRouter()
 
 class ModeBody(BaseModel):
     mode: Literal["alert", "block"]
+
+
+class SignalsBody(BaseModel):
+    device_signals: bool                                   # consent: off unless the company records it
+    signals_retention_days: int = Field(ge=1, le=90)
 
 
 async def _mode(redis, company: str) -> str | None:
@@ -68,3 +73,22 @@ async def put_mode(body: ModeBody, request: Request, user: User = Depends(requir
             raise HTTPException(409, "every access row must be approved before block mode")
         await _change(request, user, "settings.mode", "settings:mode", body.mode, redis_op=apply)
     return {"mode": body.mode, "all_approved": await _all_approved(request.app, company)}
+
+
+@router.put("/settings/signals")
+async def put_signals(body: SignalsBody, request: Request, user: User = Depends(require_admin),
+                      _: User = Depends(require_step_up)):
+    redis, company = request.app.state.redis, user.company
+    flag = "1" if body.device_signals else "0"
+
+    async def apply():
+        await redis.hset(keys.settings(company), mapping={"device_signals": flag,
+                                                          "signals_retention_days": body.signals_retention_days})
+        if not body.device_signals:       # consent withdrawn: stored device and network data goes now
+            async for key in redis.scan_iter(match=f"h:{company}:sig:*", count=500):
+                await redis.delete(key)
+        await redis.hincrby(keys.settings(company), "config_version", 1)
+
+    detail = f"device_signals={flag} signals_retention_days={body.signals_retention_days}"
+    await _change(request, user, "settings.signals", "settings:signals", detail, redis_op=apply)
+    return {"device_signals": body.device_signals, "signals_retention_days": body.signals_retention_days}

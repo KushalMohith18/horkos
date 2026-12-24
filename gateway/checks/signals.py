@@ -11,10 +11,12 @@ import ipaddress
 import logging
 
 from common import keys
+from common.reasons import Reason
 from gateway.context import Ctx, Result
 
 log = logging.getLogger("horkos.signals")
 DEFAULT_RETENTION_DAYS = 7
+ADVISORY = True                      # pipeline: a timeout or error passes, never 503
 
 
 def _coarse_network(ip: str) -> str:
@@ -33,7 +35,7 @@ async def check(ctx: Ctx) -> Result:
             return Result.ok()
         retention = int(settings.get("signals_retention_days") or DEFAULT_RETENTION_DAYS) * 86400
 
-        key = f"h:{keys.safe(c.company)}:sig:{keys.safe(c.sub)}"
+        key = keys.signals(c.company, c.sub)
         current = {"device": keys.digest(ctx.headers.get("user-agent", "")),
                    "network": keys.digest(_coarse_network(ctx.client_ip))}
         previous = await ctx.redis.hgetall(key)
@@ -42,7 +44,7 @@ async def check(ctx: Ctx) -> Result:
             p.expire(key, retention)
             await p.execute()
         if previous and any(previous.get(f) != v for f, v in current.items()):
-            return Result("flag", [])                      # advisory; no reason code yet
+            return Result.flag(Reason.DEVICE_CHANGED)      # advisory
         return Result.ok()
     except Exception as exc:                               # advisory: never block
         log.warning("signals check skipped: %s", type(exc).__name__)
