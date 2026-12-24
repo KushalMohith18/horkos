@@ -41,11 +41,14 @@ class Stub:
         return 200, {}
 
 
+REAL_ENV = run.Env  # bound at import, so a test that patches run.Env can still build one
+
+
 def make_env():
-    env = run.Env.__new__(run.Env)
+    env = REAL_ENV.__new__(REAL_ENV)
     env.passwords = {f"{user}@{company}.test": "stub" for company in ("acme", "globex") for user in ("c1", "c2", "a1")}
     env.test_key = "stub"
-    env.stats = {k: {"success": 0, "stopped": 0, "setup": 0, "unavailable": 0} for k in run.ATTACK_TYPES}
+    env.stats = {k: {"success": 0, "stopped": 0, "setup": 0, "unavailable": 0, "error": 0} for k in run.ATTACK_TYPES}
     env.normal = {"requests": 0, "refused": 0, "errors": 0, "sessions": 0, "sessions_refused": 0}
     env.admins = {}
     return env
@@ -68,7 +71,7 @@ def test_all_fifty_coupon_attacks_are_judged(monkeypatch):
     env = make_env()
     for a in attacks("coupon"):
         run.run_attack(env, a)
-    assert env.stats["coupon"] == {"success": 0, "stopped": 50, "setup": 0, "unavailable": 0}
+    assert env.stats["coupon"] == {"success": 0, "stopped": 50, "setup": 0, "unavailable": 0, "error": 0}
 
 
 @pytest.mark.parametrize("status,outcome", [(503, "unavailable"), (0, "unavailable"), (403, "setup")])
@@ -78,6 +81,34 @@ def test_gateway_refusing_everything_after_login_stops_nothing(monkeypatch, kind
     env = make_env()
     run.run_attack(env, attacks(kind)[0])
     assert env.stats[kind][outcome] == 1 and env.stats[kind]["stopped"] == 0
+
+
+@pytest.mark.parametrize("status,outcome", [(404, "stopped"), (409, "stopped"), (400, "error"), (500, "error")])
+def test_only_contract_refusals_count_as_stopped(monkeypatch, status, outcome):
+    # The attacker's own orders work; the victim's order answers with the given status.
+    monkeypatch.setattr(run, "call", Stub(lambda m, p, token: status if token and p.startswith("/orders/ord-")
+                                          else None))
+    env = make_env()
+    attack = next(a for a in attacks("bola") if a["variant"] == 0)
+    run.run_attack(env, attack)
+    assert env.stats["bola"][outcome] == 1 and env.stats["bola"]["success"] == 0
+
+
+def test_run_refuses_to_start_outside_block_mode(monkeypatch, capsys):
+    monkeypatch.setattr(run, "call", Stub())
+    monkeypatch.setattr(run, "read_modes", lambda env: {"acme": ("alert", True), "globex": ("block", True)})
+    monkeypatch.setattr(run, "Env", make_env)
+    assert run.main() == 2
+    out = capsys.readouterr().out
+    assert "not in block mode: acme" in out and "nothing run" in out and "seed=" not in out
+
+
+def test_mode_read_fails_closed_when_settings_do_not_answer(monkeypatch):
+    monkeypatch.setattr(run, "call", Stub(lambda m, p, token: 503 if p == "/settings" else None))
+    env = make_env()
+    env.admin_token = lambda company: "t"
+    with pytest.raises(RuntimeError, match="GET /settings returned 503"):
+        run.read_modes(env)
 
 
 def test_network_error_is_a_status_not_a_crash(monkeypatch):

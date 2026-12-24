@@ -1,6 +1,7 @@
 """Shop and account endpoints (docs/contracts.md section 4).
 
 Every object lookup requires the row's company and owner to match the verified token (else 404).
+Record GET routes and order PATCH also accept a live gateway-signed grant on that record; nothing else does.
 Totals are computed from server product prices only.
 """
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
@@ -259,13 +260,13 @@ def create_order(body: OrderItems, request: Request, user: dict = Depends(curren
 
 @router.get("/orders/{order_id}", response_model=OrderOut)
 def get_order(order_id: str, request: Request, user: dict = Depends(current_user)):
-    return _order_out(owned(_db(request)["orders"], order_id, user))
+    return _order_out(owned(_db(request)["orders"], order_id, user, "order"))
 
 
 @router.patch("/orders/{order_id}", response_model=OrderOut)
 def patch_order(order_id: str, body: OrderItems, request: Request, user: dict = Depends(current_user)):
     with request.app.state.lock:
-        order = owned(_db(request)["orders"], order_id, user)
+        order = owned(_db(request)["orders"], order_id, user, "order")
         if order["status"] != "created":
             raise HTTPException(409, "order can no longer be changed")
         _check_products(body.items)
@@ -334,7 +335,7 @@ def list_invoices(request: Request, user: dict = Depends(current_user)):
 
 @router.get("/invoices/{invoice_id}", response_model=Invoice)
 def get_invoice(invoice_id: str, request: Request, user: dict = Depends(current_user)):
-    row = owned(_db(request)["invoices"], invoice_id, user)
+    row = owned(_db(request)["invoices"], invoice_id, user, "invoice")
     return {"id": row["id"], "order_id": row["order_id"], "amount": row["amount"]}
 
 
@@ -347,5 +348,5 @@ def list_accounts(request: Request, user: dict = Depends(current_user)):
 
 @router.get("/accounts/{account_id}", response_model=Account)
 def get_account(account_id: str, request: Request, user: dict = Depends(current_user)):
-    row = owned(_db(request)["accounts"], account_id, user)
+    row = owned(_db(request)["accounts"], account_id, user, "account")
     return {"id": row["id"], "balance": row["balance"]}

@@ -393,6 +393,15 @@ test.each([
   expect(host.textContent).toContain("Rule saved.");
 });
 
+test("409 on approve reports the conflict and unticks the rules", async () => {
+  handler = (method) => (method === "POST" ? refused(409, "stale version") : { version: 1, items: [rule({ approved: false })] });
+  await show(<AccessTable me={admin} />);
+  await click(host.querySelector("tbody input")!);
+  await click(button("Approve selected (1)"));
+  expect(host.textContent).toContain("Someone else changed this table.");
+  expect(button("Approve selected (0)").disabled).toBe(true);
+});
+
 test("a public operation cannot be edited, as the server refuses it", async () => {
   handler = () => ({ version: 1, items: [rule({ public: true })] });
   await show(<AccessTable me={admin} />);
@@ -791,4 +800,14 @@ test("access table controls are native buttons and checkboxes, so keyboard users
   expect(edit.tagName).toBe("BUTTON");
   expect(box.tabIndex).toBeGreaterThanOrEqual(0);
   expect(edit.tabIndex).toBeGreaterThanOrEqual(0);
+});
+
+test("4: a newly stored event is on screen within one second", async () => {
+  let items = [event("u1")];
+  handler = timelineHandler(() => ({ items, next: null }));
+  await show(<Timeline me={admin} />);
+  expect(host.querySelectorAll("tbody .link-btn")).toHaveLength(1);
+  items = [event("u2"), event("u1")];
+  await tick(1000);
+  expect(host.querySelectorAll("tbody .link-btn")).toHaveLength(2);
 });

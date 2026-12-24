@@ -369,3 +369,35 @@ async def test_startup_keeps_a_mode_chosen_before_the_db_record_existed(app, red
     await redis.delete(keys.settings("acme"))                         # Redis then loses it
     await routes_rules.on_startup(app)
     assert await redis.hget(keys.settings("acme"), "mode") == "block"  # not published as alert
+
+
+async def test_approve_with_a_foreign_or_missing_id_is_audited_and_applies_nothing(client, admin, app):
+    items = [i for i in (await rows(client, admin))["items"] if not i["public"]]
+    r = await client.post(P + "/access-rules/approve", headers=admin,
+                          json={"version": 0, "ids": [items[0]["id"], 999999]})
+    assert r.json() == {"applied": False}
+    assert all(i["approved"] is False for i in (await rows(client, admin))["items"])
+    entry = [row for row in app.state.store.audit_list("acme", None, 50) if row["action"] == "access_rule.approve.refused"]
+    assert entry and entry[0]["detail"] == "missing ids: 1"
+
+
+async def test_upload_declared_over_the_limit_is_413_before_parsing(client, admin, app):
+    r = await upload(client, admin, b"x" * (2 * 1024 * 1024))
+    assert r.status_code == 413
+    assert "spec.upload" not in actions(app)
+
+
+async def test_edit_of_a_foreign_or_missing_rule_is_404_and_audited(client, admin, app):
+    r = await client.patch(P + "/access-rules/999999", headers=admin, json={"version": 0, "roles": ["admin"]})
+    assert r.status_code == 404
+    assert "access_rule.edit.refused" in actions(app)
+
+
+async def test_upload_without_a_declared_length_is_411(client, admin, app):
+    async def body():
+        yield b"x" * 1024
+
+    headers = {**admin, "Content-Type": "multipart/form-data; boundary=b"}
+    r = await client.post(P + "/specs", headers=headers, content=body())
+    assert r.status_code == 411
+    assert "spec.upload" not in actions(app)
