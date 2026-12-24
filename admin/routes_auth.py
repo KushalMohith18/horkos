@@ -12,9 +12,9 @@ from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from pydantic import BaseModel, Field, model_validator
 
 from admin import accounts, mfa
-from admin.auth import (COOKIE, PENDING_COOKIE, PENDING_TTL, SESSION_TTL, User, check_password, create_pending,
-                        create_session, delete_session, drop_pending, load_pending, load_session, new_hash,
-                        require_step_up, require_user, save_pending, set_mfa_at)
+from admin.auth import (COOKIE, PENDING_COOKIE, PENDING_TTL, SESSION_TTL, User, check_password, claim_step_up,
+                        create_pending, create_session, delete_session, drop_pending, load_pending, load_session,
+                        new_hash, release_step_up, require_step_up, require_user, save_pending, set_mfa_at)
 from common import keys
 
 log = logging.getLogger("admin.auth")
@@ -104,11 +104,12 @@ async def _check_code(request: Request, username: str, code: Code) -> bool:
         stored["last_step"] = step
     elif not mfa.take_recovery(stored, code.recovery_code):
         return False
-    if not accounts.save_mfa(store, username, json.dumps(stored), old=raw):
-        return False
-    if code.code is None:
-        store.audit(request.app.state.users[username]["company"], username, "auth.recovery_code_used",
-                    f"user:{username}", "")
+    with store.transaction():  # the spent code and its audit row commit together or not at all
+        if not accounts.save_mfa(store, username, json.dumps(stored), old=raw):
+            return False
+        if code.code is None:
+            store.audit(request.app.state.users[username]["company"], username, "auth.recovery_code_used",
+                        f"user:{username}", "")
     await mfa.reset(request.app.state.redis, username, _address(request))
     return True
 
@@ -158,10 +159,11 @@ async def _first_password(body: NewPassword, request: Request) -> dict:
     old = await check_password(users, store, username, body.new_password)
     _check_new_password(username, body.new_password, old is not None)
     hashed = await new_hash(body.new_password)
-    if not accounts.set_password(store, username, hashed, pending["acct_version"]):
-        raise HTTPException(401, "sign in again")
+    with store.transaction():  # the password and its audit row commit together or not at all
+        if not accounts.set_password(store, username, hashed, pending["acct_version"]):
+            raise HTTPException(401, "sign in again")
+        store.audit(pending["company"], username, "auth.password_changed", f"user:{username}", "")
     await mfa.reset(redis, username, _address(request))
-    store.audit(pending["company"], username, "auth.password_changed", f"user:{username}", "")
     pending["acct_version"] += 1
     pending["state"] = "enroll"  # a new or reset account has no second factor
     await save_pending(redis, token, pending)
@@ -177,10 +179,12 @@ async def _change_password(body: NewPassword, request: Request) -> Response:
         store.audit(user.company, user.username, "auth.password_change_failed", f"user:{user.username}", "")
         raise HTTPException(403, "current password is wrong")
     _check_new_password(user.username, body.new_password, body.new_password == body.current_password)
-    if not accounts.set_password(store, user.username, await new_hash(body.new_password), version):
-        raise HTTPException(401, "unauthorized")
+    hashed = await new_hash(body.new_password)
+    with store.transaction():  # the password and its audit row commit together or not at all
+        if not accounts.set_password(store, user.username, hashed, version):
+            raise HTTPException(401, "unauthorized")
+        store.audit(user.company, user.username, "auth.password_changed", f"user:{user.username}", "")
     await delete_session(request.app.state.redis, request.cookies[COOKIE])  # every other session is void too
-    store.audit(user.company, user.username, "auth.password_changed", f"user:{user.username}", "")
     response = Response(status_code=204)
     response.delete_cookie(COOKIE, path="/", secure=True, httponly=True, samesite="strict")
     return response
@@ -211,11 +215,14 @@ async def enroll_confirm(body: Code, request: Request, response: Response):
     recovery = mfa.new_recovery_codes()
     record = {"secret": pending["secret"], "last_step": step,
               "recovery": [mfa.hash_recovery(c) for c in recovery]}
-    if not accounts.save_mfa(store, username, json.dumps(record), old=None, version=pending["acct_version"]):
+    with store.transaction():  # the enrolment and its audit row commit together or not at all
+        saved = accounts.save_mfa(store, username, json.dumps(record), old=None, version=pending["acct_version"])
+        if saved:
+            store.audit(pending["company"], username, "auth.mfa_enrolled", f"user:{username}", "")
+    if not saved:
         await drop_pending(redis, token)  # enrolled or reset meanwhile: never overwrite
         raise HTTPException(401, "sign in again")
     await mfa.reset(redis, username, _address(request))
-    store.audit(pending["company"], username, "auth.mfa_enrolled", f"user:{username}", "")
     await drop_pending(redis, token)
     return await _finish(request, response, pending, recovery)
 
@@ -259,10 +266,21 @@ async def _finish(request: Request, response: Response, pending: dict, recovery:
 @router.post("/auth/step-up", status_code=204)
 async def step_up(body: Code, request: Request, user: User = Depends(require_user)):
     redis, store = request.app.state.redis, request.app.state.store
-    if not await _check_code(request, user.username, body):
+    token = request.cookies[COOKIE]
+    if not await claim_step_up(redis, token):
+        # A second code check while one is running: one guess per session, so this one ends it too.
+        store.audit(user.company, user.username, "auth.step_up_failed", f"user:{user.username}", "")
+        await delete_session(redis, token)
+        raise HTTPException(401, "code is wrong")
+    try:
+        passed = await _check_code(request, user.username, body)
+    except BaseException:
+        await release_step_up(redis, token)
+        raise
+    if not passed:
         store.audit(user.company, user.username, "auth.step_up_failed", f"user:{user.username}", "")
         # One guess per session: a holder of a stolen session cannot keep trying the second factor.
-        await delete_session(redis, request.cookies[COOKIE])
+        await delete_session(redis, token)
         raise HTTPException(401, "code is wrong")
     await set_mfa_at(request)
     store.audit(user.company, user.username, "auth.step_up", f"user:{user.username}", "")

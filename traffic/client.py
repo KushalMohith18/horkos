@@ -147,18 +147,31 @@ def step_up(client: httpx.Client, username: str) -> None:
     check(client.post("/auth/step-up", json={"code": _next_code(username)}), "POST /auth/step-up")
 
 
+RESET_PASSWORD_ENV = "HORKOS_RESET_PASSWORD"  # the temporary password printed by admin.reset_account
+RESET_SETUP_ENV = "HORKOS_RESET_SETUP_CODE"  # the setup code printed with it
+
+
 def _sign_in(client: httpx.Client, username: str, seeded: str) -> dict:
     """Password, then whatever the server asks for next. Sets the session cookie; returns the session body."""
     chosen = _state().get(username, {}).get("password")
-    response = client.post("/auth/login", json={"username": username, "password": chosen or seeded})
-    if response.status_code == 401 and chosen:  # the dashboard database was deleted since
-        response = client.post("/auth/login", json={"username": username, "password": seeded})
+    reset_password = os.environ.get(RESET_PASSWORD_ENV) or None
+    # Saved password (changed by the script), then the seeded one (database deleted since), then the operator's
+    # temporary password after a reset. Only a 401 moves on to the next candidate.
+    for password in dict.fromkeys(p for p in (chosen, seeded, reset_password) if p):
+        response = client.post("/auth/login", json={"username": username, "password": password})
+        if response.status_code != 401:
+            break
+    if response.status_code == 401 and reset_password is None:
+        print(f"hint: if this account was reset, set {RESET_PASSWORD_ENV} and {RESET_SETUP_ENV} to the values "
+              "printed by admin.reset_account", file=sys.stderr)
     state = check(response, "POST /auth/login")["next"]
     client.headers["Cookie"] = session_cookie(response, "__Host-horkos_pending")
     if state == "password":
         new = secrets.token_urlsafe(18)
         _remember(username, password=new)  # saved first: a changed password must never be lost
-        code = json.loads(_secret("dashboard_setup_codes.json")).get(username)
+        after_reset = password == reset_password  # the setup code printed with the temporary password, not the seeded one
+        code = os.environ.get(RESET_SETUP_ENV) if after_reset else json.loads(
+            _secret("dashboard_setup_codes.json")).get(username)
         state = check(client.post("/auth/password", json={"new_password": new, "setup_code": code}),
                       "POST /auth/password")["next"]
     if state == "enroll":

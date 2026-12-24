@@ -62,6 +62,9 @@ Open the dashboard at http://127.0.0.1:8081. Accounts are `acme-admin`, `acme-vi
   `.venv/Scripts/python -c "from traffic import client; print(client._state()['acme-admin'])"`
 - Lost device or exposed password: `docker compose exec admin python -m admin.reset_account <username>` prints a
   temporary password and setup code. Hand them over separately.
+- After such a reset the scripts cannot sign in with the seeded or saved values. Pass the printed values for one run:
+  `HORKOS_RESET_PASSWORD=... HORKOS_RESET_SETUP_CODE=... .venv/Scripts/python traffic/setup.py`. They are used only for
+  that sign-in; the script then keeps the new password and TOTP secret as above.
 
 ## Attacks
 With the stack from step 4. Each command prints one JSON line and exits 1 if the attack errors or does harm.

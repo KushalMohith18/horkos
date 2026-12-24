@@ -97,6 +97,31 @@ def test_reset_command_prints_credentials_once_and_refuses_unknown_names(tmp_pat
     assert len(set(seeded.values())) == 4
 
 
+def test_sign_in_after_operator_reset_uses_the_printed_credentials(tmp_path, monkeypatch, redis, capsys):
+    """The seeded password and setup code stop working after reset_account; the printed ones are passed in the env."""
+    init_secrets.main(tmp_path)
+    monkeypatch.setenv("HORKOS_SECRETS_DIR", str(tmp_path / "admin"))
+    monkeypatch.setattr(traffic_client, "CLIENT_SECRETS", tmp_path / "client")
+    monkeypatch.setenv("HORKOS_DB", str(tmp_path / "reset.db"))
+    clock = Clock()
+    monkeypatch.setattr(mfa, "time", clock)
+    monkeypatch.setattr(traffic_client, "time", clock)
+    app = create_app(redis=redis, db_path=str(tmp_path / "reset.db"))
+    in_process = lambda **kwargs: TestClient(app, base_url="http://testserver/admin/v1", headers=kwargs.get("headers"))
+    for owner, name in ((traffic_client.httpx, "Client"), (traffic_client, "DashboardClient")):
+        monkeypatch.setattr(owner, name, in_process)
+    with traffic_client.dashboard_login("acme-admin") as dash:
+        assert dash.get("/auth/me").status_code == 200
+
+    capsys.readouterr()  # drop the setup output
+    reset_account.main(["acme-admin"])
+    printed = dict(line.split(": ", 1) for line in capsys.readouterr().out.splitlines())
+    monkeypatch.setenv("HORKOS_RESET_PASSWORD", printed["temporary password"])
+    monkeypatch.setenv("HORKOS_RESET_SETUP_CODE", printed["setup code"])
+    with traffic_client.dashboard_login("acme-admin") as dash:
+        assert dash.get("/auth/me").status_code == 200
+
+
 def test_plain_state_from_before_encryption_is_rewritten_encrypted(tmp_path, monkeypatch):
     monkeypatch.setattr(traffic_client, "CLIENT_SECRETS", tmp_path)
     (tmp_path / traffic_client.STATE_FILE).write_text(json.dumps({"acme-admin": {"secret": "ABCDEF234"}}))

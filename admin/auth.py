@@ -165,9 +165,39 @@ async def load_session(request: Request) -> dict:
     return stored
 
 
+async def claim_step_up(redis, token: str) -> bool:
+    """Marks a code check as in progress on the session. False if another one already holds the mark.
+
+    Atomic (watch and retry), so parallel step-up requests cannot each check a code before the first wrong one
+    ends the session. The mark is cleared by set_mfa_at or release_step_up.
+    """
+    key = _key(token)
+    async with redis.pipeline() as pipe:
+        while True:
+            try:
+                await pipe.watch(key)
+                raw = await pipe.get(key)
+                record = json.loads(raw) if raw else None
+                if record is None or record.get("step_up_inflight"):
+                    await pipe.unwatch()
+                    return False
+                record["step_up_inflight"] = True
+                pipe.multi()
+                pipe.set(key, json.dumps(record), keepttl=True)
+                await pipe.execute()
+                return True
+            except WatchError:
+                continue
+
+
+async def release_step_up(redis, token: str) -> None:
+    await _update_session(redis, token, step_up_inflight=False)
+
+
 async def set_mfa_at(request: Request) -> None:
-    """Called after a fresh code passed on an existing session (step-up)."""
-    stored = await _update_session(request.app.state.redis, request.cookies[COOKIE], mfa_at=int(time.time()))
+    """Called after a fresh code passed on an existing session (step-up). Clears the in-progress mark."""
+    stored = await _update_session(request.app.state.redis, request.cookies[COOKIE], mfa_at=int(time.time()),
+                                   step_up_inflight=False)
     if stored is None:
         raise HTTPException(401, "unauthorized")
     request.state.session = stored

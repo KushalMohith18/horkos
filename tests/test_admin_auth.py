@@ -611,16 +611,18 @@ async def test_wrong_recovery_code_for_step_up_also_ends_the_session(admin_clien
     assert (await admin_client.get(P + "/auth/me")).status_code == 401
 
 
-async def test_refused_foreign_origin_is_audited(admin_client):
+async def test_refused_foreign_origin_is_logged_once_and_never_written_to_a_company_log(admin_client, caplog):
+    caplog.set_level(logging.WARNING, logger="admin.auth")
     r = await admin_client.post(P + "/auth/login", json={"username": "acme-admin", "password": "pw-admin-1"},
                                 headers={"Origin": "https://evil.test"})
     assert r.status_code == 403
-    rows = admin_client._transport.app.state.store.audit_list("unknown", None, 5)
-    assert [(row["action"], row["target"]) for row in rows] == [("auth.origin_refused", f"path:{P}/auth/login")]
+    assert [rec.getMessage() for rec in caplog.records] == [f"auth.origin_refused path={P}/auth/login"]
     for _ in range(3):  # a flood adds nothing within the window
         r = await admin_client.post(P + "/auth/logout", headers={"Origin": "https://evil.test"})
         assert r.status_code == 403
-    assert len(admin_client._transport.app.state.store.audit_list("unknown", None, 5)) == 1
+    assert len(caplog.records) == 1
+    store = admin_client._transport.app.state.store
+    assert store.audit_list("unknown", None, 5) == []  # no company's log could show it, so no row is written
 
 
 def test_d13_writes_not_built_yet_are_still_absent(tmp_path, redis_store):
@@ -629,3 +631,60 @@ def test_d13_writes_not_built_yet_are_still_absent(tmp_path, redis_store):
     built = {(m, r.path) for r in app.routes for m in getattr(r, "methods", set())}
     assert not built & {("PUT", P + "/settings/mode"), ("POST", P + "/access-rules/approve"),
                         ("PATCH", P + "/access-rules/{id}")}
+
+
+async def test_parallel_step_up_is_refused_and_ends_the_session(admin_client, clock):
+    """A second code check while one is running must not get its own guess: it ends the session."""
+    secret, r = await enrol(admin_client, clock)
+    csrf = {"X-CSRF-Token": r.json()["csrf_token"]}
+    token = admin_client.cookies.get(auth.COOKIE)
+    clock.now += mfa.FRESH_SECONDS + 1
+    assert await auth.claim_step_up(admin_client._transport.app.state.redis, token)  # first check in progress
+    clock.now += mfa.STEP
+    r = await admin_client.post(P + "/auth/step-up", json={"code": _code(secret, clock)}, headers=csrf)
+    assert r.status_code == 401
+    assert (await admin_client.get(P + "/auth/me")).status_code == 401
+    assert actions(admin_client).count("auth.step_up_failed") == 1
+
+
+async def test_step_up_clears_its_mark_so_the_next_one_works(admin_client, clock):
+    secret, r = await enrol(admin_client, clock)
+    csrf = {"X-CSRF-Token": r.json()["csrf_token"]}
+    clock.now += mfa.FRESH_SECONDS + 1
+    clock.now += mfa.STEP
+    assert (await admin_client.post(P + "/auth/step-up", json={"code": _code(secret, clock)},
+                                    headers=csrf)).status_code == 204
+    clock.now += mfa.FRESH_SECONDS + 1
+    clock.now += mfa.STEP
+    assert (await admin_client.post(P + "/auth/step-up", json={"code": _code(secret, clock)},
+                                    headers=csrf)).status_code == 204
+    assert (await admin_client.get(P + "/auth/me")).status_code == 200
+
+
+async def test_password_change_and_its_audit_row_commit_together(admin_client, monkeypatch):
+    await login(admin_client, "acme-admin", "pw-admin-1")
+    state = admin_client._transport.app.state
+
+    def disk_full(*_args, **_kwargs):
+        raise RuntimeError("disk full")
+
+    monkeypatch.setattr(state.store, "audit", disk_full)
+    with pytest.raises(RuntimeError):
+        await admin_client.post(P + "/auth/password", json={"new_password": PW["acme-admin"], "setup_code": "setup-a"})
+    account = accounts.get(state.store, "acme-admin")
+    assert account["password_hash"] is None and account["must_change"] == 1  # nothing changed without its row
+
+
+async def test_enrolment_and_its_audit_row_commit_together(admin_client, clock, monkeypatch):
+    await first_password(admin_client)
+    secret = (await admin_client.post(P + "/auth/mfa/enroll")).json()["secret"]
+    state = admin_client._transport.app.state
+
+    def disk_full(*_args, **_kwargs):
+        raise RuntimeError("disk full")
+
+    monkeypatch.setattr(state.store, "audit", disk_full)
+    with pytest.raises(RuntimeError):
+        await admin_client.post(P + "/auth/mfa/enroll/confirm", json={"code": _code(secret, clock)})
+    assert accounts.get(state.store, "acme-admin")["mfa"] is None  # no authenticator without its audit row
+

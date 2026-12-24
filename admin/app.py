@@ -5,6 +5,7 @@ Run: uvicorn admin.app:create_app --factory
 import asyncio
 import importlib
 import importlib.util
+import logging
 from contextlib import asynccontextmanager
 from pathlib import Path
 from urllib.parse import urlsplit
@@ -19,6 +20,8 @@ from admin import accounts, auth
 from admin.routes_auth import router as auth_router
 from admin.store import Store
 from common import config, keys
+
+log = logging.getLogger("admin.auth")
 
 # Each optional router is mounted only when its module exists, so the service runs while parts are missing.
 ROUTERS = ["routes_timeline", "routes_rules", "routes_settings", "routes_learning", "routes_reports"]
@@ -68,12 +71,11 @@ def create_app(redis=None, db_path=None, users=None) -> FastAPI:
         origin = request.headers.get("origin")
         if request.method not in ("GET", "HEAD", "OPTIONS") and origin is not None \
                 and urlsplit(origin).netloc != request.headers.get("host"):
-            # No actor is known here, so the row goes under "unknown", which no company's log shows.
-            # One row per address and minute: anyone can send this header, so it must not be able to fill the log.
+            # No tenant or actor is known here, so no company's audit log could ever show a row for it. It goes to the
+            # service log instead. One line per address and minute: anyone can send this header.
             address = request.client.host if request.client else "-"
             if await request.app.state.redis.set(keys.admin_login("origin", address), 1, ex=60, nx=True):
-                request.app.state.store.audit("unknown", "unknown", "auth.origin_refused",
-                                              f"path:{request.url.path[:100]}", "")
+                log.warning("auth.origin_refused path=%s", request.url.path[:100])
             response = JSONResponse({"error": "origin not allowed"}, status_code=403)
         else:
             response = await call_next(request)
