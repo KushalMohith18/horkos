@@ -187,11 +187,11 @@ no session is 401. Times are unix seconds. Errors: {error}.
 | GET /events/{id} | event record + {messages:[text], action, call_chain:[op], session_revoked} |
 | POST /events/{id}/feedback | {verdict:"false_positive"/"confirmed"} -> 204 (admin) |
 | POST /sessions/{session_ref}/revoke, /unblock; POST /users/{user_id}/unblock | {reason} -> 204 (admin) |
-| POST /specs | multipart `file` (max 1 MB, no remote $ref) -> {added:[],changed:[],removed:[]} (admin) |
+| POST /specs | multipart `file` (max 1 MB, local $ref only, string keys, no YAML aliases) -> {added:[],changed:[],removed:[]} when it matches the published routes (admin). Any route change -> 403, audited as spec.upload.refused; the route table is shared, so only the API owner may change it (D6). A repeated path parameter -> 422 |
 | GET /access-rules | {version, items:[row + {id:int, change}]} |
 | PATCH /access-rules/{id} | {version, roles?, admin_any_object?, rate_limit_per_min?} -> row; company admin only, audited; 422 for any other field or a rate limit above the route value; 409 if stale |
 | POST /access-rules/approve | {version, ids:[int]} -> {applied:bool} |
-| POST /ownership/import | {objects:[{type,id,owner}], accounts:[{email,user_id}]} -> {imported,rejected:[{id,why}]}; company = session |
+| POST /ownership/import | {objects:[{type,id,owner}], accounts:[{email,user_id}]}: company admins get 403, audited as ownership.import.refused, nothing written (D9: an unregistered ID cannot be claimed by a company). Demo owners are seeded at admin startup from common/seed. The API owner role will take this over |
 | GET /learning; POST /learning/train | {status:"not_trained"/"training"/"ready", trained_at, data_hash, counts} |
 | GET /settings; PUT /settings/mode | {mode, all_approved}; {mode} -> same; block with unapproved rows is 409 |
 | GET /audit?before=&limit=50 | {items:[{ts,actor,action,target,detail}], next} |

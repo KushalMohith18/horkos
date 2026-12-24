@@ -35,20 +35,29 @@ def load_spec(data: bytes) -> dict:
     if not isinstance(spec, dict) or not isinstance(spec.get("paths"), dict):
         raise SpecError("specification must have paths")
     _check_refs(spec)
+    try:  # the stored and published copy is JSON: anything that cannot be serialised is refused here, not as a 500
+        json.dumps(spec, default=str)
+    except (TypeError, ValueError, RecursionError) as exc:
+        raise SpecError("specification cannot be stored") from exc
     return spec
 
 
 def _check_refs(root) -> None:
-    """Only local refs are allowed. Walks iteratively with a seen-set so YAML aliases cannot loop."""
+    """Only local refs and string keys. A node reached twice (a YAML alias, or a cycle) is refused: it would
+    expand without limit when the spec is walked or stored."""
     seen, stack = set(), [root]
     while stack:
         node = stack.pop()
-        if not isinstance(node, (dict, list)) or id(node) in seen:
+        if not isinstance(node, (dict, list)):
             continue
+        if id(node) in seen:
+            raise SpecError("YAML aliases and recursive references are not allowed")
         seen.add(id(node))
         if isinstance(node, list):
             stack.extend(node)
             continue
+        if not all(isinstance(key, str) for key in node):
+            raise SpecError("object keys must be strings")
         if "$ref" in node and not (isinstance(node["$ref"], str) and node["$ref"].startswith("#/")):
             raise SpecError("only local $ref (starting with #/) is allowed")
         stack.extend(node.values())
@@ -130,7 +139,10 @@ def _operations(spec: dict):
             raise SpecError("path keys must be strings")
         if not isinstance(item, dict):
             continue
-        shared = _typed(item.get("parameters"), list, "parameters")
+        names = re.findall(r"{([^}]+)}", path)
+        if len(set(names)) != len(names):  # the gateway compiles each path with named groups, so a repeat cannot compile
+            raise SpecError("a path may not repeat a parameter name")
+        shared =_typed(item.get("parameters"), list, "parameters")
         for method, op in item.items():
             if method in METHODS and isinstance(op, dict):
                 params = shared + _typed(op.get("parameters"), list, "parameters")

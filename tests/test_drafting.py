@@ -40,9 +40,11 @@ def test_load_rejects_bad_input(data):
         load_spec(data)
 
 
-def test_load_accepts_local_refs_and_terminates_on_yaml_alias_cycle():
-    spec = load_spec(b'paths: {}\ncomponents:\n  a: &a\n    - *a\n  b:\n    $ref: "#/components/a"\n')
+def test_load_accepts_local_refs_and_refuses_yaml_alias_cycle():
+    spec = load_spec(b'paths: {}\ncomponents:\n  b:\n    $ref: "#/components/a"\n')
     assert spec["components"]["b"] == {"$ref": "#/components/a"}
+    with pytest.raises(SpecError):  # a cycle would never finish when the spec is walked or stored
+        load_spec(b'paths: {}\ncomponents:\n  a: &a\n    - *a\n')
 
 
 def test_demo_spec_operations_and_flags(rules):
@@ -183,9 +185,8 @@ def test_unsecured_admin_get_is_never_public_read():
     b'{"paths": {"/a": {"post": {"requestBody": {"content": {"application/json": {"schema": {"properties": [1]}}}}}}}}',
 ])
 def test_malformed_shapes_raise_spec_error(data):
-    spec = load_spec(data)
     with pytest.raises(SpecError):
-        draft(spec)
+        draft(load_spec(data))
 
 
 @pytest.mark.parametrize("data", [

@@ -100,6 +100,21 @@ async def test_unknown_mode_is_refused(client):
 async def test_viewer_cannot_change_mode(app, client, redis_store):
     app.dependency_overrides[auth.require_user] = _as(auth.User("v1", "acme", "viewer"))
     assert (await client.put(P + "/settings/mode", json={"mode": "alert"})).status_code == 403
+    assert "auth.role_refused" in _audit(app)
+
+
+async def test_failed_shadow_clear_leaves_the_mode_alert(client, app, redis_store, monkeypatch):
+    await redis_store.set(keys.rules("acme"), _rules(approved=True))
+    await redis_store.set(keys.shadow("h:acme:rl:u1:x"), "3")
+
+    async def broken(*args, **kwargs):
+        raise ConnectionError("redis down")
+
+    monkeypatch.setattr(redis_store, "delete", broken)
+    r = await client.put(P + "/settings/mode", json={"mode": "block"})
+    assert r.status_code == 503
+    assert await redis_store.hget(keys.settings("acme"), "mode") is None
+    assert "settings.mode.failed" in _audit(app)
 
 
 async def test_mode_change_without_fresh_code_is_refused(app, client):

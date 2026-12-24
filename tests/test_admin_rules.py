@@ -145,6 +145,7 @@ async def test_viewer_is_refused_and_no_session_is_401(client, app):
     viewer = await session(app, "acme-viewer", "acme", "viewer")
     r = await client.patch(f"{P}/access-rules/1", headers=viewer, json={"version": 0})
     assert r.status_code == 403
+    assert "auth.role_refused" in actions(app)
     r = await client.patch(f"{P}/access-rules/1", json={"version": 0})
     assert r.status_code == 401
 
@@ -189,46 +190,6 @@ async def test_bad_specs_are_refused_and_the_old_table_stays(client, admin, app)
     assert "spec.upload" not in actions(app)
 
 
-async def test_upload_keeps_approved_settings_for_unchanged_rows_and_marks_changes(client, admin, app):
-    ids = [i["id"] for i in (await rows(client, admin))["items"] if not i["public"]]
-    v = (await rows(client, admin))["version"]
-    await client.post(P + "/access-rules/approve", headers=admin, json={"version": v, "ids": ids})
-    spec = demo()
-    spec["paths"]["/products"]["get"]["security"] = [{"bearer": []}]  # public -> signed in: changed
-    spec["paths"]["/extra"] = {"get": {"responses": {"200": {"description": "ok"}}}}  # added
-    r = await upload(client, admin, json.dumps(spec).encode())
-    assert r.status_code == 200
-    assert r.json()["changed"] == ["GET /products"] and r.json()["added"] == ["GET /extra"]
-    items = {i["operation"]: i for i in (await rows(client, admin))["items"]}
-    assert items["GET /products"]["change"] == "changed" and items["GET /products"]["approved"] is False
-    assert items["GET /products"]["sensitivity"] == "sensitive"
-    assert items["GET /extra"]["change"] == "added" and items["GET /extra"]["approved"] is False
-    kept = [i for op, i in items.items() if i["change"] == "unchanged" and not i["public"]]
-    assert kept and all(i["approved"] is True for i in kept)
-    assert "spec.upload" in actions(app)
-
-
-async def test_import_rejects_wrong_company_existing_owners_and_foreign_mappings(client, admin, app, redis):
-    await redis.hset(keys.owner("order", "ord-1009"), mapping={"company": "globex", "owner": "u-globex-c1"})
-    body = {"objects": [
-        {"type": "order", "id": "ord-1001", "owner": "u-acme-c1"},       # accepted
-        {"type": "order", "id": "ord-1001", "owner": "u-acme-c1"},       # second claim refused
-        {"type": "order", "id": "ord-1009", "owner": "u-acme-c1"},       # owned by another company
-        {"type": "order", "id": "ord-1002", "owner": "u-globex-c1"},     # owner from another company
-    ], "accounts": [
-        {"email": "c1@acme.test", "user_id": "u-acme-c1"},
-        {"email": "c2@acme.test", "user_id": "u-globex-c1"},
-    ]}
-    r = await client.post(P + "/ownership/import", headers=admin, json=body)
-    assert r.status_code == 200
-    assert r.json()["imported"] == 2
-    assert [x["id"] for x in r.json()["rejected"]] == ["ord-1001", "ord-1009", "ord-1002", "accounts[1]"]
-    assert await redis.hget(keys.owner("order", "ord-1001"), "owner") == "u-acme-c1"
-    assert await redis.hget(keys.owner("order", "ord-1009"), "owner") == "u-globex-c1"  # not overwritten
-    assert "ownership.import" in actions(app)
-    assert "c2@acme.test" not in json.dumps(app.state.store.audit_list("acme", None, 50))
-
-
 async def test_import_validates_ids_and_refuses_unknown_types(client, admin):
     for body in ({"objects": [{"type": "secret", "id": "x", "owner": "u-acme-c1"}]},
                  {"objects": [{"type": "order", "id": "bad id!", "owner": "u-acme-c1"}]},
@@ -246,7 +207,103 @@ async def test_import_needs_admin_and_fresh_second_factor(client, app):
     assert (await client.post(P + "/ownership/import", headers=stale, json=body)).status_code == 403
 
 
-async def test_block_gate_stays_shut_for_changed_or_edited_rows_even_after_a_second_upload(client, admin):
+async def test_public_routes_work_through_the_gateway_after_first_start(app, redis):
+    upstream = httpx.AsyncClient(transport=httpx.MockTransport(lambda request: httpx.Response(200, json={})),
+                                 base_url="http://demo_api")
+    gateway = gateway_app(redis=redis, upstream=upstream, public_key=b"unused", hmac_key=b"k" * 32)
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=gateway), base_url="http://gateway") as c:
+        assert (await c.get("/products")).status_code == 200
+        r = await c.post("/auth/login", json={"email": "c1@acme.test", "password": "x"})
+        assert r.status_code == 200, r.text
+    await upstream.aclose()
+
+
+async def test_startup_seeds_demo_owners_and_never_overwrites(app, redis):
+    assert await redis.hget(keys.owner("order", "ord-1001"), "owner") == "u-acme-c1"
+    assert await redis.hget(keys.owner("order", "ord-1001"), "company") == "acme"
+    await redis.hset(keys.owner("order", "ord-1001"), "owner", "someone-else")
+    await routes_rules.on_startup(app)
+    assert await redis.hget(keys.owner("order", "ord-1001"), "owner") == "someone-else"
+
+
+async def test_upload_of_the_published_routes_is_accepted_and_changes_nothing(client, admin, app):
+    before = await rows(client, admin)
+    r = await upload(client, admin, json.dumps(demo()).encode())
+    assert r.status_code == 200 and r.json() == {"added": [], "changed": [], "removed": []}
+    assert (await rows(client, admin))["items"] == before["items"]
+    assert "spec.upload" in actions(app)
+
+
+@pytest.mark.parametrize("change", ["public_to_signed", "added", "removed", "repeated_parameter"])
+async def test_route_changes_are_refused_and_the_gateway_is_not_touched(client, admin, app, redis, change):
+    before_rows, before_routes = await rows(client, admin), await redis.get(keys.routes())
+    spec = demo()
+    if change == "public_to_signed":
+        spec["paths"]["/products"]["get"]["security"] = [{"bearer": []}]
+    elif change == "added":
+        spec["paths"]["/extra"] = {"get": {"responses": {"200": {"description": "ok"}}}}
+    elif change == "removed":
+        del spec["paths"]["/products"]
+    else:
+        spec["paths"]["/a/{x}/{x}"] = {"get": {"responses": {"200": {"description": "ok"}}}}
+    r = await upload(client, admin, json.dumps(spec).encode())
+    assert r.status_code == (422 if change == "repeated_parameter" else 403)
+    assert await rows(client, admin) == before_rows
+    assert await redis.get(keys.routes()) == before_routes
+    assert "spec.upload" not in actions(app)
+    assert ("spec.upload.refused" in actions(app)) == (change != "repeated_parameter")
+
+
+@pytest.mark.parametrize("data", [
+    b"paths: {}\n1: x\n",                 # non-string key
+    b"paths: &p\n  /a:\n    get: *p\n",      # recursive reference
+    b"paths: {}\nx: &a {y: 1}\nz: *a\n",    # shared node: a YAML alias
+])
+async def test_yaml_tricks_are_422_not_500(client, admin, data):
+    assert (await upload(client, admin, data)).status_code == 422
+
+
+async def test_upload_needs_a_session_and_a_csrf_token(client, admin):
+    file = {"file": ("spec.json", json.dumps(demo()).encode(), "application/json")}
+    assert (await client.post(P + "/specs", files=file)).status_code == 401
+    assert (await client.post(P + "/specs", headers={"Cookie": admin["Cookie"]}, files=file)).status_code == 403
+
+
+async def test_approve_without_csrf_changes_nothing(client, admin, app):
+    data = await rows(client, admin)
+    ids = [i["id"] for i in data["items"]]
+    r = await client.post(P + "/access-rules/approve", headers={"Cookie": admin["Cookie"]},
+                          json={"version": data["version"], "ids": ids})
+    assert r.status_code == 403
+    assert not any(i["approved"] for i in (await rows(client, admin))["items"])
+    assert "access_rule.approve" not in actions(app)
+
+
+async def test_failed_publish_is_audited_and_sent_with_the_next_change(client, admin, app, redis, monkeypatch):
+    real = routes_rules.publish_company
+    failures = [ConnectionError("redis down")]
+
+    async def flaky(app_, company):
+        if failures:
+            raise failures.pop()
+        await real(app_, company)
+
+    monkeypatch.setattr(routes_rules, "publish_company", flaky)
+    data = await rows(client, admin)
+    rule = next(i for i in data["items"] if not i["public"])
+    r = await client.patch(f"{P}/access-rules/{rule['id']}", headers=admin,
+                           json={"version": data["version"], "roles": ["admin"]})
+    assert r.status_code == 503
+    assert "access_rule.edit" in actions(app) and "access_rule.edit.failed" in actions(app)
+    data = await rows(client, admin)
+    r = await client.post(P + "/access-rules/approve", headers=admin,
+                          json={"version": data["version"], "ids": [i["id"] for i in data["items"]]})
+    assert r.json() == {"applied": True}
+    published = {r["operation"]: r for r in json.loads(await redis.get(keys.rules("acme")))}
+    assert published[rule["operation"]]["roles"] == ["admin"] and published[rule["operation"]]["approved"] is True
+
+
+async def test_block_gate_stays_shut_after_an_edit_until_every_row_is_approved(client, admin):
     async def approve_all():
         data = await rows(client, admin)
         r = await client.post(P + "/access-rules/approve", headers=admin,
@@ -257,37 +314,24 @@ async def test_block_gate_stays_shut_for_changed_or_edited_rows_even_after_a_sec
         return (await client.put(P + "/settings/mode", headers=admin, json={"mode": "block"})).status_code
 
     await approve_all()
-    spec = demo()
-    spec["paths"]["/products"]["get"]["security"] = [{"bearer": []}]
-    for _ in range(2):  # the same file again must not clear the pending change
-        assert (await upload(client, admin, json.dumps(spec).encode())).status_code == 200
-        items = {i["operation"]: i for i in (await rows(client, admin))["items"]}
-        assert items["GET /products"]["change"] == "changed" and items["GET /products"]["approved"] is False
-        assert await block() == 409
-    await approve_all()
+    assert await block() == 200
     data = await rows(client, admin)
     rule = next(i for i in data["items"] if not i["public"])
     r = await client.patch(f"{P}/access-rules/{rule['id']}", headers=admin,
                            json={"version": data["version"], "roles": ["admin"]})
-    assert r.status_code == 200 and await block() == 409  # the published row is still the approved one
+    assert r.status_code == 200 and await block() == 409  # the edit is not approved yet
     await approve_all()
     assert await block() == 200
 
 
-async def test_import_cannot_claim_another_companys_user_or_email(client, admin, redis):
-    body = {"objects": [{"type": "user", "id": "u-globex-c1", "owner": "u-acme-c1"}],
-            "accounts": [{"email": "C1@globex.test", "user_id": "u-acme-c1"}]}
+async def test_import_is_refused_for_company_admins_and_writes_nothing(client, admin, app, redis):
+    before = await redis.hgetall(keys.owner("order", "ord-1001"))
+    body = {"objects": [{"type": "order", "id": "ord-1001", "owner": "u-globex-c1"},
+                        {"type": "order", "id": "ord-9001", "owner": "u-acme-c1"}],
+            "accounts": [{"email": "c2@acme.test", "user_id": "u-acme-c2"}]}
     r = await client.post(P + "/ownership/import", headers=admin, json=body)
-    assert r.json()["imported"] == 0 and len(r.json()["rejected"]) == 2
-    assert await redis.exists(keys.owner("user", "u-globex-c1"), keys.account("c1@globex.test")) == 0
-
-
-async def test_public_routes_work_through_the_gateway_after_first_start(app, redis):
-    upstream = httpx.AsyncClient(transport=httpx.MockTransport(lambda request: httpx.Response(200, json={})),
-                                 base_url="http://demo_api")
-    gateway = gateway_app(redis=redis, upstream=upstream, public_key=b"unused", hmac_key=b"k" * 32)
-    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=gateway), base_url="http://gateway") as c:
-        assert (await c.get("/products")).status_code == 200
-        r = await c.post("/auth/login", json={"email": "c1@acme.test", "password": "x"})
-        assert r.status_code == 200, r.text
-    await upstream.aclose()
+    assert r.status_code == 403
+    assert await redis.hgetall(keys.owner("order", "ord-1001")) == before
+    assert await redis.exists(keys.owner("order", "ord-9001")) == 0
+    assert "ownership.import.refused" in actions(app)
+    assert "c2@acme.test" not in json.dumps(app.state.store.audit_list("acme", None, 50))

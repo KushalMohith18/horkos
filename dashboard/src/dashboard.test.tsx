@@ -13,7 +13,7 @@ import { api } from "./api";
 import { usePoll } from "./usePoll";
 import { formatTime } from "./types";
 
-type Handler = (method: string, path: string) => unknown;
+type Handler = (method: string, path: string, body?: string) => unknown;
 let handler: Handler;
 const calls: string[] = [];
 
@@ -46,7 +46,7 @@ beforeEach(() => {
   vi.stubGlobal("fetch", async (url: string, init: RequestInit) => {
     const path = url.replace("/admin/v1", "");
     calls.push(`${init.method} ${path}`);
-    const body = await handler(init.method as string, path);
+    const body = await handler(init.method as string, path, init.body as string | undefined);
     return body instanceof Response ? body : json(body);
   });
   host = document.body.appendChild(document.createElement("div"));
@@ -195,10 +195,7 @@ test("1: a failing chart reports the age of the chart, not of the events", async
 
 test.each([
   ["rate limit raised", 'input[type="number"]', "11", true],
-  ["previous step cleared", 'input[maxlength="200"]', "", true],
-  ["previous step changed", 'input[maxlength="200"]', "GET /y", true],
   ["rate limit lowered", 'input[type="number"]', "9", false],
-  ["creates cleared", 'select[id$="-creates"]', "", true],
 ])("4: %s", async (_, selector, value, asks) => {
   handler = () => ({ version: 1, items: [rule()] });
   await show(<AccessTable me={admin} />);
@@ -207,6 +204,21 @@ test.each([
   await click(button("Save"));
   expect(host.querySelector("dialog")!.open).toBe(asks);
   expect(calls.some((c) => c.startsWith("PATCH"))).toBe(!asks);
+});
+
+test("4b: the rule PATCH carries only the fields a company may change", async () => {
+  let sent: Record<string, unknown> | undefined;
+  handler = (method, _path, body) => {
+    if (method === "PATCH") {
+      sent = JSON.parse(body!);
+      return rule();
+    }
+    return { version: 1, items: [rule()] };
+  };
+  await show(<AccessTable me={admin} />);
+  await click(button("Edit"));
+  await click(button("Save"));
+  expect(Object.keys(sent!).sort()).toEqual(["admin_any_object", "rate_limit_per_min", "roles", "version"]);
 });
 
 test("5: Edit works again when the edited row disappears", async () => {

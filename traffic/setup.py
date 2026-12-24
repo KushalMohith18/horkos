@@ -1,4 +1,4 @@
-"""One-time setup of a running stack: import ownership, approve every access row, set the mode.
+"""One-time setup of a running stack: approve every access row, set the mode. Owners are seeded by the admin service.
 
     python traffic/setup.py              # mode alert (default)
     python traffic/setup.py --mode block
@@ -10,18 +10,13 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from common.seed import COMPANIES, ownership_import  # noqa: E402
+from common.seed import COMPANIES  # noqa: E402
 from traffic.client import check, dashboard_login, end_sessions_on_term  # noqa: E402
 
 
 def setup(mode: str) -> None:
     for company in COMPANIES:
         with dashboard_login(f"{company}-admin") as dash:
-            result = check(dash.post("/ownership/import", json=ownership_import(company)), "POST /ownership/import")
-            if result["rejected"]:
-                raise SystemExit(f"{company}: ownership rows rejected: {[r['id'] for r in result['rejected']]}")
-            print(f"{company}: ownership rows imported {result['imported']}")
-
             rules = check(dash.get("/access-rules"), "GET /access-rules")
             ids = [row["id"] for row in rules["items"]]
             if not ids:

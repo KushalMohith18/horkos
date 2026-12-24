@@ -1,4 +1,4 @@
-"""Synthetic seed data shared by demo_api, traffic, tests and the ownership import. No passwords here."""
+"""Synthetic seed data shared by demo_api, traffic, tests and the admin startup owner seed. No passwords here."""
 COMPANIES = ("acme", "globex")
 
 PRODUCTS = [{"id": f"p-{i}", "name": name, "price": price} for i, (name, price) in enumerate(
@@ -25,7 +25,7 @@ for _n, _u in enumerate(u for u in USERS if u["role"] == "customer"):
 
 
 def ownership_import(company: str) -> dict:
-    """Body for POST /admin/v1/ownership/import, one company only."""
+    """Owner rows of one company. The admin service seeds the demo owners from these at startup (D9)."""
     objects = [{"type": "user", "id": u["id"], "owner": u["id"]} for u in USERS if u["company"] == company]
     for type_, rows in (("order", ORDERS), ("invoice", INVOICES), ("account", ACCOUNTS), ("card", CARDS)):
         objects += [{"type": type_, "id": r["id"], "owner": r["owner"]} for r in rows if r["company"] == company]
