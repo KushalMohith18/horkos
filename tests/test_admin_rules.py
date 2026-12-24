@@ -360,3 +360,12 @@ async def test_restart_restores_the_chosen_mode_and_never_overwrites(app, redis)
     await routes_rules.on_startup(app)
     assert await redis.hget(keys.settings("acme"), "mode") == "block"      # not downgraded to alert
     assert await redis.hget(keys.settings("globex"), "mode") == "block"    # live value kept
+
+
+async def test_startup_keeps_a_mode_chosen_before_the_db_record_existed(app, redis):
+    await redis.hset(keys.settings("acme"), "mode", "block")          # chosen before this change, no DB row
+    await routes_rules.on_startup(app)
+    assert app.state.store.conn.execute("SELECT mode FROM company_mode WHERE company = 'acme'").fetchone() == ("block",)
+    await redis.delete(keys.settings("acme"))                         # Redis then loses it
+    await routes_rules.on_startup(app)
+    assert await redis.hget(keys.settings("acme"), "mode") == "block"  # not published as alert

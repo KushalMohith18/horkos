@@ -17,8 +17,9 @@ class ModeBody(BaseModel):
     mode: Literal["alert", "block"]
 
 
-async def _mode(redis, company: str) -> str:
-    return await redis.hget(keys.settings(company), "mode") or "alert"
+async def _mode(redis, company: str) -> str | None:
+    mode = await redis.hget(keys.settings(company), "mode")
+    return mode if mode in ("alert", "block") else None     # null, as in /summary: the gateway refuses here too
 
 
 async def _all_approved(app, company: str) -> bool:

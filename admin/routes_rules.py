@@ -253,10 +253,13 @@ def save_mode(store, company: str, mode: str) -> None:
 async def _publish_mode(app, company: str) -> None:
     """Fills a missing mode with the last one an admin chose (alert if never chosen), so a restart after lost
     Redis data cannot turn block into alert. Never overwrites."""
-    store = app.state.store
+    store, redis = app.state.store, app.state.redis
     row = store.conn.execute("SELECT mode FROM company_mode WHERE company = ?", (company,)).fetchone()
+    live = await redis.hget(keys.settings(company), "mode")
+    if row is None and live in ("alert", "block"):
+        save_mode(store, company, live)   # a mode chosen before the DB record existed is kept for the next restart
     mode = row[0] if row else "alert"
-    if await app.state.redis.hsetnx(keys.settings(company), "mode", mode):
+    if await redis.hsetnx(keys.settings(company), "mode", mode):
         store.audit(company, "system", "settings.mode.published", "settings:mode", mode)
 
 

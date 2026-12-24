@@ -38,7 +38,7 @@ export default function ModeSwitch({ me }: { me: Me }) {
     }
   }
 
-  const statusText = error ? 'Mode: unknown' : mode ? `Mode: ${mode}` : 'Mode: checking';
+  const statusText = error ? 'Mode: unknown' : !data ? 'Mode: checking' : mode ? `Mode: ${mode}` : 'Mode: not published';
 
   return (
     <div className="mode-switch">

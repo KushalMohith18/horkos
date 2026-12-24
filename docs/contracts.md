@@ -195,7 +195,7 @@ no session is 401. Times are unix seconds. Errors: {error}.
 | POST /access-rules/approve | {version, ids:[int]} -> {applied:bool} |
 | POST /ownership/import | {objects:[{type,id,owner}], accounts:[{email,user_id}]}: company admins get 403, audited as ownership.import.refused, nothing written (D9: an unregistered ID cannot be claimed by a company). Demo owners are seeded at admin startup from common/seed. The API owner role will take this over |
 | GET /learning; POST /learning/train | {status:"not_trained"/"training"/"ready", trained_at, data_hash, counts} |
-| GET /settings; PUT /settings/mode | {mode, all_approved}; {mode} -> same; block with unapproved rows is 409 |
+| GET /settings; PUT /settings/mode | {mode (alert, block, or null when none is published), all_approved}; {mode} -> same; block with unapproved rows is 409 |
 | GET /audit?before=&limit=50 | {items:[{ts,actor,action,target,detail}], next} |
 | GET /rate-limits/missing | {items:[operation]} (later) |
 

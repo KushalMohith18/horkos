@@ -107,7 +107,7 @@ export interface AuditList {
 }
 
 export interface Settings {
-  mode: Mode;
+  mode: Mode | null;
   all_approved: boolean;
 }
 

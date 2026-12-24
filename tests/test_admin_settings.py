@@ -52,17 +52,23 @@ def _audit(app, company="acme") -> list[str]:
     return [r["action"] for r in app.state.store.audit_list(company, None, 100)]
 
 
-async def test_settings_default_is_alert_and_not_approved_when_nothing_is_published(client):
+async def test_settings_reports_no_mode_and_not_approved_when_nothing_is_published(client):
     r = await client.get(P + "/settings")
     assert r.status_code == 200
-    assert r.json() == {"mode": "alert", "all_approved": False}
+    assert r.json() == {"mode": None, "all_approved": False}
+
+
+@pytest.mark.parametrize("stored", ["off", ""])
+async def test_settings_reports_no_mode_for_an_invalid_stored_mode(client, redis_store, stored):
+    await redis_store.hset(keys.settings("acme"), "mode", stored)
+    assert (await client.get(P + "/settings")).json()["mode"] is None
 
 
 async def test_block_is_refused_while_a_rule_is_unapproved(client, app, redis_store):
     await redis_store.set(keys.rules("acme"), _rules(approved=False))
     r = await client.put(P + "/settings/mode", json={"mode": "block"})
     assert r.status_code == 409
-    assert (await client.get(P + "/settings")).json()["mode"] == "alert"
+    assert (await client.get(P + "/settings")).json()["mode"] is None
     assert "settings.mode" not in _audit(app)
 
 
