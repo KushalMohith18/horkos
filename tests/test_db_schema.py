@@ -158,9 +158,19 @@ def test_audit_append_gives_up_on_a_lock_after_two_seconds():
     assert "SET lock_timeout = '2s'" in SQL
 
 
-def test_login_identifiers_are_unique_across_companies():
-    assert "email text UNIQUE," in SQL
-    assert "UNIQUE (username)" in SQL
+def test_login_identifiers_are_unique_across_companies_ignoring_case():
+    assert "CREATE UNIQUE INDEX IF NOT EXISTS admin_users_username_ci ON admin_users (lower(username));" in SQL
+    assert "CREATE UNIQUE INDEX IF NOT EXISTS app_users_email_ci ON app_users (lower(email));" in SQL
+    assert "lower(email) = lower(p_email)" in SQL and "lower(username) = lower(p_username)" in SQL
+
+
+def test_migration_files_are_numbered_and_have_no_transaction_control():
+    from common import migrate
+
+    names = sorted(p.name for p in migrate.MIGRATIONS.glob("*.sql"))
+    assert names and all(n[:4].isdigit() and n[4] == "_" for n in names)
+    for path in migrate.MIGRATIONS.glob("*.sql"):
+        assert "BEGIN;" not in path.read_text(encoding="utf-8") and "COMMIT;" not in path.read_text(encoding="utf-8")
 
 
 def test_company_less_rows_need_an_api_owner_session():

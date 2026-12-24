@@ -311,3 +311,49 @@ def test_admin_reads_company_less_audit_and_events_only_as_api_owner(server):
     assert ok(server("SELECT count(*) FROM events WHERE stream_position = 's-null';", ADMIN)) == ["0"]
     assert ok(server("SELECT count(*) FROM audit_log WHERE target = 'o-1';", ADMIN, "acme")) == ["0"]
     assert ok(server("SELECT count(*) FROM events WHERE stream_position = 's-null';", ADMIN, "acme")) == ["0"]
+
+
+def test_usernames_and_emails_are_unique_ignoring_case(server):
+    add = "INSERT INTO admin_users (company, username, role, password_hash) VALUES "
+    ok(server(add + "('acme', 'Case-Name', 'viewer', 'h');", ADMIN, "acme"))
+    denied(server(add + "('acme', 'case-name', 'viewer', 'h');", ADMIN, "acme"), "duplicate key")
+    assert ok(server("SELECT company_for_username('CASE-NAME');", ADMIN)) == ["acme"]
+    user = "INSERT INTO app_users (company, user_id, email) VALUES "
+    ok(server(user + "('acme', 'ci-1', 'Mixed@Case.example');", ADMIN, "acme"))
+    denied(server(user + "('globex', 'ci-2', 'mixed@case.example');", ADMIN, "globex"), "duplicate key")
+    assert ok(server("SELECT company_for_email('MIXED@case.example');", GATEWAY)) == ["acme"]
+
+
+def test_migrations_apply_once_and_a_failed_file_leaves_nothing(server, tmp_path):
+    psycopg = pytest.importorskip("psycopg")
+    from common import migrate
+
+    folder = tmp_path / "migrations"
+    folder.mkdir()
+    (folder / "0001_probe.sql").write_text("CREATE TABLE probe_one (id int);")
+    (folder / "0002_broken.sql").write_text("CREATE TABLE probe_two (id int); SELECT nope;")
+
+    def connect():
+        return psycopg.connect(host="127.0.0.1", port=server.port, dbname="horkos", user="postgres",
+                               password=server.env["PGPASSWORD"])
+
+    with connect() as conn, pytest.raises(psycopg.Error):
+        migrate.migrate(conn, folder)
+    assert ok(server("SELECT name FROM schema_migrations ORDER BY name;")) == ["0001_probe.sql"]
+    assert ok(server("SELECT to_regclass('probe_two');")) == []
+    (folder / "0002_broken.sql").write_text("CREATE TABLE probe_two (id int);")
+    with connect() as conn:
+        assert migrate.migrate(conn, folder) == ["0002_broken.sql"]
+        assert migrate.migrate(conn, folder) == []
+    assert ok(server("SELECT name FROM schema_migrations ORDER BY name;")) == ["0001_probe.sql", "0002_broken.sql"]
+
+
+def test_shipped_migration_is_idempotent_on_the_built_schema(server):
+    psycopg = pytest.importorskip("psycopg")
+    from common import migrate
+
+    with psycopg.connect(host="127.0.0.1", port=server.port, dbname="horkos", user="postgres",
+                         password=server.env["PGPASSWORD"]) as conn:
+        migrate.migrate(conn)
+        assert migrate.migrate(conn) == []
+    assert ok(server("SELECT count(*) FROM pg_indexes WHERE indexname = 'app_users_email_ci';")) == ["1"]

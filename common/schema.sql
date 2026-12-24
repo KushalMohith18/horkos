@@ -113,19 +113,21 @@ CREATE TABLE IF NOT EXISTS admin_users (
   setup_code_hash text,
   recovery_code_hashes text[] NOT NULL DEFAULT '{}',
   session_version integer NOT NULL DEFAULT 0,
-  CHECK ((role = 'api_owner') = (company IS NULL)),
-  -- Unique across companies: otherwise one company could add another's username and block that sign-in.
-  UNIQUE (username)
+  CHECK ((role = 'api_owner') = (company IS NULL))
 );
+-- Unique across companies and ignoring case: otherwise one company could add another's username, or 'Alice'
+-- beside 'alice', and block that sign-in. Callers need not normalise case.
+CREATE UNIQUE INDEX IF NOT EXISTS admin_users_username_ci ON admin_users (lower(username));
 
 -- Users of the protected application (D9).
 CREATE TABLE IF NOT EXISTS app_users (
   company text NOT NULL CHECK (company <> ''),
   user_id text NOT NULL,
-  email text UNIQUE, -- across companies, for the same reason as admin_users.username
+  email text, -- unique across companies and ignoring case (index below), for the same reason as admin_users.username
   first_seen timestamptz NOT NULL DEFAULT now(),
   PRIMARY KEY (company, user_id)
 );
+CREATE UNIQUE INDEX IF NOT EXISTS app_users_email_ci ON app_users (lower(email));
 
 CREATE TABLE IF NOT EXISTS revocations (
   id bigserial PRIMARY KEY,
@@ -230,14 +232,14 @@ CREATE TRIGGER claims_state_final BEFORE UPDATE OF state ON claims
 -- NULL when no company, or more than one, has the address: an ambiguous login fails closed.
 CREATE OR REPLACE FUNCTION company_for_email(p_email text) RETURNS text
 LANGUAGE sql STABLE SECURITY DEFINER SET search_path = public, pg_temp AS $$
-  SELECT min(company) FROM app_users WHERE email = p_email HAVING count(*) = 1
+  SELECT min(company) FROM app_users WHERE lower(email) = lower(p_email) HAVING count(*) = 1
 $$;
 
 -- Admin sign-in maps a username to its company before any company is set.
 -- NULL for the API owner, for unknown names, and for a name that more than one account has.
 CREATE OR REPLACE FUNCTION company_for_username(p_username text) RETURNS text
 LANGUAGE sql STABLE SECURITY DEFINER SET search_path = public, pg_temp AS $$
-  SELECT min(company) FROM admin_users WHERE username = p_username HAVING count(*) = 1
+  SELECT min(company) FROM admin_users WHERE lower(username) = lower(p_username) HAVING count(*) = 1
 $$;
 
 -- Row-level security: company comes from the session setting horkos.company (common/db.py set_company).
