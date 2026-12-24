@@ -4,6 +4,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from traffic.client import ApiError
 from traffic.holdout import run
 
 
@@ -154,3 +155,15 @@ def test_network_error_is_a_status_not_a_crash(monkeypatch):
     env = make_env()
     run.run_normal(env, {"customer": 0, "admin": False, "actions": ["browse"]})
     assert env.normal["errors"] == 1 and env.normal["refused"] == 0
+
+
+def test_run_stops_with_a_message_when_the_admin_sign_in_fails(monkeypatch, capsys):
+    def refused(username):
+        raise ApiError("POST /auth/login", 401)
+
+    monkeypatch.setattr(run, "call", Stub())
+    monkeypatch.setattr(run, "dashboard_login", refused)
+    monkeypatch.setattr(run, "Env", make_env)
+    assert run.main() == 2
+    out = capsys.readouterr().out
+    assert "could not read mode from the admin API" in out and "nothing run" in out and "seed=" not in out
