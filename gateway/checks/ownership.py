@@ -37,6 +37,15 @@ async def _owners(ctx: Ctx, pairs: list) -> list[dict]:
     return await pipe.execute()
 
 
+def _body_values(body, name: str) -> list:
+    """'order_id' is a field of an object body; '[].order_id' is that field of every item of a top-level array."""
+    if name.startswith("[]."):
+        items, name = body if isinstance(body, list) else [], name[3:]
+    else:
+        items = [body]
+    return [item.get(name) for item in items if isinstance(item, dict)]
+
+
 def _verdict(ctx: Ctx, owner: dict) -> Reason | None:
     """None when the caller may touch the object."""
     if not owner:
@@ -104,22 +113,23 @@ async def check(ctx: Ctx) -> Result:
     shareable = set()       # a grant opens only the record the route itself addresses
     for ref in ctx.rule.object_refs:
         if ref.location == "path":
-            value = ctx.path_params[ref.name]      # KeyError: table and route disagree, fail closed
+            values = [ctx.path_params[ref.name]]   # KeyError: table and route disagree, fail closed
         elif ref.location == "query":
-            value = ctx.query.get(ref.name)
+            values = [ctx.query.get(ref.name)]
         elif ref.location == "body":
-            value = ctx.json.get(ref.name) if isinstance(ctx.json, dict) else None
+            values = _body_values(ctx.json, ref.name)
         else:
             continue                                # response refs are checked after forwarding
-        if value is None:
-            continue
-        try:
-            keys.owner(ref.type, value)             # validates type and ID (non-string too)
-        except ValueError:
-            return Result.block(Reason.BAD_REQUEST, always=True)
-        pairs.append((ref.type, value))
-        if ref.location == "path" and ctx.rule.path.endswith(f"/{{{ref.name}}}"):
-            shareable.add((ref.type, value))
+        for value in values:
+            if value is None:
+                continue
+            try:
+                keys.owner(ref.type, value)         # validates type and ID (non-string too)
+            except ValueError:
+                return Result.block(Reason.BAD_REQUEST, always=True)
+            pairs.append((ref.type, value))
+            if ref.location == "path" and ctx.rule.path.endswith(f"/{{{ref.name}}}"):
+                shareable.add((ref.type, value))
     if not pairs:
         return Result.ok()
     denied = []
