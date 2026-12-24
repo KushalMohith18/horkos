@@ -58,9 +58,6 @@ def recall(result: dict) -> float | None:
 
 def attack_rows(results: dict) -> list[dict]:
     rows = []
-    for name in NAMES:
-        if name not in results:                  # a type left out of the run is not a pass
-            rows.append({"attack": name, "error": "not in the run", "pass": False})
     for name, result in results.items():
         if "error" in result:
             rows.append({"attack": name, "error": result["error"], "pass": False})
@@ -70,6 +67,9 @@ def attack_rows(results: dict) -> list[dict]:
         harmful = sum(v["harmful"] for v in result["variants"])
         rows.append({"attack": name, "variants": len(result["variants"]), "recall": got, "target": target,
                      "harmful": harmful, "pass": got is not None and got >= target and not harmful})
+    for name in NAMES:
+        if name not in results:                  # a type left out of the run is not a pass
+            rows.append({"attack": name, "error": "not in the run", "pass": False})
     return rows
 
 
