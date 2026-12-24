@@ -1,5 +1,6 @@
 """Normal journeys, measure, setup and reset, in process."""
 import argparse
+import base64
 import json
 import subprocess
 import sys
@@ -172,3 +173,65 @@ def test_reset_needs_yes(monkeypatch):
     assert reset.main() == 2 and not calls
     monkeypatch.setattr(sys, "argv", ["reset.py", "--yes"])
     assert reset.main() == 0 and [c[2] for c in calls] == ["down", "up"]
+
+
+def _setup_api(monkeypatch, approve_applied=True):
+    calls = []
+
+    def handle(request):
+        calls.append((request.method, request.url.path))
+        if request.url.path == "/access-rules":
+            return httpx.Response(200, json={"version": 7, "items": [{"id": "r1"}, {"id": "r2"}]})
+        if request.url.path == "/access-rules/approve":
+            assert json.loads(request.content) == {"version": 7, "ids": ["r1", "r2"]}
+            return httpx.Response(200, json={"applied": approve_applied})
+        assert request.url.path == "/settings/mode" and json.loads(request.content) == {"mode": "block"}
+        return httpx.Response(204)
+
+    monkeypatch.setattr(setup, "dashboard_login",
+                        lambda name: httpx.Client(transport=httpx.MockTransport(handle), base_url="http://admin"))
+    return calls
+
+
+def test_setup_approves_every_row_then_sets_the_mode_for_each_company(monkeypatch):
+    calls = _setup_api(monkeypatch)
+    setup.setup("block")
+    companies = len(setup.COMPANIES)
+    assert calls == [("GET", "/access-rules"), ("POST", "/access-rules/approve"), ("PUT", "/settings/mode")] * companies
+
+
+def test_setup_stops_when_the_approve_is_not_applied(monkeypatch):
+    _setup_api(monkeypatch, approve_applied=False)
+    with pytest.raises(SystemExit, match="approve not applied"):
+        setup.setup("block")
+
+
+def test_totp_matches_the_rfc_6238_sha1_vector():
+    from traffic.client import totp
+    # RFC 6238 Appendix B: T = 59 s is step 1; the 8-digit value 94287082 truncates to 6 digits as 287082.
+    assert totp(base64.b32encode(b"12345678901234567890").decode(), 1) == "287082"
+
+
+def test_login_with_resend_uses_the_second_challenge(monkeypatch):
+    from traffic import client
+
+    seen = []
+
+    def handle(request):
+        seen.append((request.method, request.url.path))
+        if request.url.path == "/auth/login":
+            return httpx.Response(200, json={"challenge_id": "c1"})
+        if request.url.path == "/auth/otp/resend":
+            assert json.loads(request.content) == {"challenge_id": "c1"}
+            return httpx.Response(200, json={"challenge_id": "c2"})
+        if request.url.path == "/test/otp/c2":
+            return httpx.Response(200, json={"code": "123456"})
+        assert json.loads(request.content) == {"challenge_id": "c2", "code": "123456"}
+        return httpx.Response(200, json={"access_token": "tok"})
+
+    real = httpx.Client
+    secrets = {"demo_users.json": json.dumps({"c1@acme.test": "pw"}), "test_key": "k"}
+    monkeypatch.setattr(client, "_secret", secrets.__getitem__)
+    monkeypatch.setattr(client.httpx, "Client", lambda **kw: real(transport=httpx.MockTransport(handle), **kw))
+    assert client.login("c1@acme.test", resend=True) == "tok"
+    assert seen[-1] == ("POST", "/auth/otp") and ("POST", "/auth/otp/resend") in seen

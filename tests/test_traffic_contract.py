@@ -7,9 +7,11 @@ from admin.app import create_app
 # (method, path) the traffic scripts use on /admin/v1
 CALLED = [
     ("POST", "/auth/login"), ("POST", "/users/{user_id}/unblock"),
+    ("POST", "/auth/password"), ("POST", "/auth/mfa/enroll"), ("POST", "/auth/mfa/enroll/confirm"),
+    ("POST", "/auth/mfa/verify"), ("POST", "/auth/step-up"), ("POST", "/auth/logout"),
     ("GET", "/learning"), ("POST", "/learning/train"),
     ("GET", "/summary"), ("GET", "/timeline"), ("GET", "/events"), ("GET", "/events/{event_id}"),
-    ("POST", "/ownership/import"), ("GET", "/access-rules"), ("POST", "/access-rules/approve"),
+    ("GET", "/access-rules"), ("POST", "/access-rules/approve"),
     ("GET", "/settings"), ("PUT", "/settings/mode"),
 ]
 
