@@ -33,11 +33,12 @@ class Tables:
         self.cache: dict[str, tuple[str, list]] = {}
 
     async def load(self, redis, key: str, version: str | None):
+        if not await redis.exists(key):
+            raise LookupError(key)                  # missing is not an empty table: callers fail closed
         cached = self.cache.get(key)
         if cached and cached[0] == version:
             return cached[1]
-        raw = await redis.get(key)
-        table = routing.compile_table([Rule.model_validate(r) for r in json.loads(raw)]) if raw else []
+        table = routing.compile_table([Rule.model_validate(r) for r in json.loads(await redis.get(key))])
         self.cache[key] = (version, table)
         return table
 
@@ -84,25 +85,32 @@ def create_app(redis=None, upstream: httpx.AsyncClient | None = None,
         ctx.rule, ctx.path_params = routing.match(table, ctx.method, ctx.path)
         return healthy
 
-    async def load_company(ctx: Ctx) -> None:
-        """Mode and the company's own approved table. Company is from claims or gateway records."""
+    async def load_company(ctx: Ctx) -> bool:
+        """Mode and the company's own approved table. Company is from claims or gateway records.
+        False when the mode or the company's table is missing: the caller refuses protected requests."""
         ctx.company = ctx.claims.company if ctx.claims else await identity.public_company(ctx)
         if ctx.company is None:
-            return                                  # unknown account: strictest mode
+            return True                             # unknown account: strictest mode (block by default)
         saved = await redis.hgetall(keys.settings(ctx.company))
-        ctx.mode = "block" if saved.get("mode") == "block" else "alert"
-        table = await tables.load(redis, keys.rules(ctx.company), saved.get("config_version"))
+        if saved.get("mode") not in ("alert", "block"):
+            return False                            # never fall back to alert
+        try:
+            table = await tables.load(redis, keys.rules(ctx.company), saved.get("config_version"))
+        except LookupError:
+            return False
+        ctx.mode = saved["mode"]
         own, _ = routing.match(table, ctx.method, ctx.path)
         if ctx.rule is None or ctx.rule.public:     # public operations use the route table row
-            return
+            return True
         if own is None or own.operation != ctx.rule.operation or not own.approved:
             # Unknown to this company. The route row stays so alert mode still checks ownership and records owners.
             ctx.rule = ctx.rule.model_copy(update={"approved": False, "admin_any_object": False})
-            return
+            return True
         # Object refs, flow, sensitivity, public and prev_step stay from the route table.
         merged = {name: getattr(own, name) for name in COMPANY_FIELDS}
         merged["rate_limit_per_min"] = min(own.rate_limit_per_min, ctx.rule.rate_limit_per_min)
         ctx.rule = ctx.rule.model_copy(update={**merged, "approved": True})
+        return True
 
     def event(ctx: Ctx, **extra) -> Event:
         c = ctx.claims
@@ -156,7 +164,7 @@ def create_app(redis=None, upstream: httpx.AsyncClient | None = None,
                 reason = Reason.TOKEN_MISSING if str(exc) == "missing" else Reason.TOKEN_INVALID
                 return await deny(Result.block(reason, 401, always=True))
         try:
-            await load_company(ctx)
+            healthy = await load_company(ctx) and healthy
         except Exception:
             healthy = False
 

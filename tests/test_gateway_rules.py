@@ -34,10 +34,8 @@ def company_row(route: Rule, **changes) -> Rule:
 
 async def publish_company(redis, publish, route: Rule, row: Rule | None, mode: str = "block"):
     await publish([route], company="acme", mode=mode)
-    if row is None:
-        await redis.delete(keys.rules("acme"))
-    else:
-        await redis.set(keys.rules("acme"), json.dumps([row.model_dump()]))
+    # None: the table is published but has no row. A deleted table is a different case (503, test_gateway_failclosed).
+    await redis.set(keys.rules("acme"), json.dumps([] if row is None else [row.model_dump()]))
 
 
 async def own(redis, order_id, owner="u-acme-c1", company="acme"):
