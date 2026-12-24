@@ -1,4 +1,5 @@
 """Normal journeys, measure, setup and reset, in process."""
+import argparse
 import json
 import subprocess
 import sys
@@ -7,7 +8,7 @@ import httpx
 import pytest
 
 from tests.traffic_stack import Stack
-from traffic import measure, normal, reset, setup
+from traffic import latency, measure, normal, reset, setup
 
 
 @pytest.fixture
@@ -57,12 +58,31 @@ def measured(world, tmp_path, monkeypatch):
     return tmp_path / "results.json"
 
 
+STACK = ["--latency-url", "u", "--latency-direct-url", "d", "--hmac-file", "f"]
+
+
 def test_measure_writes_the_table_and_results(measured, capsys):
-    assert measure.main(["--normal-sessions", "20"]) == 0
+    assert measure.main(["--normal-sessions", "20", *STACK]) == 0
     saved = json.loads(measured.read_text())
-    assert saved["false_block_rate"] == 0 and saved["latency_source"] == "in_process"
+    assert saved["false_block_rate"] == 0 and saved["latency_source"] == "stack"
     assert saved["sequence_model"]["pass"] is True
-    assert "p99 overhead (in_process)" in capsys.readouterr().out
+    assert "p99 overhead (stack)" in capsys.readouterr().out
+
+
+def test_in_process_latency_never_passes_the_gate(measured):
+    assert measure.main(["--normal-sessions", "20"]) == 1
+    assert json.loads(measured.read_text())["latency_source"] == "in_process"
+
+
+@pytest.mark.parametrize("code,p99", [(0, 3.0), (1, None)])
+def test_latency_with_failed_requests_is_not_measured(monkeypatch, code, p99):
+    def fake(argv):
+        print("added overhead: p50=1.00 ms p99=3.00 ms")
+        return code
+
+    monkeypatch.setattr(latency, "main", fake)
+    args = argparse.Namespace(latency_url=None)
+    assert measure.latency(args) == p99
 
 
 def test_measure_reports_steps_that_cannot_run_and_fails(measured, monkeypatch):
@@ -71,7 +91,7 @@ def test_measure_reports_steps_that_cannot_run_and_fails(measured, monkeypatch):
 
     monkeypatch.setattr(measure, "model_pair", broken)
     monkeypatch.setattr(normal, "run", broken)
-    assert measure.main(["--latency-url", "u", "--latency-direct-url", "d", "--hmac-file", "f"]) == 1
+    assert measure.main(STACK) == 1
     saved = json.loads(measured.read_text())
     assert saved["false_block_rate"] is None and saved["latency_source"] == "stack"
     assert saved["sequence_model"] == {"error": "RuntimeError"}

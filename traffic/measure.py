@@ -9,7 +9,7 @@ Order (README "Measure" has the compose commands):
     python -m traffic.measure [--latency-url http://127.0.0.1:18080 --latency-direct-url http://127.0.0.1:19000 --hmac-file PATH]
 
 Model off and on: globex is never trained (off), acme is trained here (on).
-Without the latency options, latency is measured in process (no Docker) and results.json says so.
+Without the latency options, latency is measured in process (no Docker), results.json says so and it never passes.
 Recall per type = share of its variants the gateway refused or flagged for a fitting reason. Harm is judged
 from the backend; any harm fails the type.
 """
@@ -93,10 +93,10 @@ def latency(args) -> float | None:
         argv = ["--url", args.latency_url, "--direct-url", args.latency_direct_url, "--hmac-file", args.hmac_file]
     buf = io.StringIO()
     with contextlib.redirect_stdout(buf):
-        lat.main(argv)
+        failed = lat.main(argv)
     print(buf.getvalue(), end="")
     m = re.search(r"added overhead: p50=(-?[\d.]+) ms p99=(-?[\d.]+) ms", buf.getvalue())
-    return float(m.group(2)) if m else None
+    return float(m.group(2)) if m and not failed else None      # a p99 of only the successful requests is not one
 
 
 def main(argv=None) -> int:
@@ -137,7 +137,7 @@ def main(argv=None) -> int:
     lines.append(f"false-block rate: {f'not measured ({normal_error})' if fb is None else f'{fb:.2%}'} "
                  f"(target < {FALSE_BLOCK_MAX:.0%}), sessions failed for other reasons: {broken}  "
                  f"{'PASS' if fb_ok else 'FAIL'}")
-    lat_ok = p99 is not None and p99 <= P99_OVERHEAD_MAX_MS
+    lat_ok = source == "stack" and p99 is not None and p99 <= P99_OVERHEAD_MAX_MS
     lines.append(f"p99 overhead ({source}): {'not measured' if p99 is None else f'{p99:.2f} ms'} "
                  f"(target <= {P99_OVERHEAD_MAX_MS:.0f} ms)  {'PASS' if lat_ok else 'FAIL'}")
     print("\n".join(lines))
