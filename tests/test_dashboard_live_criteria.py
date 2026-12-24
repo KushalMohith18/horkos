@@ -61,15 +61,24 @@ async def globex_admin(app):
 
 
 async def test_company_admin_reads_never_include_other_company_data(client, acme_admin):
-    for path in ["/summary", "/timeline", "/events", "/audit"]:
+    for path in ["/events", "/audit"]:
         r = await client.get(P + path, headers=acme_admin)
         assert r.status_code == 200, (path, r.status_code)
         assert GLOBEX_MARK not in r.text, path
 
 
+async def test_company_admin_counts_include_only_own_company(client, acme_admin):
+    s = await client.get(P + "/summary", headers=acme_admin)
+    assert s.status_code == 200, s.status_code
+    assert s.json()["totals"]["block"] == 1
+    t = await client.get(P + "/timeline", headers=acme_admin)
+    assert t.status_code == 200, t.status_code
+    assert sum(b["block"] for b in t.json()["buckets"]) == 1
+
+
 async def test_company_admin_cannot_revoke_another_companys_session(client, acme_admin, globex_admin):
     r = await client.post(f"{P}/sessions/{session_ref('sid-g')}/revoke", headers=acme_admin, json={"reason": "test"})
-    assert r.status_code in (403, 404), r.status_code
+    assert r.status_code == 404, r.status_code
     detail = await client.get(P + "/events/globex-1", headers=globex_admin)
     assert detail.status_code == 200
     assert detail.json()["session_revoked"] is False
@@ -77,4 +86,4 @@ async def test_company_admin_cannot_revoke_another_companys_session(client, acme
 
 async def test_company_admin_cannot_unblock_another_companys_user(client, acme_admin):
     r = await client.post(f"{P}/users/u-g/unblock", headers=acme_admin, json={"reason": "test"})
-    assert r.status_code >= 400, r.status_code
+    assert r.status_code == 404, r.status_code
