@@ -88,7 +88,7 @@ export default function ModeSwitch({ me }: { me: Me }) {
           <p>Matching requests will be refused for all users of {me.company}.</p>
         ) : (
           <p>
-            Detections will be logged but forwarded. Only token, webhook signature, unverified order confirmation,
+            Detections will be logged but forwarded. Only token, one-time code limit, coupon, payment,
             manual revoke or lock, bad request and check-failure protections still refuse requests.
           </p>
         )}

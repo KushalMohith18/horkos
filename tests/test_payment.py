@@ -154,8 +154,7 @@ async def test_webhook_over_http_through_the_gateway(redis, keypair, publish, mo
         assert hits == [] and await state(redis, "pay-1") == "created"
         assert (await post(good)).status_code == 200
         assert hits == ["/webhooks/payment"] and await state(redis, "pay-1") == "paid"
-        # the replay is forwarded or refused by this company's mode, so the company lookup worked
-        assert (await post(good)).status_code == (200 if mode == "alert" else 403)
+        assert (await post(good)).status_code == 403 and len(hits) == 1      # replay refused in both modes
     await upstream.aclose()
 
 
@@ -192,7 +191,7 @@ async def test_stale_timestamp_refused(redis):
 async def test_wrong_amount_never_marks_paid_in_alert_mode(redis):
     pid = await checkout(redis, amount=500)
     ctx, blocked = await webhook(redis, pid, amount=501, mode="alert")
-    assert blocked is None and ctx.decision == "would_block"
+    assert blocked is not None and ctx.decision == "block"
     assert ctx.reasons == [Reason.PAYMENT_INVALID]
     assert await state(redis, pid) == "created"
 

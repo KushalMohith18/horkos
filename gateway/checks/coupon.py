@@ -1,8 +1,8 @@
 """Coupon replay (FR-10).
 
-check: flow "coupon": SET NX keys.coupon(company, code, user) = "reserved"; an existing key is COUPON_REUSED.
+check: flow "coupon": SET NX keys.coupon(company, code, user) = "reserved"; an existing key is COUPON_REUSED (both modes, FR-15).
 after: 2xx commits; the reservation is released only on not_forwarded or 4xx, only by the request that made it, and
-only while no other request (alert mode forwards duplicates) has committed it.
+only while the key is still "reserved".
 """
 from common import keys
 from common.reasons import Reason
@@ -23,7 +23,7 @@ async def check(ctx: Ctx) -> Result:
     key = keys.coupon(ctx.company, code.upper(), ctx.claims.sub)
     owned = bool(await ctx.redis.set(key, "reserved", nx=True))
     ctx.state["coupon"] = {"key": key, "owned": owned}
-    return Result.ok() if owned else Result.block(Reason.COUPON_REUSED, 403)
+    return Result.ok() if owned else Result.block(Reason.COUPON_REUSED, 403, always=True)
 
 
 async def after(ctx: Ctx, up: Upstream) -> Result | None:

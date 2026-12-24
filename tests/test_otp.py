@@ -48,16 +48,13 @@ async def try_code(client, challenge_id: str):
 
 
 @pytest.mark.parametrize("mode", ["alert", "block"])
-async def test_sixth_try_is_locked_and_not_forwarded_in_block_mode(gw, publish, redis, mode):
+async def test_sixth_try_is_locked_and_not_forwarded(gw, publish, redis, mode):
     client, state = gw
     await publish(RULES, company="acme", mode=mode)
     await seed(redis, "c-1")
     statuses = [(await try_code(client, "c-1")).status_code for _ in range(6)]
     assert statuses[:5] == [401] * 5
-    if mode == "block":
-        assert statuses[5] == 429 and state["hits"] == 5
-    else:
-        assert statuses[5] == 401 and state["hits"] == 6      # alert mode: would_block only
+    assert statuses[5] == 429 and state["hits"] == 5          # enforced in both modes
 
 
 async def test_parallel_tries_forward_exactly_five(gw, publish, redis):
@@ -173,3 +170,15 @@ async def test_failed_login_stores_no_challenge(gw, publish, redis):
     state["status"], state["body"] = 401, {"error": "bad"}
     await client.post("/auth/login", json={"email": EMAIL, "password": "x"})
     assert await redis.get(keys.challenge("c-new")) is None
+
+
+async def test_correct_codes_do_not_add_up_to_a_lock(gw, publish, redis):
+    client, state = gw
+    await publish(RULES, company="acme", mode="block")
+    for i in range(8):                                      # one real user signing in again and again
+        await seed(redis, f"c-{i}")
+        state["status"] = 200
+        assert (await try_code(client, f"c-{i}")).status_code == 200
+    state["status"] = 401
+    await seed(redis, "c-bad")
+    assert [(await try_code(client, "c-bad")).status_code for _ in range(6)] == [401] * 5 + [429]

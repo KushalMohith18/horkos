@@ -106,7 +106,7 @@ async def test_reservation_released_when_not_forwarded(gw, publish, redis, token
 
 
 async def test_failed_request_does_not_release_a_committed_coupon(redis):
-    """Alert mode: A reserves, duplicate B is forwarded and succeeds, then A fails."""
+    """Release is compare-and-delete: a key another request has committed survives A failing."""
     a, b = (Ctx(request_id=r, method="POST", path="/coupons/apply", query={}, headers={}, body=b"",
                 json={"code": "welcome10"}, client_ip="127.0.0.1", redis=redis, rule=APPLY,
                 claims=Claims(sub="u-acme-c1", company="acme", role="customer", sid="s", jti=r, exp=0),
@@ -118,8 +118,8 @@ async def test_failed_request_does_not_release_a_committed_coupon(redis):
     assert await redis.get(KEY) == "committed"
 
 
-async def test_alert_mode_forwards_second_use_as_would_block(gw, publish, token):
+async def test_alert_mode_still_refuses_second_use(gw, publish, token):
     client, state = gw
     await publish([APPLY], company="acme", mode="alert")
     await apply(client, token())
-    assert (await apply(client, token())).status_code == 200 and state["hits"] == 2
+    assert (await apply(client, token())).status_code == 403 and state["hits"] == 1

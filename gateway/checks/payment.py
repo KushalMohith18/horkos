@@ -1,7 +1,8 @@
 """Checkout skip, forged or repeated payment proof (FR-11). State moves are atomic Lua on keys.payment.
 
-check: flow "payment_webhook": signature first (always), then created -> paid only if order and amount match.
-  flow "confirm": paid -> used for this order and user, atomically; anything else is refused (always).
+Every refusal here is enforced in alert mode too (FR-15): the backend does not check payment state.
+check: flow "payment_webhook": signature first, then created -> paid only if order and amount match.
+  flow "confirm": paid -> used for this order and user, atomically; anything else is refused.
 after: flow "checkout" 2xx records the payment from the backend response only (one Lua script, never overwrite).
   flow "confirm": back to paid only on not_forwarded or 4xx; hold on unknown or 5xx.
 """
@@ -58,17 +59,17 @@ async def _webhook(ctx: Ctx) -> Result:
     body = ctx.json if isinstance(ctx.json, dict) else {}
     pid, oid, amount = body.get("payment_id"), body.get("order_id"), body.get("amount")
     if body.get("status") != "succeeded" or not isinstance(pid, str) or not isinstance(oid, str) or not _is_amount(amount):
-        return Result.block(Reason.PAYMENT_INVALID)
+        return Result.block(Reason.PAYMENT_INVALID, always=True)
     if ctx.company is None:                       # unknown payment_id: no record to match
-        return Result.block(Reason.PAYMENT_MISSING)
+        return Result.block(Reason.PAYMENT_MISSING, always=True)
     state = await ctx.redis.eval(WEBHOOK_LUA, 1, keys.payment(ctx.company, pid), oid, str(amount))
     if state == "OK":
         return Result.ok()
     if state == "REPLAY":
-        return Result.block(Reason.WEBHOOK_REPLAY)
+        return Result.block(Reason.WEBHOOK_REPLAY, always=True)
     if state == "MISMATCH":
-        return Result.block(Reason.PAYMENT_INVALID, severity="high")
-    return Result.block(Reason.PAYMENT_MISSING)
+        return Result.block(Reason.PAYMENT_INVALID, always=True, severity="high")
+    return Result.block(Reason.PAYMENT_MISSING, always=True)
 
 
 async def _confirm(ctx: Ctx) -> Result:
@@ -84,7 +85,6 @@ async def _confirm(ctx: Ctx) -> Result:
     if state == "OK":
         ctx.state["payment"] = key
         return Result.ok()
-    # Always enforced: alert mode must not forward an unverified confirm, the backend does not check payment state.
     reason = Reason.PAYMENT_MISSING if state == "MISSING" else Reason.PAYMENT_INVALID
     return Result.block(reason, always=True, severity="high")
 

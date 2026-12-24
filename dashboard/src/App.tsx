@@ -24,7 +24,7 @@ function ModeBanner() {
   if (summary.data?.mode !== "alert") return null;
   return (
     <p className="banner banner-alert" role="status">
-      <span aria-hidden="true">{"\u26A0"}</span> Alert mode: detected abuse is forwarded, not blocked.
+      <span aria-hidden="true">{"\u26A0"}</span> Alert mode: access, rate and ID guessing detections are forwarded, not blocked.
     </p>
   );
 }
