@@ -160,6 +160,28 @@ def test_history_catches_a_secret_removed_in_a_later_commit(repo):
     assert GITHUB_TOKEN not in result.stdout
 
 
+def test_history_catches_secrets_added_by_a_merge_or_in_utf16(repo):
+    git = ["git", "-C", str(repo), "-c", "user.name=qa", "-c", "user.email=qa@example.invalid",
+           "-c", "commit.gpgsign=false"]
+
+    def run(*args):
+        subprocess.run([*git, *args], check=True, capture_output=True)
+
+    run("commit", "-q", "--allow-empty", "-m", "base")
+    run("checkout", "-q", "-b", "side")
+    run("commit", "-q", "--allow-empty", "-m", "side")
+    run("checkout", "-q", "-")
+    run("merge", "-q", "--no-ff", "--no-commit", "side")
+    track(repo, "merged.txt", f"token {GITHUB_TOKEN}\n")  # exists only in the merge commit
+    run("commit", "-q", "-m", "merge")
+    (repo / "wide.txt").write_bytes(f"token {GITHUB_TOKEN}\n".encode("utf-16"))
+    run("add", "wide.txt")
+    run("commit", "-q", "-m", "wide")
+    out = scan(repo, "--history").stdout
+    assert "merged.txt:1: github-token" in out and "wide.txt:1: github-token" in out
+    assert GITHUB_TOKEN not in out
+
+
 def test_history_passes_manifest_digests_and_clean_history(repo):
     author = ["-c", "user.name=qa", "-c", "user.email=qa@example.invalid", "-c", "commit.gpgsign=false"]
     track(repo, "set/run.py", "print(1)\n")

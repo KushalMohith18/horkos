@@ -114,7 +114,8 @@ def tracked_files(root: Path) -> list[Path]:
 
 def history_hits(root: Path, values: list[str]) -> list[str]:
     """Every line ever added to any file on any branch, so a secret committed and later removed still fails."""
-    log = subprocess.run(["git", "-C", str(root), "log", "--all", "-p", "-U0", "--no-color", "--format=COMMIT %H"],
+    log = subprocess.run(["git", "-C", str(root), "log", "--all", "-p", "-m", "--text", "-U0", "--no-color",
+                          "--format=COMMIT %H"],
                          capture_output=True, check=True)
     hits: list[str] = []
     commit, path, added = "", "", []
