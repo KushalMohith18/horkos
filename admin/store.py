@@ -8,6 +8,7 @@ import sqlite3
 import time
 from contextlib import contextmanager
 
+from common import keys
 from common.events import Event
 
 log = logging.getLogger("admin.store")
@@ -170,15 +171,38 @@ class Store:
         cur = self.conn.execute(sql, args)
         return [_row(cur, r) for r in cur.fetchall()]
 
-    def revoked_sessions(self, company: str) -> dict[str, float]:
-        """Session ref -> time of its latest revoke, for sessions not unblocked since. Rebuilds Redis revocations."""
-        cur = self.conn.execute("SELECT target, action, ts FROM audit WHERE company = ? "
-                                "AND action IN ('session.revoke', 'session.unblock') ORDER BY id", (company,))
-        latest: dict[str, tuple[str, float]] = {}
-        for target, action, ts in cur.fetchall():
-            latest[target] = (action, ts)
-        return {target[len("session:"):]: ts for target, (action, ts) in latest.items()
-                if action == "session.revoke" and target.startswith("session:")}
+    def revocations(self, company: str, now: float, admin_ttl: int) -> tuple[dict[str, float], dict[str, float]]:
+        """Session ref -> expiry and user id -> lock expiry, from admin revokes (audit) and automatic ones (events),
+        less later unblocks. Rebuilds the Redis keys; expired entries may be included."""
+        lifted: dict[str, float] = {}  # audit target -> time of its latest unblock
+        admin: dict[str, float] = {}
+        for target, action, ts in self.conn.execute(
+                "SELECT target, action, ts FROM audit WHERE company = ? "
+                "AND action IN ('session.revoke', 'session.unblock', 'user.unblock') ORDER BY id", (company,)):
+            if action == "session.revoke":
+                admin[target] = ts + admin_ttl
+            else:
+                lifted[target] = ts
+                admin.pop(target, None)
+        sessions = {target.removeprefix("session:"): until for target, until in admin.items()}
+        auto: dict[str, float] = {}  # session ref -> time of its latest automatic revocation
+        counted: dict[str, float] = {}  # user id -> the same, for the lock
+        locks: dict[str, float] = {}
+        for user, ref, ts in self.conn.execute(
+                "SELECT user_id, session_ref, ts FROM events WHERE company = ? AND ts > ? AND decision = 'revoke' "
+                "ORDER BY ts", (company, now - keys.REVOCATION_COUNT_TTL - keys.LOCK_TTL)):
+            unblocked = lifted.get(f"session:{ref}", 0)
+            # parallel denials of one session are one revocation, as in the gateway
+            new = ref not in auto or ts >= auto[ref] + keys.REVOKE_TTL or auto[ref] <= unblocked < ts
+            if new:
+                auto[ref] = ts
+                if ts > lifted.get(f"user:{user}", 0):
+                    if ts - counted.get(user, float("-inf")) < keys.REVOCATION_COUNT_TTL:
+                        locks[user] = ts + keys.LOCK_TTL
+                    counted[user] = ts
+            if ts > unblocked:
+                sessions[ref] = max(sessions.get(ref, 0), auto[ref] + keys.REVOKE_TTL)
+        return sessions, locks
 
     # writes: each is atomic on its own; use transaction() to commit several together
     def audit(self, company: str, actor: str, action: str, target: str, detail: str,

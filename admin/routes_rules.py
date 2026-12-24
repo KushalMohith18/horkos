@@ -283,22 +283,25 @@ async def repair(app) -> None:
         if not (missing or app.state.pending_publish):
             return
         await _seed_owners(redis)  # as at startup: without them the demo records are refused to their owners
+        companies = sorted(set(seed.COMPANIES) | app.state.pending_publish)
+        for company in companies:  # before the routes: the gateway serves again as soon as they are back
+            await _restore_revocations(app, company)
         await publish_routes(app)
-        for company in sorted(set(seed.COMPANIES) | app.state.pending_publish):
+        for company in companies:
             await publish_company(app, company)
             await _publish_mode(app, company)
-            await _restore_revocations(app, company)
         app.state.pending_publish.clear()
 
 
 async def _restore_revocations(app, company: str) -> None:
-    """Re-sets session revocations from the audit log so a revoked session is not accepted again after Redis loss.
-    Each keeps the TTL it would have had. Locks are not restored: shortcut: lock state lives only in Redis, durable-state work must persist it."""
+    """Re-sets revocations and locks from the database so neither is lifted by Redis loss. Each keeps the time it had
+    left; a live key is never overwritten. shortcut: events not yet read from the stream are lost with Redis."""
     redis, now = app.state.redis, time.time()
-    for ref, revoked_at in app.state.store.revoked_sessions(company).items():
-        ttl = int(revoked_at + SESSION_TTL - now)
-        if ttl > 0:
-            await redis.set(keys.revoked(company, ref), "1", ex=ttl)
+    sessions, locks = app.state.store.revocations(company, now, SESSION_TTL)
+    for name, found in ((keys.revoked, sessions), (keys.lock, locks)):
+        for ident, until in found.items():
+            if (ttl := int(until - now)) > 0:
+                await redis.set(name(company, ident), "1", ex=ttl, nx=True)
 
 
 async def sweep(app) -> None:
@@ -361,6 +364,8 @@ async def on_startup(app) -> None:
                 if c.execute("SELECT 1 FROM route_table WHERE id = 1").fetchone() is None:
                     _set_routes(c, routes)
     await _seed_owners(app.state.redis)
+    for company in seed.COMPANIES:  # a restart together with Redis leaves repair() nothing missing to notice
+        await _restore_revocations(app, company)
     await publish_routes(app)
     for company in seed.COMPANIES:
         await publish_company(app, company)

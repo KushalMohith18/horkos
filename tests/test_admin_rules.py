@@ -10,6 +10,7 @@ import pytest
 from admin import auth, mfa, routes_rules, routes_timeline
 from admin.app import create_app
 from common import keys, seed
+from common.events import Event
 from gateway.app import create_app as gateway_app
 
 USERS = [
@@ -438,6 +439,35 @@ async def test_repair_restores_only_unexpired_unrevoked_session_revocations(app,
     assert await redis.ttl(keys.revoked("acme", "s-live")) > 0
     assert not await redis.exists(keys.revoked("acme", "s-unblocked"))
     assert not await redis.exists(keys.revoked("acme", "s-expired"))
+
+
+def auto_revoke(store, sid: str, user: str, ts: float, company: str = "acme") -> None:
+    store._apply(Event(request_id=sid, company=company, user_id=user, role="customer", session_ref=sid,
+                       operation="GET /orders/{id}", decision="revoke", ts=ts).model_dump_json())
+
+
+@pytest.mark.parametrize("restore", [routes_rules.repair, routes_rules.on_startup])
+async def test_automatic_revocations_and_locks_survive_redis_loss(app, redis, restore):
+    store, now = app.state.store, time.time()
+    auto_revoke(store, "s-1", "u-locked", now - 100)
+    auto_revoke(store, "s-2", "u-locked", now - 50)
+    auto_revoke(store, "s-3", "u-once", now - 50)
+    auto_revoke(store, "s-3", "u-once", now - 49)  # a parallel denial is not a second revocation
+    auto_revoke(store, "s-old", "u-old", now - keys.REVOKE_TTL - 10)
+    auto_revoke(store, "s-4", "u-cleared", now - 100)
+    auto_revoke(store, "s-5", "u-cleared", now - 90)
+    with store.transaction():
+        store.audit("acme", "admin", "user.unblock", "user:u-cleared", "reason", ts=now - 10)
+        store.audit("acme", "admin", "session.unblock", "session:s-5", "reason", ts=now - 10)
+    await redis.flushall()
+    await restore(app)
+    for sid in ("s-1", "s-2", "s-3", "s-4"):
+        assert 0 < await redis.ttl(keys.revoked("acme", sid)) <= keys.REVOKE_TTL
+    assert not await redis.exists(keys.revoked("acme", "s-old"), keys.revoked("acme", "s-5"))
+    assert 0 < await redis.ttl(keys.lock("acme", "u-locked")) <= keys.LOCK_TTL
+    assert not await redis.exists(keys.lock("acme", "u-once"), keys.lock("acme", "u-old"),
+                                  keys.lock("acme", "u-cleared"))
+    assert not await redis.exists(keys.revoked("globex", "s-1"), keys.lock("globex", "u-locked"))
 
 
 async def test_repair_leaves_healthy_redis_and_config_version_alone(app, redis):
