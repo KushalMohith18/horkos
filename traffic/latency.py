@@ -27,6 +27,8 @@ from common.rules import Rule  # noqa: E402
 
 PRODUCTS = Rule(operation="GET /products", method="GET", path="/products", public=True,
                 sensitivity="public_read", approved=True)
+ME = Rule(operation="GET /me", method="GET", path="/me", public=False, roles=["customer"], sensitivity="normal",
+            approved=True, rate_limit_per_min=6000)  # above 50 rps: the probe measures latency, not the limiter
 
 
 def percentile(values: list[float], p: float) -> float:
@@ -34,11 +36,11 @@ def percentile(values: list[float], p: float) -> float:
     return ordered[max(0, math.ceil(p / 100 * len(ordered)) - 1)]
 
 
-async def probe(client: httpx.AsyncClient, headers: dict) -> float | None:
-    """One GET /products: latency in ms if it succeeded, None otherwise."""
+async def probe(client: httpx.AsyncClient, headers: dict, path: str = "/products") -> float | None:
+    """One GET of `path`: latency in ms if it succeeded, None otherwise."""
     started = time.perf_counter()
     try:
-        response = await client.get("/products", headers=headers)
+        response = await client.get(path, headers=headers)
     except httpx.HTTPError:
         return None
     if not 200 <= response.status_code < 300:
@@ -47,7 +49,7 @@ async def probe(client: httpx.AsyncClient, headers: dict) -> float | None:
 
 
 async def run_paired(direct: httpx.AsyncClient, gw: httpx.AsyncClient, n: int, rate: float,
-                     direct_headers, gateway_headers) -> tuple[list[float | None], list[float | None]]:
+                     direct_headers, gateway_headers, path: str = "/products") -> tuple[list[float | None], list[float | None]]:
     """Sends n pairs at `rate` per second: each pair is one direct and one gateway request fired together, so the
     added time is a difference of two requests sent at the same moment, not of two separate runs' percentiles."""
     direct_lat: list[float | None] = [None] * n
@@ -55,7 +57,7 @@ async def run_paired(direct: httpx.AsyncClient, gw: httpx.AsyncClient, n: int, r
 
     async def pair(i: int):
         direct_lat[i], gateway_lat[i] = await asyncio.gather(
-            probe(direct, direct_headers()), probe(gw, gateway_headers()))
+            probe(direct, direct_headers(), path), probe(gw, gateway_headers(), path))
 
     tasks = []
     origin = time.perf_counter()
@@ -93,33 +95,55 @@ async def through_stack(args) -> int:
 
 async def in_process(args) -> int:
     import fakeredis   # here: the latency container has neither fakeredis nor the demo API
+    import jwt
 
+    from common import config
     from common.init_secrets import _keypair
     from demo_api.app import create_app as demo_app
     from gateway.app import create_app as gateway_app
 
     redis = fakeredis.FakeAsyncRedis(decode_responses=True)
-    public_key = _keypair()[1]
+    private_key, public_key = _keypair()
     hmac_key = b"in-process-signing-key"
-    await redis.set(keys.routes(), json.dumps([PRODUCTS.model_dump()]))
+    await redis.set(keys.routes(), json.dumps([PRODUCTS.model_dump(), ME.model_dump()]))
     await redis.incr(keys.routes_version())
+    # the protected route needs the company's own table and mode, as the admin service publishes them
+    await redis.set(keys.rules("acme"), json.dumps([ME.model_dump()]))
+    await redis.hset(keys.settings("acme"), mapping={"mode": "block"})
+    await redis.hincrby(keys.settings("acme"), "config_version", 1)
 
-    backend = demo_app(public_key=public_key, hmac_key=hmac_key)
+    backend = demo_app(public_key=public_key, hmac_key=hmac_key, private_key=private_key)
     upstream = httpx.AsyncClient(transport=httpx.ASGITransport(app=backend), base_url="http://demo_api")
     app = gateway_app(redis=redis, upstream=upstream, public_key=public_key, hmac_key=hmac_key)
 
-    def signed_headers() -> dict:
+    now = int(time.time())
+    token = jwt.encode({"iss": config.ISSUER, "aud": config.AUDIENCE, "iat": now, "exp": now + 600,
+                        "sub": "u-acme-c1", "company": "acme", "role": "customer",
+                        "sid": "latency-session", "jti": "latency-token"}, private_key, algorithm=config.JWT_ALG)
+    authorization = f"Bearer {token}"
+
+    def signed_headers(path: str = "/products", auth: str = "") -> dict:
         ts = str(int(time.time()))
-        return {signing.TS_HEADER: ts,
-                signing.SIG_HEADER: signing.gateway_signature(hmac_key, ts, "GET", "/products", "", "", b"")}
+        headers = {signing.TS_HEADER: ts,
+                   signing.SIG_HEADER: signing.gateway_signature(hmac_key, ts, "GET", path, "", auth, b"")}
+        if auth:
+            headers["Authorization"] = auth
+        return headers
 
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=backend), base_url="http://demo_api") as direct, \
             httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://gateway") as gw:
         direct_lat, gateway_lat = await run_paired(direct, gw, args.n, args.rate, signed_headers, lambda: {})
+        code = summarise("direct to demo API (in process)", direct_lat,
+                         "through gateway (in process)", gateway_lat, args)
+        # protected route: GET /me with a verified JWT, so the probe measures the identity path too (NFR-01)
+        me_direct, me_gateway = await run_paired(
+            direct, gw, args.n, args.rate,
+            lambda: signed_headers("/me", authorization), lambda: {"Authorization": authorization}, path="/me")
     await upstream.aclose()
     await redis.aclose()
-    return summarise("direct to demo API (in process)", direct_lat,
-                     "through gateway (in process)", gateway_lat, args)
+    protected = summarise("protected GET /me direct to demo API (in process)", me_direct,
+                          "protected GET /me through gateway (in process)", me_gateway, args)
+    return 1 if code or protected else 0
 
 
 def summarise(d_label, d_lat, g_label, g_lat, args) -> int:
