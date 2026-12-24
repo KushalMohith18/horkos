@@ -1,0 +1,23 @@
+name: db-live
+on:
+  push:
+  pull_request:
+permissions:
+  contents: read
+jobs:
+  db-live:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: PostgreSQL tools on PATH
+        run: echo "/usr/lib/postgresql/16/bin" >> "$GITHUB_PATH"
+      - name: Install test dependencies
+        run: pip install -r requirements-dev.txt
+      # Missing PostgreSQL tools fail the job here instead of skipping the live tests.
+      - name: Schema and live database tests
+        env:
+          HORKOS_REQUIRE_LIVE_DB: "1"
+        run: python -m pytest tests/test_db_schema.py tests/test_db_live.py tests/test_init_secrets.py -q
