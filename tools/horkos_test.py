@@ -3,7 +3,7 @@
 Usage: python tools/horkos_test.py [--company acme]
 Prints PASS, FAIL or SKIP per operation and check, with the status code only. Exit 1 on any FAIL, or when the
 gateway is not in block mode, or when nothing is approved. Writes that would succeed are never sent: write
-operations get only the no-token probe, which the gateway must refuse.
+operations get only the no-token and customer-on-admin-only probes (probe ID, empty body), which must be refused.
 """
 import argparse
 import re
@@ -60,6 +60,13 @@ def _expect_refusal(results, client, operation, check, method, path, expected: i
         _report(results, operation, check, "FAIL", f"status {response.status_code}, expected {expected} refusal")
 
 
+def _reason(error: Exception) -> str:
+    """Status for an ApiError, transport class for an httpx error. Never the body or any secret."""
+    if isinstance(error, ApiError):
+        return f"status {error.status}"
+    return f"transport {type(error).__name__}"
+
+
 def _body(response: httpx.Response):
     try:
         return response.json()
@@ -81,8 +88,8 @@ def main() -> int:
                 print(f"FAIL gateway mode is {mode!r}; the release test requires block mode")
                 return 1
             rules = [r for r in admin.get("/access-rules").json()["items"] if r["approved"] and not r["public"]]
-    except httpx.HTTPError as error:
-        print(f"FAIL admin service unreachable: transport {type(error).__name__}; "
+    except (httpx.HTTPError, ApiError) as error:
+        print(f"FAIL admin service unreachable: {_reason(error)}; "
               "the release test runs against the gateway in block mode")
         return 1
 
@@ -101,11 +108,12 @@ def main() -> int:
                 probe_path = _fill(path, PROBE_ID)
                 # No token: every non-public operation must be refused.
                 _expect_refusal(results, anonymous, op, "no token", method, probe_path, 401)
-                if method != "GET":
-                    _report(results, op, "customer admin-only, cross-account", "SKIP", "write probes are not sent")
-                    continue
+                # Customer on an admin-only operation: writes too, with the probe ID and an empty body.
                 if "customer" not in rule["roles"]:
                     _expect_refusal(results, signed_in, op, "customer on admin-only", method, probe_path, 403)
+                if method != "GET":
+                    _report(results, op, "cross-account object", "SKIP", "write probes are not sent")
+                    continue
                 path_refs = [ref for ref in rule["object_refs"] if ref["location"] == "path"]
                 if not path_refs:
                     _report(results, op, "cross-account object", "SKIP", "no path object id")
@@ -116,8 +124,8 @@ def main() -> int:
                     continue
                 _expect_refusal(results, signed_in, op, "cross-account object", method,
                                 _fill(path, foreign), 403)
-    except ApiError as error:
-        _report(results, "login", "customer sign-in", "FAIL", f"status {error.status}")
+    except (ApiError, httpx.HTTPError) as error:
+        _report(results, "login", "customer sign-in", "FAIL", _reason(error))
 
     failed = results.count("FAIL")
     print(f"summary: {results.count('PASS')} pass, {failed} fail, {results.count('SKIP')} skip")
