@@ -144,7 +144,7 @@ export default function App() {
       }
     }
     setCsrfToken(null);
-    setSessionEnded(true);
+    setSessionEnded(false); // a deliberate sign out is not an expired session
     setMe(null);
   }
 
