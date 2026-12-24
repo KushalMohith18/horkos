@@ -140,6 +140,19 @@ def _unmapped(rule: Rule, names: dict) -> list[str]:
     return [n for n in re.findall(r"{([^}]+)}", rule.path) if n not in checked]
 
 
+def redraft(c, company: str) -> None:
+    """Rows whose record checks differ under the new mapping get a new draft and need approval again."""
+    refs = {r.operation: r.object_refs
+            for r in drafting.draft(_prior_spec(c, company) or {"paths": {}}, id_names(c, company))}
+    for rule_id, operation, draft_json, _, _ in _rows(c, company):
+        old = Rule.model_validate_json(draft_json)
+        if operation in refs and refs[operation] != old.object_refs:
+            new = old.model_copy(update={"object_refs": refs[operation]})
+            c.execute("UPDATE access_rows SET draft = ?, change = CASE WHEN approved IS NULL THEN change ELSE 'changed' END "
+                      "WHERE id = ?",
+                      (new.model_dump_json(), rule_id))
+
+
 def all_approved(store, company: str) -> bool:
     """No row has an edit or a changed operation waiting for approval."""
     return all(_view(row)["approved"] for row in _rows(store.conn, company))
@@ -309,6 +322,7 @@ async def upload_spec(request: Request, user: User = Depends(require_admin_step_
         with store.transaction() as c:
             if routes == _published_routes(c):
                 _bump(c, user.company, json.dumps(spec, default=str))
+                redraft(c, user.company)  # a new field may carry an ID name the company has mapped
                 store.audit(user.company, user.username, "spec.upload", "specs", "routes unchanged")
                 return {"added": [], "changed": [], "removed": []}
         with store.transaction():

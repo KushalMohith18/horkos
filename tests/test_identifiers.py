@@ -209,3 +209,15 @@ async def test_listing_audit_and_broken_upload(client, admin, app):
 
 async def test_admin_writes_need_a_session(client):
     assert (await client.put(P + "/identifiers/project_id", json={"unowned": True})).status_code == 401
+
+
+async def test_upload_adds_the_check_for_a_new_field_with_a_mapped_name(client, admin):
+    assert (await put(client, admin, "extra_id", {"type": "project"})).status_code == 200
+    spec = json.loads(json.dumps(SPEC))
+    body = spec["paths"]["/projects/{project_id}/tickets"]["post"]["requestBody"]["content"]["application/json"]
+    body["schema"]["properties"]["extra_id"] = {"type": "string"}
+    r = await client.post(P + "/specs", headers=admin, files={"file": ("s.json", json.dumps(spec), "application/json")})
+    assert r.status_code == 200
+    rows = (await client.get(P + "/access-rules", headers=admin)).json()["items"]
+    row = next(i for i in rows if i["operation"] == "POST /projects/{project_id}/tickets")
+    assert [ref["name"] for ref in row["object_refs"]] == ["extra_id"] and row["approved"] is False
