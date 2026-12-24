@@ -31,6 +31,8 @@ ROUTES = [
     rule("PUT", "/orders/{order_id}/share", [ORDER_REF]),
     rule("PUT", "/orders/{order_id}/cancel", [ORDER_REF]),
     rule("GET", "/orders/{order_id}/export", [ORDER_REF]),
+    rule("PUT", "/carts/{cart_id}", [ObjectRef(type="cart", location="path", name="cart_id"),
+                                     ObjectRef(type="order", location="body", name="order_id")]),
     rule("GET", "/invoices/{invoice_id}", [ObjectRef(type="invoice", location="path", name="invoice_id"),
                                            ObjectRef(type="order", location="response", name="order_id")]),
 ]
@@ -228,3 +230,11 @@ async def test_grant_is_not_recorded_as_owner_match(client, redis, token, shared
 async def test_owner_is_recorded_as_owner_match(client, redis, token, shared):
     await client.get("/orders/ord-1001", headers=auth(token, user=OWNER))
     assert (await last_decision(redis))["snapshot"]["owner_match"] is True
+
+
+async def test_grant_refuses_record_named_on_another_records_route(client, redis, token, shared):
+    await redis.hset(keys.owner("cart", "cart-1"), mapping={"company": "acme", "owner": GRANTEE})
+    await put_grant(redis, level="update")
+    response = await client.put("/carts/cart-1", json={"order_id": "ord-1001"}, headers=auth(token))
+    assert response.status_code == 403
+    assert (await last_decision(redis))["reasons"] == ["NOT_OWNER"]

@@ -101,6 +101,7 @@ async def check(ctx: Ctx) -> Result:
     if not applies(ctx) or not ctx.rule.object_refs:
         return Result.ok()
     pairs = []
+    shareable = set()       # a grant opens only the record the route itself addresses
     for ref in ctx.rule.object_refs:
         if ref.location == "path":
             value = ctx.path_params[ref.name]      # KeyError: table and route disagree, fail closed
@@ -117,12 +118,17 @@ async def check(ctx: Ctx) -> Result:
         except ValueError:
             return Result.block(Reason.BAD_REQUEST, always=True)
         pairs.append((ref.type, value))
+        if ref.location == "path" and ctx.rule.path.endswith(f"/{{{ref.name}}}"):
+            shareable.add((ref.type, value))
     if not pairs:
         return Result.ok()
     denied = []
     used = None
     for (type_, value), owner in zip(pairs, await _owners(ctx, pairs)):
-        reason, grant_id = await _allowed(ctx, type_, value, owner)
+        if (type_, value) in shareable:
+            reason, grant_id = await _allowed(ctx, type_, value, owner)
+        else:
+            reason, grant_id = _verdict(ctx, owner), None
         if reason is not None:
             denied.append((type_, value, reason))
         elif grant_id and used is None:
