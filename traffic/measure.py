@@ -133,7 +133,7 @@ def latency(args) -> float | None:
 
 def main(argv=None) -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("--normal-sessions", type=int, default=2000)
+    parser.add_argument("--normal-sessions", type=int, default=2100)   # ~3% are dashboard, not judged
     parser.add_argument("--seed", type=int, default=1)
     parser.add_argument("--compose-latency", action="store_true", help="measure latency inside the compose stack")
     args = parser.parse_args(argv)

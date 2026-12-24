@@ -1,6 +1,7 @@
 """Normal journeys, measure, setup and reset, in process."""
 import argparse
 import base64
+import contextlib
 import json
 import subprocess
 import sys
@@ -308,3 +309,15 @@ def test_login_with_resend_uses_the_second_challenge(monkeypatch):
     monkeypatch.setattr(client.httpx, "Client", lambda **kw: real(transport=httpx.MockTransport(handle), **kw))
     assert client.login("c1@acme.test", resend=True) == "tok"
     assert seen[-1] == ("POST", "/auth/otp") and ("POST", "/auth/otp/resend") in seen
+
+
+REAL_NORMAL_RUN = normal.run
+
+
+def test_the_default_normal_set_is_large_enough_for_the_false_block_line(measured, monkeypatch):
+    monkeypatch.setattr(normal, "run", REAL_NORMAL_RUN)   # dashboard sessions carry no flag
+    monkeypatch.setattr(normal, "dashboard_login", lambda name: contextlib.nullcontext())
+    for name in ("customer_session", "admin_session", "dashboard_session"):
+        monkeypatch.setattr(normal, name, lambda *args: None)
+    assert measure.main(STACK) == 0
+    assert json.loads(measured.read_text())["gateway_sessions_judged"] >= measure.MIN_NORMAL_SESSIONS

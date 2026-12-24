@@ -90,7 +90,7 @@ prints recall per attack type, model off and on, false-block rate and latency, a
 
 `--compose-latency` measures latency in a one-off container on the internal network, so the demo API is not published.
 Without it latency is measured in process and never passes; `results.json` records which. The run also fails unless
-both companies are in block mode and the normal set has at least 2000 sessions. It exits 1 if any target is missed.
+both companies are in block mode and the gateway judged at least 2000 normal sessions (dashboard sessions do not count; the default run is 2100). It exits 1 if any target is missed.
 
 ## Sealed run
 Once, on the frozen build, on a freshly reset and set up stack in block mode, started from `docker-compose.yml`
