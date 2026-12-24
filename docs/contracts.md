@@ -222,3 +222,24 @@ role, ownership, otp, payment, coupon, sequence. A check that raises or times ou
 Payment refusals are enforced because the backend does not check payment state (BRD FR-15).
 Unknown company (no token, unknown account) is treated as block mode. This includes anonymous requests with no
 known account: they are block mode even though FR-05 would allow alert mode (PM decision, issue #2).
+
+## 13. ASGI middleware (`integrations/asgi.py`, issue #60)
+Import: `from integrations.asgi import Gate`; `Gate(app, redis=..., public_key=..., hmac_key=...)` wraps any ASGI app.
+The gateway's own checks run in process; the wrapped app is the gateway's upstream, so after-checks see its real status and body.
+The app is called only on a forward. Identity comes only from the verified bearer token.
+
+| Case | Response | Event |
+|---|---|---|
+| Gateway verdict (401, 403, 429, 503, 400) | gateway's status and JSON body | gateway decision (and outcome) |
+| Body over 64 KB (`hygiene.MAX_BODY`) | 413 `{"error":"payload too large"}` | decision, status 413, BAD_REQUEST, mode block |
+| Duplicate request header | 400 `{"error":"duplicate header"}` | decision, status 400, BAD_REQUEST, mode block |
+| Path with `%`, `\`, `//`, `/./`, `/../` (decoded path) | 400 `{"error":"bad path"}` | decision, status 400, BAD_REQUEST, mode block |
+| `#` in the raw query | 400 `{"error":"bad query"}` | decision, status 400, BAD_REQUEST, mode block |
+| Gateway or app raises | 503 `{"error":"unavailable"}` | decision, status 503, CHECK_FAILED, mode block |
+| websocket | close code 1008, nothing forwarded | none |
+| Other ASGI scope types | RuntimeError (fail closed) | none |
+
+Every JSON body carries `request_id`, which is also returned in `x-request-id`. Only these headers are returned to the client
+from the gateway: `content-type`, `x-request-id`. The app receives only the gateway's forward allow-list
+(`gateway/app.py` FORWARD_HEADERS), so it does not see other request headers.
+Limits: request body buffered up to 64 KB; the app must not be reachable except through this middleware.
