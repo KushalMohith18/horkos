@@ -30,6 +30,7 @@ beforeEach(() => {
     // Pages behind the sign-in poll other paths: those never answer.
     if (!(path in replies)) return new Promise<Response>(() => {});
     const body = replies[path].shift() ?? refused(401, "unauthorized");
+    if (body instanceof Promise) return body; // a reply the test releases later
     return body instanceof Response ? body : new Response(JSON.stringify(body), { status: 200 });
   });
   host = document.body.appendChild(document.createElement("div"));
@@ -67,8 +68,6 @@ test("first sign-in: new password with setup code, enrolment, recovery codes, th
   await fill({ setup_code: "s", new_password: "one-long-password", repeat: "different-password" });
   expect(host.querySelector("[role=alert]")!.textContent).toBe("The two passwords do not match.");
   await fill({ setup_code: "s", new_password: "one-long-password", repeat: "one-long-password" });
-  expect(host.textContent).not.toContain("ABC234");
-  await fill({});
   expect(host.textContent).toContain("ABC234");
   await fill({ code: "000000" });
   expect(host.querySelector("[role=alert]")!.textContent).toBe("That code is not valid.");
@@ -91,8 +90,8 @@ test("enrolment fails right after the password change: the step stays, retry fet
   act(() => root.render(<Login sessionEnded={false} onSignedIn={vi.fn()} />));
   await fill({ username: "a", password: "seeded" });
   await fill({ setup_code: "s", new_password: "one-long-password", repeat: "one-long-password" });
-  await fill({});
   expect(host.querySelector("[role=alert]")!.textContent).toBe("Sign-in is unavailable. Try again.");
+  expect(document.activeElement).toBe(button("Continue"));
   expect(host.querySelector("input[name=new_password]")).toBeNull();
   await fill({});
   expect(host.textContent).toContain("ABC234");
@@ -318,5 +317,26 @@ test("a change of identity drops the code prompt and the waiting write", async (
   channel.close();
   expect(host.textContent).toContain("other");
   expect(host.querySelector("dialog input")).toBeNull();
+  expect(sent("/auth/password")).toBe(1);
+});
+
+test("an identity change while the code is being checked does not resend the write", async () => {
+  const other = { ...session, username: "b", company: "other" };
+  let accept!: (response: Response) => void;
+  replies = {
+    "/auth/me": [session, session, session],
+    "/auth/password": [refused(403, "fresh code required"), new Response(null, { status: 204 })],
+    "/auth/step-up": [new Promise<Response>((resolve) => (accept = resolve))],
+  };
+  await refusedPasswordChange();
+  await enterCode(1);
+  replies["/auth/me"] = [other, other, other];
+  const channel = new BroadcastChannel("horkos-session");
+  channel.postMessage("signed-in");
+  await settle();
+  channel.close();
+  expect(host.textContent).toContain("other");
+  accept(new Response(null, { status: 204 }));
+  await settle();
   expect(sent("/auth/password")).toBe(1);
 });
