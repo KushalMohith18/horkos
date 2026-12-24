@@ -1,7 +1,17 @@
-"""Against docker compose (HORKOS_LIVE=1). Uses the published gateway port only; no backend port is reachable."""
+"""Against docker compose (HORKOS_LIVE=1), set up with `python traffic/setup.py --mode block`.
+
+Uses the published gateway and dashboard ports; the backend has none. A check that raises cannot be injected into a
+running stack, so that case is covered in process only (test_boundary.py). Each account gets 5 one-time codes in
+10 minutes: run once on a fresh stack, or wait 10 minutes before running again.
+"""
+import asyncio
+import json
 import os
+import re
 import subprocess
 import sys
+import time
+import uuid
 from pathlib import Path
 
 import httpx
@@ -47,6 +57,110 @@ async def test_other_company_order_refused_on_live_gateway():
         assert (await c.get("/orders/ord-1005")).status_code == 403
 
 
+def sign_in(email: str):
+    """(Env, token) for a seeded demo account."""
+    from traffic.holdout.run import Env
+    env = Env()
+    token, status = env.login(email)
+    assert token, f"login failed with {status}"
+    return env, token
+
+
+def gateway(token: str) -> httpx.AsyncClient:
+    return httpx.AsyncClient(base_url=GATEWAY, timeout=20, headers={"Authorization": f"Bearer {token}"})
+
+
+async def test_other_company_invoice_account_profile_and_payment_refused_on_live_gateway():
+    _, maker = sign_in("c2@acme.test")
+    async with gateway(maker) as m:
+        made = await m.post("/orders", json={"items": [{"product_id": "p-1", "qty": 1}]})
+        payment = (await m.post("/checkout", json={"order_id": made.json()["id"]})).json()["payment_id"]
+    # One attacker per object type: repeated denials revoke a session, and the 401 would hide the ownership answer.
+    cases = (("c1@acme.test", "/invoices/inv-2001", "GET", "/invoices/inv-2005"),
+             ("c2@acme.test", "/accounts/acc-3002", "GET", "/accounts/acc-3003"),
+             ("c1@globex.test", "/users/u-globex-c1/profile", "GET", "/users/u-acme-c1/profile"),
+             ("c2@globex.test", "/orders", "POST", f"/payments/{payment}/pay"))
+    for email, own, method, foreign in cases:
+        _, token = sign_in(email)
+        async with gateway(token) as c:
+            assert (await c.get(own)).status_code == 200, own  # control: the session is served
+            body = {} if method == "POST" else None
+            assert (await c.request(method, foreign, json=body)).status_code == 403, foreign
+
+
+async def test_parallel_coupon_redeem_succeeds_once_on_live_gateway():
+    _, admin = sign_in("a1@acme.test")
+    _, token = sign_in("c2@acme.test")
+    code = f"LIVE{uuid.uuid4().hex[:8].upper()}"  # fresh, so a second run is not refused for the first one's use
+    async with gateway(admin) as a:
+        assert (await a.post("/admin/coupons", json={"code": code, "percent": 5})).status_code < 300
+    async with gateway(token) as c:
+        made = await c.post("/orders", json={"items": [{"product_id": "p-1", "qty": 1}]})
+        assert made.status_code == 201
+        body = {"order_id": made.json()["id"], "code": code}
+        statuses = [r.status_code for r in await asyncio.gather(*[c.post("/coupons/apply", json=body)
+                                                                  for _ in range(5)])]
+    assert sorted(statuses) == [200, 403, 403, 403, 403], statuses
+
+
+async def test_parallel_otp_guesses_are_limited_on_live_gateway():
+    from traffic.holdout.run import Env
+    env = Env()
+    async with httpx.AsyncClient(base_url=GATEWAY, timeout=20) as c:
+        login = await c.post("/auth/login", json={"email": "c2@globex.test",
+                                                  "password": env.passwords["c2@globex.test"]})
+        assert login.status_code == 200
+        cid = login.json()["challenge_id"]
+        right = (await c.get(f"/test/otp/{cid}", headers={"X-Test-Key": env.test_key})).json()["code"]
+        wrong = [code for code in (f"{n:06}" for n in range(21)) if code != right][:20]
+        statuses = [r.status_code for r in await asyncio.gather(
+            *[c.post("/auth/otp", json={"challenge_id": cid, "code": code}) for code in wrong])]
+        assert statuses.count(429) >= 15 and 200 not in statuses, statuses
+        assert (await c.post("/auth/otp", json={"challenge_id": cid, "code": right})).status_code == 429
+
+
+def test_viewer_write_and_missing_csrf_token_are_403_on_live_dashboard():
+    from traffic.client import dashboard_login
+    path, reason = "/users/u-acme-c1/unblock", {"reason": "security test"}
+    with dashboard_login("acme-viewer") as viewer:
+        assert viewer.get("/summary").status_code == 200  # control: the session is good
+        assert viewer.post(path, json=reason).status_code == 403
+    with dashboard_login("acme-admin") as admin:
+        csrf = admin.headers.pop("X-CSRF-Token")
+        assert admin.get("/summary").status_code == 200
+        assert admin.post(path, json=reason).status_code == 403
+        admin.headers["X-CSRF-Token"] = csrf  # also needed to sign out
+
+
+async def test_live_events_hold_no_token_password_or_code():
+    from traffic.client import dashboard_login
+    env, token = sign_in("c1@acme.test")
+
+    async with httpx.AsyncClient(base_url=GATEWAY, timeout=20) as c:
+        login = await c.post("/auth/login", json={"email": "c1@acme.test",
+                                                  "password": env.passwords["c1@acme.test"]})
+        cid = login.json()["challenge_id"]
+        code = (await c.get(f"/test/otp/{cid}", headers={"X-Test-Key": env.test_key})).json()["code"]
+        signed_in = await c.post("/auth/otp", json={"challenge_id": cid, "code": code})
+        assert signed_in.status_code == 200
+    token = signed_in.json()["access_token"]
+    started = int(time.time())
+    async with gateway(token) as c:
+        assert (await c.get("/orders/ord-1005")).status_code == 403  # leaves an event for this user
+    with dashboard_login("acme-admin") as dash:
+        for _ in range(20):  # the event writer is asynchronous
+            items = dash.get("/events", params={"user": "u-acme-c1", "limit": 50}).json()["items"]
+            if any(e["ts"] >= started - 60 and e["decision"] == "block" for e in items):
+                break
+            await asyncio.sleep(0.5)
+        else:
+            pytest.fail("the refused request never appeared in the events")
+        stored = json.dumps([items] + [dash.get(f"/events/{e['id']}").json() for e in items])
+    for secret in (token, env.passwords["c1@acme.test"], env.test_key):
+        assert secret not in stored, "secret material in events"
+    assert not re.search(rf'"{code}"', stored), "one-time code in events"
+
+
 def compose(*args: str) -> str:
     done = subprocess.run(["docker", "compose", *args], cwd=REPO, capture_output=True, text=True, timeout=120)
     assert done.returncode == 0, f"docker compose {args[0]} failed"
@@ -64,6 +178,21 @@ def published_ports(service: str) -> str:
 
 def test_demo_api_is_not_reachable_from_host():
     assert published_ports("demo_api") == ""
+
+
+# The host cannot reach demo_api, so the unsigned call is made from inside the compose network.
+UNSIGNED = """
+import urllib.request, urllib.error
+for path in ("/health", "/products", "/orders"):
+    try:
+        print(urllib.request.urlopen("http://demo_api:8000" + path, timeout=5).status)
+    except urllib.error.HTTPError as e:
+        print(e.code)
+"""
+
+
+def test_direct_backend_call_without_signature_is_refused():
+    assert compose("exec", "-T", "gateway", "python", "-c", UNSIGNED).split() == ["200", "401", "401"]
 
 
 # Stops the redis service of the shared stack, so it runs only when the stack is not shared.
