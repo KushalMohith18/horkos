@@ -92,6 +92,9 @@ Read-only table: Time, Actor, Action, Target, Detail. **Load older**. No edit or
 | --would | #5B3FA8 on #EFEAFB | Would block: eye |
 | --block | #B3261E on #FCE8E6 | Blocked: barred circle |
 | --revoke | #FFFFFF on #7A1C16 | Session revoked: broken link |
+| --changed-bg | #E4E9F0 with --text | Access table "Changed" status |
+
+Access table status tags (`.status-*`) use these tokens only, never separate hex values.
 
 - Font: `system-ui, "Segoe UI", sans-serif`; IDs and operations `ui-monospace, Consolas, monospace`.
 - Sizes: 13 (table), 14 (body), 18 (section), 22 (page). Weights 400 and 600.

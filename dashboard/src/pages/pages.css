@@ -39,7 +39,7 @@
 }
 
 .muted {
-  color: var(--muted, #52606d);
+  color: var(--muted);
 }
 
 .check {
@@ -50,9 +50,9 @@
 }
 
 .btn-danger {
-  background: var(--block, #b3261e);
+  background: var(--block);
   color: #ffffff;
-  border-color: var(--block, #b3261e);
+  border-color: var(--block);
 }
 
 .btn:focus-visible,
@@ -60,7 +60,7 @@
 input:focus-visible,
 select:focus-visible,
 textarea:focus-visible {
-  outline: 2px solid var(--primary, #1f4fbf);
+  outline: 2px solid var(--primary);
   outline-offset: 2px;
 }
 
@@ -76,28 +76,28 @@ textarea:focus-visible {
 }
 
 .status-approved {
-  color: var(--allow, #1b6e3c);
-  background: #e6f4ea;
+  color: var(--allow);
+  background: var(--allow-bg);
 }
 
 .status-needs-approval {
-  color: var(--flag, #8a5300);
-  background: #fff2d6;
+  color: var(--flag);
+  background: var(--flag-bg);
 }
 
 .status-new {
-  color: var(--would, #5b3fa8);
-  background: #efeafb;
+  color: var(--would);
+  background: var(--would-bg);
 }
 
 .status-changed {
-  color: var(--text, #16202a);
-  background: #e4e9f0;
+  color: var(--text);
+  background: var(--changed-bg);
 }
 
 .status-removed {
-  color: var(--block, #b3261e);
-  background: #fce8e6;
+  color: var(--block);
+  background: var(--block-bg);
 }
 
 .edit-form {
