@@ -56,8 +56,10 @@ Open the dashboard at http://127.0.0.1:8081. Accounts are `acme-admin`, `acme-vi
   with that account's code from `secrets/client/dashboard_setup_codes.json`, then an authenticator app (TOTP) and
   ten single-use recovery codes. Later: password and code.
 - The scripts above do this themselves for the accounts they use and keep the new password and TOTP secret in
-  `secrets/client/dashboard_state.json`. To use one of those accounts in the browser, sign in with that password and
-  add that secret to your authenticator.
+  `secrets/client/dashboard_state.json`, encrypted with `dashboard_state.key` beside it. To use one of those accounts
+  in the browser, read its password and secret (test accounts only; this prints them, so do not copy the output into
+  logs or chat), sign in with that password and add the secret to your authenticator:
+  `.venv/Scripts/python -c "from traffic import client; print(client._state()['acme-admin'])"`
 - Lost device or exposed password: `docker compose exec admin python -m admin.reset_account <username>` prints a
   temporary password and setup code. Hand them over separately.
 
