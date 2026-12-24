@@ -999,3 +999,41 @@ test("sharing: the Sharing link sits between Access table and Audit and opens th
     window.location.hash = "";
   }
 });
+
+test.each([
+  ["no answer", () => Promise.reject(new TypeError("Failed to fetch"))],
+  ["a gateway timeout", () => new Response("", { status: 504 })],
+])("a mode switch or approval with %s is an unknown outcome, not 'Not saved'", async (_, lost) => {
+  let reads = 0;
+  vi.stubGlobal("fetch", async (url: string, init: RequestInit) => {
+    if (init.method !== "GET") return lost();
+    reads++;
+    return json(url.endsWith("/settings") ? { mode: "alert", all_approved: true } : { version: 1, items: [rule({ approved: false })] });
+  });
+  await show(
+    <>
+      <ModeSwitch me={admin} />
+      <AccessTable me={admin} />
+    </>,
+  );
+  const unsure = () => [...host.querySelectorAll('[role="alert"]')].filter((a) => a.textContent!.startsWith("No answer"));
+
+  await act(async () => host.querySelector<HTMLInputElement>('input[value="block"]')!.click());
+  await act(async () => host.querySelector<HTMLButtonElement>("dialog.dialog .btn-danger")!.click());
+  await tick();
+  expect(unsure()).toHaveLength(1);
+
+  await act(async () => host.querySelector<HTMLInputElement>('tbody input[type="checkbox"]')!.click());
+  const before = reads;
+  await act(async () => button("Approve selected (1)").click());
+  await tick();
+  expect(unsure()).toHaveLength(2);
+  expect(reads).toBeGreaterThan(before);
+
+  await act(async () => button("Edit").click());
+  await act(async () => button("Save").click());
+  await tick();
+  expect(host.querySelector(".edit-form")).toBeNull();
+  expect(unsure()).toHaveLength(2);
+  expect(host.textContent).not.toContain("Not saved");
+});
