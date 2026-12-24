@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { ADMIN_REQUIRED, ConfirmDialog, LoadError } from "./ui";
+import { ADMIN_REQUIRED, ConfirmDialog, LoadError, isAdminRefusal } from "./ui";
 import { Icon } from "./Icon";
 import { api, ApiError } from "../api";
 import { usePoll } from "../usePoll";
@@ -323,7 +323,7 @@ export default function Drawer({ id, me, onClose }: Props) {
 }
 
 function errorText(err: unknown): string {
-  if (err instanceof ApiError && err.status === 403) return ADMIN_REQUIRED;
+  if (isAdminRefusal(err)) return ADMIN_REQUIRED;
   if (err instanceof ApiError) return err.message;
   return "Request failed.";
 }

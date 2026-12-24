@@ -103,7 +103,7 @@ export interface AuditEntry {
 
 export interface AuditList {
   items: AuditEntry[];
-  next: string | null;
+  next: number | null;
 }
 
 export interface Settings {
