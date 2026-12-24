@@ -208,3 +208,16 @@ async def test_share_notice_does_not_let_a_same_company_user_read(upstream_log, 
     assert shared.status_code == 200 and len(seen) == 1
     read = await client.get("/orders/ord-1001", headers=recipient)
     assert read.status_code == 403 and len(seen) == 1, read.status_code
+
+
+async def test_forged_grant_header_opens_nothing_even_when_the_gateway_only_alerts(client, publish, token,
+                                                                                   seed_ownership):
+    # Alert mode forwards the request, so only the dropped header keeps the backend from honouring the "grant".
+    await publish([rule("GET", "/orders/{order_id}", "order")], company="acme", mode="alert")
+    forged = json.dumps({"grant_id": "g-1", "company": "acme", "user": "u-acme-c2", "type": "order", "id": "ord-1001",
+                         "method": "GET", "level": "read", "expires_at": time.time() + 600})
+    response = await client.get("/orders/ord-1001", headers={**bearer(token(user="u-acme-c2")),
+                                                             signing.GRANT_HEADER: forged})
+    assert response.status_code == 404, response.status_code
+    owner = await client.get("/orders/ord-1001", headers=bearer(token(user="u-acme-c1")))
+    assert owner.status_code == 200, owner.status_code
