@@ -3,7 +3,8 @@ import { api, ApiError, onStaleCsrf, onStepUp, onUnauthorized, setCsrfToken } fr
 import { usePoll } from "./usePoll";
 import type { LoginResponse, Me, Summary } from "./types";
 import Login from "./pages/Login";
-import { ChangePassword, StepUp } from "./pages/Account";
+import { ChangePassword } from "./pages/Account";
+import { StepUp } from "./pages/StepUp";
 import Timeline from "./pages/Timeline";
 import AccessTable from "./pages/AccessTable";
 import Audit from "./pages/Audit";
@@ -100,13 +101,13 @@ export default function App() {
   useEffect(() => {
     if (!me) {
       onUnauthorized(null);
-      setStepUp(null);
-      setChangingPassword(false);
       return;
     }
     onStaleCsrf(() => checkSession().catch(() => false));
     let waiting: Promise<boolean> | null = null; // one dialog, however many writes are refused at once
+    let cancel = () => {};
     onStepUp(() => (waiting ??= new Promise<boolean>((resolve) => {
+      cancel = () => resolve(false);
       setStepUp(() => (fresh: boolean) => {
         waiting = null;
         setStepUp(null);
@@ -122,6 +123,10 @@ export default function App() {
       onUnauthorized(null);
       onStaleCsrf(null);
       onStepUp(null);
+      // A write and a dialog of the previous identity must not carry over to the next one.
+      cancel();
+      setStepUp(null);
+      setChangingPassword(false);
     };
   }, [me]);
 
