@@ -27,7 +27,8 @@ export default function LearningBadge({ me }: { me: Me }) {
       await api('POST', '/learning/train');
       await reload();
     } catch (e) {
-      setErr(`Not saved: ${messageOf(e)}`);
+      setErr(`Training not started: ${messageOf(e)}`);
+      void reload();
     } finally {
       setBusy(false);
     }

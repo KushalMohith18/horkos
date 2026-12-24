@@ -472,6 +472,14 @@ test.each([
   expect(button(label).disabled).toBe(disabled);
 });
 
+test("model panel: a refused train request shows the server reason, not the admin role message", async () => {
+  handler = (method) => (method === "POST" ? refused(403, "csrf token missing or wrong") : { status: "not_trained", counts: {} });
+  await show(<LearningBadge me={admin} />);
+  await click(host.querySelector(".learning-badge")!);
+  await click(button("Train"));
+  expect(host.querySelector('[role="alert"]')!.textContent).toBe("Training not started: csrf token missing or wrong");
+});
+
 const hostile = '<img src=x onerror="alert(1)">';
 const detail = {
   ...event("u1"), user_id: hostile, operation: hostile, session_ref: "s1", mode: "block", request_id: hostile,
@@ -538,6 +546,7 @@ test("drawer: a viewer has no usable admin action", async () => {
   const actions = [...host.querySelectorAll<HTMLButtonElement>(".action-row button")];
   expect(actions).toHaveLength(5);
   expect(actions.every((b) => b.disabled)).toBe(true);
+  expect([...host.querySelectorAll("p.muted")].map((p) => p.textContent)).toContain("Admin role required");
 });
 
 test.each([

@@ -71,6 +71,19 @@ def test_logs_on_stdin_fail_on_a_token_and_pass_when_clean(repo):
     assert scan(repo, "--logs", stdin="gateway ok\n").returncode == 0
 
 
+@pytest.mark.parametrize("line", ['otp=493817', 'verification_code: "208841"', "totp_secret=JBSWY3DPEHPK3PXP",
+                                  'password="hunter2-long"'])
+def test_labelled_otp_and_password_in_logs_fail(repo, line):
+    bad = scan(repo, "--logs", stdin=f"gateway ok\n{line}\n")
+    assert bad.returncode == 1 and "<stdin>:2: labelled-" in bad.stdout
+    assert "493817" not in bad.stdout and "hunter2" not in bad.stdout
+
+
+def test_labelled_patterns_stay_out_of_source_files(repo):
+    track(repo, "src/app.py", 'password = os.environ["DB_PASSWORD"]\notp = 123456\n')
+    assert scan(repo).returncode == 0
+
+
 def plant_secret(repo: Path) -> None:
     (repo / "secrets" / "client").mkdir(parents=True, exist_ok=True)
     (repo / "secrets" / "client" / "test_key").write_text(SECRET_VALUE, encoding="utf-8")

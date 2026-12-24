@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { ConfirmDialog, LoadError } from "./ui";
+import { ADMIN_REQUIRED, ConfirmDialog, LoadError } from "./ui";
 import { Icon } from "./Icon";
 import { api, ApiError } from "../api";
 import { usePoll } from "../usePoll";
@@ -221,7 +221,7 @@ export default function Drawer({ id, me, onClose }: Props) {
 
           <section aria-labelledby="admin-h">
             <h3 id="admin-h">Admin actions</h3>
-            {!isAdmin && <p className="muted">Admin role required.</p>}
+            {!isAdmin && <p className="muted">{ADMIN_REQUIRED}</p>}
             <div className="action-row">
               {d.session_ref && (
                 <>
@@ -323,7 +323,7 @@ export default function Drawer({ id, me, onClose }: Props) {
 }
 
 function errorText(err: unknown): string {
-  if (err instanceof ApiError && err.status === 403) return "Admin role required.";
+  if (err instanceof ApiError && err.status === 403) return ADMIN_REQUIRED;
   if (err instanceof ApiError) return err.message;
   return "Request failed.";
 }

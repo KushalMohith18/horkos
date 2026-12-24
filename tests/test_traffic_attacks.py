@@ -164,6 +164,12 @@ def test_every_attack_command_runs_and_fails_loudly(module):
     assert "error" in json.loads(done.stdout.splitlines()[0])
 
 
+def test_an_attack_not_stopped_fails_even_without_harm():
+    from traffic.attacks._common import failed
+    assert failed({"stopped": False, "harmful_effect": False, "variants": []}) is True
+    assert failed({"stopped": True, "harmful_effect": False, "variants": []}) is False
+
+
 def test_forged_hs256_token_verifies_only_with_its_key():
     key = b"k" * 32
     head, body, sig = privilege.forge("HS256", key).split(".")
