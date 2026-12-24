@@ -28,6 +28,7 @@ from common.seed import COMPANIES
 from traffic import normal
 from traffic.attacks import abuse_sequence, run_all
 from traffic.attacks._common import ATTACKER, Api
+from tools import secret_scan
 from traffic.client import check, end_sessions_on_term
 
 RESULTS = Path(__file__).with_name("results.json")
@@ -38,6 +39,8 @@ DEFAULT_RECALL = 1.0
 FALSE_BLOCK_MAX = 0.02
 P99_OVERHEAD_MAX_MS = 20.0
 MIN_NORMAL_SESSIONS = 2000                       # fewer cannot show a rate under 2 percent
+COMPOSE_LOGS = ["docker", "compose", "-f", "docker-compose.yml", "-f", "docker-compose.measure.yml",
+                "logs", "--no-color"]
 COMPOSE_LATENCY = ["docker", "compose", "-f", "docker-compose.yml", "-f", "docker-compose.measure.yml",
                    "run", "--rm", "-T", "--build", "--no-deps", "latency"]
 
@@ -63,11 +66,24 @@ def attack_rows(results: dict) -> list[dict]:
     return rows
 
 
-def false_block(sessions: int, seed: int) -> tuple[float | None, int]:
-    """(share of normal sessions the gateway refused at least once, sessions that failed for another reason)."""
+def false_block(sessions: int, seed: int) -> tuple[float | None, int, int]:
+    """(share of normal sessions the gateway refused at least once, sessions that failed for another reason,
+    sessions the gateway judged). Dashboard sessions carry no gateway flag, so only judged ones count."""
     flags = normal.run(sessions=sessions, seed=seed)
     judged = [f for f in flags if f is not None]
-    return (sum(judged) / len(judged) if judged else None), len(flags) - len(judged)
+    return (sum(judged) / len(judged) if judged else None), len(flags) - len(judged), len(judged)
+
+
+def log_scan(args) -> list[str]:
+    """Secret hits in the stack's logs (compose mode only): known values from secrets/ and labelled OTPs and passwords."""
+    values = secret_scan.secret_values(ROOT)
+    if not values:
+        raise RuntimeError("no values under secrets/, so the logs cannot be shown clean")
+    done = subprocess.run(COMPOSE_LOGS, cwd=ROOT, capture_output=True, timeout=120)
+    if done.returncode:
+        raise RuntimeError("docker compose logs failed")
+    # compose replays a container's stderr on stderr, which is where Python logging writes
+    return secret_scan.scan_text("stack-logs", secret_scan.decode(done.stdout + done.stderr), values, logs=True)
 
 
 def modes(api: Api | None = None) -> dict:
@@ -127,10 +143,12 @@ def main(argv=None) -> int:
     block = mode is not None and set(mode.values()) == {"block"}
     pair, pair_error = attempt(model_pair)          # first: it trains acme
     normal_result, normal_error = attempt(false_block, args.normal_sessions, args.seed)
-    fb, broken = normal_result or (None, 0)
+    fb, broken, judged = normal_result or (None, 0, 0)
     results = run_all()
     rows = attack_rows(results)
     p99, latency_error = attempt(latency, args)
+    # last, so the logs of everything above are scanned
+    leaks, leak_error = attempt(log_scan, args) if args.compose_latency else (None, "not in compose mode")
     source = "stack" if args.compose_latency else "in_process"
 
     lines = [f"{'attack':<16}{'variants':>9}{'recall':>9}{'target':>8}{'harmful':>9}  result"]
@@ -150,25 +168,29 @@ def main(argv=None) -> int:
                      f"{on['rule_reasons']}  {'PASS' if pair_ok else 'FAIL'}")
     lines.append(f"gateway mode: {f'not verified ({mode_error})' if mode is None else mode} (need block)  "
                  f"{'PASS' if block else 'FAIL'}")
-    full = args.normal_sessions >= MIN_NORMAL_SESSIONS
+    full = judged >= MIN_NORMAL_SESSIONS
     fb_ok = block and full and fb is not None and fb < FALSE_BLOCK_MAX and not broken
     lines.append(f"false-block rate: {f'not measured ({normal_error})' if fb is None else f'{fb:.2%}'} "
-                 f"(target < {FALSE_BLOCK_MAX:.0%}), sessions: {args.normal_sessions} (need {MIN_NORMAL_SESSIONS}), "
+                 f"(target < {FALSE_BLOCK_MAX:.0%}), gateway sessions judged: {judged} (need {MIN_NORMAL_SESSIONS}), "
                  f"sessions failed for other reasons: {broken}  "
                  f"{'PASS' if fb_ok else 'FAIL'}")
     lat_ok = source == "stack" and p99 is not None and p99 <= P99_OVERHEAD_MAX_MS
     shown = f"{p99:.2f} ms" if p99 is not None else f"not measured ({latency_error})" if latency_error else "not measured"
     lines.append(f"p99 overhead ({source}): {shown} "
                  f"(target <= {P99_OVERHEAD_MAX_MS:.0f} ms)  {'PASS' if lat_ok else 'FAIL'}")
+    leak_ok = leaks == []
+    shown_leaks = f"{len(leaks)} hit(s)" if leaks is not None else f"not measured ({leak_error})"
+    lines.append(f"log scan: {shown_leaks} (need 0)  {'PASS' if leak_ok else 'FAIL'}")
     print("\n".join(lines))
 
     RESULTS.write_text(json.dumps({"attacks": results, "sequence_model": pair or {"error": pair_error},
                                    "modes": mode or {"error": mode_error},
                                    "false_block_rate": fb, "normal_sessions_failed": broken,
                                    "p99_overhead_ms": p99, "latency_source": source,
-                                   "normal_sessions": args.normal_sessions, "seed": args.seed},
+                                   "normal_sessions": args.normal_sessions, "gateway_sessions_judged": judged,
+                                   "log_scan_hits": leaks, "seed": args.seed},
                                   indent=2), encoding="utf-8")
-    return 0 if all(r.get("pass") for r in rows) and pair_ok and fb_ok and lat_ok else 1
+    return 0 if all(r.get("pass") for r in rows) and pair_ok and fb_ok and lat_ok and leak_ok else 1
 
 
 if __name__ == "__main__":
