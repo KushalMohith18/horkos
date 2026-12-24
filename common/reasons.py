@@ -46,7 +46,7 @@ MESSAGES = {
     Reason.UNKNOWN_OWNER: "The owner of this object is not known.",
     Reason.RESPONSE_LEAK: "The response contained another user's object and was withheld.",
     Reason.ID_ENUMERATION: "Many object IDs were guessed.",
-    Reason.OTP_LOCKED: "Too many code attempts.",
+    Reason.OTP_LOCKED: "Too many attempts.",
     Reason.OTP_REQUEST_FLOOD: "Too many code requests.",
     Reason.COUPON_REUSED: "This coupon was already used.",
     Reason.PAYMENT_MISSING: "No verified payment exists for this order.",

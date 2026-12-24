@@ -168,7 +168,7 @@ export const REASON_INFO: Record<string, { label: string; check: string }> = {
   UNKNOWN_OWNER: { label: "Unknown owner", check: "Check whether an ownership import is needed." },
   RESPONSE_LEAK: { label: "Response withheld", check: "The backend returned foreign data; fix that operation." },
   ID_ENUMERATION: { label: "ID guessing", check: "Review the user and keep the session revoked." },
-  OTP_LOCKED: { label: "Code attempts", check: "Possible brute force on this account." },
+  OTP_LOCKED: { label: "Login or code attempts", check: "Possible brute force on this account." },
   OTP_REQUEST_FLOOD: { label: "Code flood", check: "Check for automated code requests." },
   COUPON_REUSED: { label: "Coupon reuse", check: "Parallel attempts suggest scripting." },
   PAYMENT_MISSING: { label: "No payment", check: "Possible checkout skip." },
