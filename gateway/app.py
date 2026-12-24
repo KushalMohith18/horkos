@@ -99,9 +99,11 @@ def create_app(redis=None, upstream: httpx.AsyncClient | None = None,
             # Unknown to this company. The route row stays so alert mode still checks ownership and records owners.
             ctx.rule = ctx.rule.model_copy(update={"approved": False, "admin_any_object": False})
             return
-        # Object refs, flow, sensitivity, public and prev_step stay from the route table.
+        # Flow, sensitivity, public and prev_step stay from the route table. So do its object refs: the company's row
+        # can only add checks (record types the company mapped), never drop one.
         merged = {name: getattr(own, name) for name in COMPANY_FIELDS}
         merged["rate_limit_per_min"] = min(own.rate_limit_per_min, ctx.rule.rate_limit_per_min)
+        merged["object_refs"] = ctx.rule.object_refs + [r for r in own.object_refs if r not in ctx.rule.object_refs]
         ctx.rule = ctx.rule.model_copy(update={**merged, "approved": True})
 
     def event(ctx: Ctx, **extra) -> Event:
