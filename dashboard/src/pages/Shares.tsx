@@ -1,6 +1,6 @@
 import { useEffect, useId, useState, type FormEvent } from 'react';
 import { api, ApiError } from '../api';
-import { ADMIN_REQUIRED, ConfirmDialog, ConnectionLost, LoadError, Skeleton, Time, isAdminRefusal, messageOf, useLoad, type Me } from './ui';
+import { ADMIN_REQUIRED, ConfirmDialog, ConnectionLost, LoadError, Skeleton, Time, UNKNOWN_OUTCOME, isAdminRefusal, messageOf, unknownOutcome, useLoad, type Me } from './ui';
 
 // Shapes of docs/contracts.md section 11 (/shares). Defined here: types.ts is not owned by this ticket.
 export type ShareLevel = 'read' | 'update';
@@ -20,10 +20,7 @@ interface ShareList {
 const RECORD_TYPES = ['order'];
 const LEVEL_LABEL: Record<ShareLevel, string> = { read: 'Read', update: 'Read and update' };
 const NOT_FOUND = 'No such record or user in your company.';
-// No response (or a proxy 502/504) means the write may have gone through; the list is reloaded so the admin can see which.
-const UNKNOWN_OUTCOME = 'No answer from the server. The change may have gone through: check the list before you retry.';
 const MAX_REASON = 200;
-const unknownOutcome = (e: unknown) => !(e instanceof ApiError) || e.status === 502 || e.status === 504;
 
 // A viewer gets 403 from GET /shares; that is shown as a refusal, not as a load error.
 const FORBIDDEN = 'forbidden';
