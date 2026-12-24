@@ -41,22 +41,24 @@ class FeedbackBody(BaseModel):
 
 async def _change(request: Request, user: User, action: str, target: str, detail: str, redis_op=None,
                   event_id: Optional[str] = None) -> None:
-    """Commits the audit row (and feedback row), then makes the Redis change."""
+    """Commits the audit row (and feedback row), then makes the Redis change. Holds rules_lock, so a repair sweep
+    never restores a revocation between the commit and the Redis change and undoes it."""
     store = request.app.state.store
-    try:
-        with store.transaction():
-            store.audit(user.company, user.username, action, target, detail)
-            if event_id is not None:
-                store.feedback(user.company, event_id, detail, user.username)
-    except Exception:
-        raise HTTPException(503, "change failed; nothing was saved")
-    if redis_op is None:
-        return
-    try:
-        await redis_op()
-    except Exception:
-        store.audit(user.company, user.username, f"{action}.failed", target, detail)
-        raise HTTPException(503, "change failed; retry")
+    async with request.app.state.rules_lock:
+        try:
+            with store.transaction():
+                store.audit(user.company, user.username, action, target, detail)
+                if event_id is not None:
+                    store.feedback(user.company, event_id, detail, user.username)
+        except Exception:
+            raise HTTPException(503, "change failed; nothing was saved")
+        if redis_op is None:
+            return
+        try:
+            await redis_op()
+        except Exception:
+            store.audit(user.company, user.username, f"{action}.failed", target, detail)
+            raise HTTPException(503, "change failed; retry")
 
 
 def _storage_503(read, *args):

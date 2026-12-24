@@ -34,6 +34,7 @@ def app(redis, store):
     app.include_router(routes_timeline.router, prefix=PREFIX)
     app.state.redis = redis
     app.state.store = store
+    app.state.rules_lock = asyncio.Lock()  # as create_app sets it: _change takes it
     return app
 
 
