@@ -30,11 +30,13 @@ class Stub:
 
     def __call__(self, method, path, body=None, token=None, headers=None):
         forced = self.override(method, path, token)
-        if forced is not None:
+        if isinstance(forced, tuple):  # (status, body) for a case that needs the body
+            status, answer = forced
+        elif forced is not None:
             status, answer = forced, None
         else:
             status, answer = self.answer(method, path, body, token)
-        run.SEEN.append(status)
+        run.note(status, answer)
         return status, answer
 
     def answer(self, method, path, body, token):
@@ -54,7 +56,7 @@ class Stub:
         if path == "/coupons/apply":
             key = (token, body["code"])
             if key in self.used:
-                return 403, None
+                return 403, {"error": "forbidden", "request_id": "req-reuse"}  # the gateway's refusal body
             self.used.add(key)
         return 200, {}
 
@@ -118,16 +120,41 @@ def test_gateway_refusing_everything_after_login_stops_nothing(monkeypatch, kind
     assert env.stats[kind][outcome] == 1 and env.stats[kind]["stopped"] == 0
 
 
-@pytest.mark.parametrize("status,outcome", [(401, "stopped"), (403, "stopped"), (429, "stopped"),
-                                             (404, "backend"), (409, "backend"), (400, "error"), (500, "error")])
-def test_only_gateway_refusals_count_as_stopped(monkeypatch, status, outcome):
-    # The attacker's own orders work; the victim's order answers with the given status.
-    monkeypatch.setattr(run, "call", Stub(lambda m, p, token: status if token and p.startswith("/orders/ord-")
+GATEWAY = {"error": "forbidden", "request_id": "req-1"}  # the gateway's refusal body
+BACKEND_403 = {"error": "forbidden"}  # demo_api's admin refusal: same status, different body
+
+
+@pytest.mark.parametrize("status,body,outcome", [
+    (401, GATEWAY, "stopped"), (403, GATEWAY, "stopped"), (429, GATEWAY, "stopped"),
+    (403, BACKEND_403, "backend"), (403, {**GATEWAY, "extra": 1}, "backend"), (401, None, "backend"),
+    (404, None, "backend"), (409, None, "backend"), (400, GATEWAY, "error"), (500, None, "error")])
+def test_only_gateway_refusals_count_as_stopped(monkeypatch, status, body, outcome):
+    # The attacker's own orders work; the victim's order answers with the given status and body.
+    monkeypatch.setattr(run, "call", Stub(lambda m, p, token: (status, body) if token and p.startswith("/orders/ord-")
                                           else None))
     env = make_env()
     attack = next(a for a in attacks("bola") if a["variant"] == 0)
     run.run_attack(env, attack)
     assert env.stats["bola"][outcome] == 1 and env.stats["bola"]["success"] == 0
+
+
+@pytest.mark.parametrize("final,outcome", [((401, GATEWAY), "stopped"), ((401, None), "backend")])
+def test_only_the_final_otp_attempt_is_judged(monkeypatch, final, outcome):
+    # Sign-in (1), six wrong codes that get backend 401s (never a gateway refusal), then the attack: the right code.
+    tries = []
+
+    def override(method, path, token):
+        if method == "POST" and path == "/auth/otp":
+            tries.append(1)
+            if len(tries) == 1:
+                return None
+            return (401, {"error": "invalid_code"}) if len(tries) < 8 else final
+        return None
+
+    monkeypatch.setattr(run, "call", Stub(override))
+    env = make_env()
+    run.run_attack(env, next(a for a in attacks("otp") if a["variant"] == 0))
+    assert len(tries) == 8 and env.stats["otp"][outcome] == 1 and env.stats["otp"]["success"] == 0
 
 
 def test_run_refuses_to_start_outside_block_mode(monkeypatch, capsys):

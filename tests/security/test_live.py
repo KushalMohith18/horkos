@@ -134,29 +134,30 @@ def test_viewer_write_and_missing_csrf_token_are_403_on_live_dashboard():
 
 async def test_live_events_hold_no_token_password_or_code():
     from traffic.client import dashboard_login
-    env, token = sign_in("c1@acme.test")
+    from traffic.holdout.run import Env
+    env = Env()  # globex, not acme: keeps this sign-in out of c1@acme.test's 5-codes-per-10-minutes budget
 
     async with httpx.AsyncClient(base_url=GATEWAY, timeout=20) as c:
-        login = await c.post("/auth/login", json={"email": "c1@acme.test",
-                                                  "password": env.passwords["c1@acme.test"]})
+        login = await c.post("/auth/login", json={"email": "c1@globex.test",
+                                                  "password": env.passwords["c1@globex.test"]})
         cid = login.json()["challenge_id"]
         code = (await c.get(f"/test/otp/{cid}", headers={"X-Test-Key": env.test_key})).json()["code"]
         signed_in = await c.post("/auth/otp", json={"challenge_id": cid, "code": code})
         assert signed_in.status_code == 200
     token = signed_in.json()["access_token"]
-    started = int(time.time())
+    started = time.time()
     async with gateway(token) as c:
-        assert (await c.get("/orders/ord-1005")).status_code == 403  # leaves an event for this user
-    with dashboard_login("acme-admin") as dash:
+        assert (await c.get("/orders/ord-1001")).status_code == 403  # acme's order: leaves an event for this user
+    with dashboard_login("globex-admin") as dash:
         for _ in range(20):  # the event writer is asynchronous
-            items = dash.get("/events", params={"user": "u-acme-c1", "limit": 50}).json()["items"]
-            if any(e["ts"] >= started - 60 and e["decision"] == "block" for e in items):
+            items = dash.get("/events", params={"user": "u-globex-c1", "limit": 50}).json()["items"]
+            if any(e["ts"] >= started and e["operation"] == "GET /orders/{order_id}" for e in items):
                 break
             await asyncio.sleep(0.5)
         else:
             pytest.fail("the refused request never appeared in the events")
         stored = json.dumps([items] + [dash.get(f"/events/{e['id']}").json() for e in items])
-    for secret in (token, env.passwords["c1@acme.test"], env.test_key):
+    for secret in (token, env.passwords["c1@globex.test"], env.test_key):
         assert secret not in stored, "secret material in events"
     assert not re.search(rf'"{code}"', stored), "one-time code in events"
 

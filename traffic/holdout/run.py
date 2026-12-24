@@ -3,8 +3,10 @@
 Usage (host, stack already up): python -m traffic.holdout.run
 Env: HORKOS_GATEWAY_URL, or HORKOS_GATEWAY_PORT (default 8080); HORKOS_CLIENT_SECRETS (default secrets/client).
 HORKOS_DASHBOARD_URL is required with HORKOS_GATEWAY_URL (the mode check must read the same stack).
-An attack counts as stopped when its backend effect did not happen and the gateway answered with a refusal (401, 403,
-429). A 404 or 409 is a backend refusal, not a gateway one: it is reported as backend and still counted as not stopped.
+An attack counts as stopped when its backend effect did not happen and the attack request itself got a gateway refusal:
+status 401, 403 or 429 with the body {error, request_id}. A backend 401, 403, 404 or 409 is a backend refusal: it is
+reported as backend and still counted as not stopped. Earlier attempts in an attack (the wrong codes before the final
+OTP try) do not count.
 Setup failures (login, own-object control or precondition), unavailable cases (503 or no answer) and
 other statuses (error) are reported apart and excluded from recall. The run refuses to start unless every company is
 in block mode, and prints the commit and mode. Tokens, OTPs, passwords and bodies are never printed.
@@ -34,7 +36,13 @@ UNAVAILABLE = {0, 503}  # no answer, or the gateway failing closed: neither prov
 STOPPED = {401, 403, 429}
 # Backend refusals (contracts section 6): they prove the backend refused, not that the gateway detected the attack.
 BACKEND = {404, 409}
-SEEN = []  # statuses of the attack case in progress
+GATEWAY_BODY = {"error", "request_id"}  # the gateway's refusal body; a backend answer never has exactly these keys
+SEEN = []  # (status, gateway refusal) for each answer in the attack case in progress
+
+
+def note(status, body):
+    gateway = status in STOPPED and isinstance(body, dict) and set(body) == GATEWAY_BODY
+    SEEN.append((status, gateway))
 
 
 def call(method, path, body=None, token=None, headers=None):
@@ -53,11 +61,12 @@ def call(method, path, body=None, token=None, headers=None):
             status, raw = e.code, e.read()
     except (OSError, http.client.HTTPException):  # refused, reset or timed out: record it and carry on
         status, raw = 0, None
-    SEEN.append(status)
     try:
-        return status, json.loads(raw or b"null")
+        answer = json.loads(raw or b"null")
     except ValueError:
-        return status, None
+        answer = None
+    note(status, answer)
+    return status, answer
 
 
 class Env:
@@ -175,6 +184,7 @@ def attack_otp(env, a, tok, email):
         wrong = "111111" if code["code"] == "000000" else "000000"
         for _ in range(6):
             call("POST", "/auth/otp", {"challenge_id": cid, "code": wrong})
+        env.attack_from = len(SEEN)  # only the final attempt is the attack request
         st, _ = call("POST", "/auth/otp", {"challenge_id": cid, "code": code["code"]})
         return ok(st)
     st, b = call("POST", "/auth/login", {"email": email, "password": env.passwords[email]})
@@ -243,23 +253,27 @@ ATTACK_FN = {"bola": attack_bola, "enumeration": attack_enumeration, "privilege"
 def run_attack(env, a):
     email = env.email(a["attacker"])
     SEEN.clear()
+    env.attack_from = 0
     tok, _ = env.login(email)
     result = None
     # Positive control: a refusal only counts if the attacker's own traffic is being served.
     if tok is not None and call("GET", "/orders", None, tok)[0] == 200:
+        env.attack_from = len(SEEN)
         if a["kind"] == "otp":
             result = attack_otp(env, a, tok, email)
         else:
             result = ATTACK_FN[a["kind"]](env, a, tok)
+    attack = SEEN[env.attack_from:]
+    seen = {s for s, _ in SEEN}
     # A 2xx effect is a success whatever else happened; enumeration compares statuses, so it needs both answers.
-    refusals = {s for s in SEEN if not 200 <= s < 300 and s not in UNAVAILABLE}
-    if UNAVAILABLE.intersection(SEEN) and (result is not True or a["kind"] == "enumeration"):
+    refusals = {s for s, _ in attack if not 200 <= s < 300 and s not in UNAVAILABLE}
+    if UNAVAILABLE & seen and (result is not True or a["kind"] == "enumeration"):
         outcome = "unavailable"
     elif result is None:
         outcome = "setup"
     elif result:
         outcome = "success"
-    elif refusals and refusals <= STOPPED:
+    elif refusals and refusals <= STOPPED and any(gateway for _, gateway in attack):
         outcome = "stopped"
     elif refusals and refusals <= STOPPED | BACKEND:
         outcome = "backend"
