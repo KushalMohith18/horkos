@@ -118,6 +118,18 @@ async def test_table_deleted_after_it_was_cached_refuses(gw, redis, token, hits,
     assert hits == ["/cart"]
 
 
+async def test_cross_user_order_read_refused_when_settings_missing(gw, redis, token, hits):
+    # Reported on main f51fd81: deleting the settings key let a customer read another customer's order (200).
+    order = Rule(operation="GET /orders/{order_id}", method="GET", path="/orders/{order_id}", roles=["customer"],
+                 approved=True, object_refs=[{"type": "order", "location": "path", "name": "order_id"}])
+    table = json.dumps([r.model_dump() for r in [CART, PRODUCTS, order]])
+    await redis.set(keys.routes(), table)
+    await redis.set(keys.rules("acme"), table)                      # settings key never written
+    r = await gw.get("/orders/o-globex-7", headers=auth(token))
+    assert r.status_code == 503
+    assert hits == []
+
+
 @pytest.mark.parametrize("saved", [{"mode": "off", "config_version": "1"}, {"config_version": "1"}],
                          ids=["invalid", "absent"])
 async def test_settings_without_a_valid_mode_refuses(gw, redis, token, hits, saved):
