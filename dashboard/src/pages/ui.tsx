@@ -1,9 +1,19 @@
 import { useCallback, useEffect, useId, useRef, useState, type ReactNode } from 'react';
 import './pages.css';
+import { ApiError } from '../api';
 
 export type { Me } from '../types';
 
 export const ADMIN_REQUIRED = 'Admin role required';
+
+// Only the server's role refusal means "admin role required". Other 403s (origin, CSRF, step-up) keep their own text.
+export function isAdminRefusal(e: unknown): boolean {
+  return e instanceof ApiError && e.status === 403 && e.message === 'admin role required';
+}
+
+export const UNKNOWN_OUTCOME = 'No answer from the server. The change may have gone through: check the current state before you retry.';
+// No answer, or a gateway timeout: the server may still have applied the change.
+export const unknownOutcome = (e: unknown) => !(e instanceof ApiError) || e.status === 502 || e.status === 504;
 
 export function messageOf(e: unknown): string {
   return e instanceof Error && e.message ? e.message : 'Request failed.';

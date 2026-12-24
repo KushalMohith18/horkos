@@ -5,7 +5,9 @@ Edits go to the draft; approval copies the draft to the approved version. Every 
 fresh second factor, runs in one transaction on the company's own rows, and is audited. Writes that touch shared
 state (the route table, owner records) are refused for company admins: only the API owner may change them.
 """
+import asyncio
 import json
+import logging
 import re
 from pathlib import Path
 from typing import Literal, Optional
@@ -19,6 +21,8 @@ from admin.auth import User, require_step_up, require_user
 from common import keys, seed
 from common.rules import COMPANY_FIELDS, Rule
 
+log = logging.getLogger("admin.rules")
+
 router = APIRouter()
 DEMO_SPEC = Path(__file__).resolve().parent.parent / "specs" / "demo-openapi.json"
 
@@ -31,6 +35,7 @@ async def require_admin_step_up(request: Request, user: User = Depends(require_s
     return user
 
 
+MULTIPART_OVERHEAD = 64 * 1024  # boundaries and headers around the file part
 ID_PATTERN = r"^[A-Za-z0-9_-]{1,64}$"
 EMAIL_PATTERN = r"^[^@\s]{1,64}@[^@\s]{1,253}$"
 ROLE_NAMES = Literal["customer", "admin"]
@@ -54,6 +59,7 @@ CREATE TABLE IF NOT EXISTS route_table (
     id INTEGER PRIMARY KEY CHECK (id = 1),
     routes TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS company_mode (company TEXT PRIMARY KEY, mode TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS id_names (
     company TEXT NOT NULL,
     name TEXT NOT NULL,
@@ -261,6 +267,36 @@ async def publish(app, company: str, actor: str, action: str, target: str) -> No
     pending.clear()
 
 
+REPAIR_SECONDS = 30  # longest a Redis key lost while the admin runs stays missing (shortcut: poll, not a Redis keyspace event)
+
+
+async def repair(app) -> None:
+    """Republishes when the gateway's keys are missing or an earlier publish failed. Healthy Redis is left alone."""
+    redis = app.state.redis
+    async with app.state.rules_lock:
+        missing = not await redis.exists(keys.routes())
+        for company in seed.COMPANIES:
+            missing = missing or not await redis.exists(keys.rules(company)) \
+                or not await redis.hexists(keys.settings(company), "mode")
+        if not (missing or app.state.pending_publish):
+            return
+        await _seed_owners(redis)  # as at startup: without them the demo records are refused to their owners
+        await publish_routes(app)
+        for company in sorted(set(seed.COMPANIES) | app.state.pending_publish):
+            await publish_company(app, company)
+            await _publish_mode(app, company)
+        app.state.pending_publish.clear()
+
+
+async def sweep(app) -> None:
+    while True:
+        await asyncio.sleep(REPAIR_SECONDS)
+        try:
+            await repair(app)
+        except Exception as exc:  # a Redis outage must not end the sweep
+            log.warning("rules.repair_failed error=%s", type(exc).__name__)
+
+
 async def _claim(redis, key: str, company: str, field: str, value: str) -> bool:
     """Sets the claimed field only if nobody has claimed it. Never overwrites an existing owner or mapping."""
     pipe = redis.pipeline(transaction=True)  # the gateway never sees one field without the other
@@ -276,6 +312,26 @@ async def _seed_owners(redis) -> None:
             await _claim(redis, keys.owner(obj["type"], obj["id"]), company, "owner", obj["owner"])
         for account in data["accounts"]:
             await _claim(redis, keys.account(account["email"]), company, "user_id", account["user_id"])
+
+
+def save_mode(store, company: str, mode: str) -> None:
+    store.conn.execute("INSERT INTO company_mode (company, mode) VALUES (?, ?) "
+                       "ON CONFLICT(company) DO UPDATE SET mode = excluded.mode", (company, mode))
+
+
+async def _publish_mode(app, company: str) -> None:
+    """Fills a missing mode with the last one an admin chose (alert if never chosen), so a restart after lost
+    Redis data cannot turn block into alert. Never overwrites."""
+    store, redis = app.state.store, app.state.redis
+    row = store.conn.execute("SELECT mode FROM company_mode WHERE company = ?", (company,)).fetchone()
+    live = await redis.hget(keys.settings(company), "mode")
+    if row is None and live in ("alert", "block"):
+        save_mode(store, company, live)   # a mode chosen before the DB record existed is kept for the next restart
+    mode = row[0] if row else "alert"
+    if not await redis.hexists(keys.settings(company), "mode"):
+        # audit first: if the publish fails the next start writes the row again, so a published mode is never unaudited
+        store.audit(company, "system", "settings.mode.published", "settings:mode", mode)
+        await redis.hsetnx(keys.settings(company), "mode", mode)
 
 
 async def on_startup(app) -> None:
@@ -295,6 +351,7 @@ async def on_startup(app) -> None:
     await publish_routes(app)
     for company in seed.COMPANIES:
         await publish_company(app, company)
+        await _publish_mode(app, company)
 
 
 @router.get("/access-rules")
@@ -308,6 +365,11 @@ async def upload_spec(request: Request, user: User = Depends(require_admin_step_
     """Checks a specification against the published routes. The route table is shared by every company, so a
     specification that changes any route is refused and audited. Only the API owner may change routes (D6)."""
     store = request.app.state.store
+    declared = request.headers.get("content-length", "")
+    if not declared.isdigit() or "transfer-encoding" in request.headers:  # a chunked body has no size to check
+        raise HTTPException(411, "Content-Length is required")
+    if int(declared) > drafting.MAX_BYTES + MULTIPART_OVERHEAD:
+        raise HTTPException(413, "specification is over 1 MB")  # refused before multipart parsing buffers the body
     form = await request.form()  # read after the checks above: an unauthenticated request never sends a body
     file = form.get("file")
     if not isinstance(file, UploadFile):
@@ -335,10 +397,12 @@ async def edit_rule(rule_id: int, body: RuleEdit, request: Request, user: User =
     app, store = request.app, request.app.state.store
     edits = body.model_dump(exclude={"version"}, exclude_none=True)
     async with app.state.rules_lock:
+        if _row(store.conn, user.company, rule_id) is None:
+            with store.transaction():  # committed before the raise, which would roll it back
+                store.audit(user.company, user.username, "access_rule.edit.refused", "access_rules", "missing id")
+            raise HTTPException(404, "not found")  # another company's row is the same as a missing one
         with store.transaction() as c:
             row = _row(c, user.company, rule_id)
-            if row is None:
-                raise HTTPException(404, "not found")  # another company's row is the same as a missing one
             if body.version != _version(c, user.company):
                 raise HTTPException(409, "stale version")
             draft = Rule.model_validate_json(row[2])
@@ -370,6 +434,8 @@ async def approve_rules(body: Approve, request: Request, user: User = Depends(re
                 raise HTTPException(409, "stale version")
             rows = [_row(c, user.company, rule_id) for rule_id in ids]
             if any(row is None for row in rows):
+                store.audit(user.company, user.username, "access_rule.approve.refused", "access_rules",
+                            f"missing ids: {sum(row is None for row in rows)}")
                 return {"applied": False}  # all or nothing: a foreign or missing id applies none
             names = id_names(c, user.company)
             unmapped = sorted({n for row in rows for n in _unmapped(Rule.model_validate_json(row[2]), names)})

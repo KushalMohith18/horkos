@@ -11,7 +11,7 @@ interface Props {
 type Step =
   | { name: "credentials" }
   | { name: "password" }
-  | { name: "enroll"; secret: string }
+  | { name: "enroll"; secret: string | null } // null until the setup key is fetched, so a failed fetch can be retried
   | { name: "verify"; recovery: boolean }
   | { name: "recovery"; codes: string[]; session: LoginResponse };
 
@@ -42,10 +42,20 @@ export default function Login({ sessionEnded, onSignedIn }: Props) {
     onSignedIn({ username: result.username, company: result.company, role: result.role }, result.csrf_token);
   }
 
+  async function fetchSecret() {
+    const { secret } = await api<{ secret: string }>("POST", "/auth/mfa/enroll");
+    setStep({ name: "enroll", secret });
+  }
+
   async function goTo(next: NextStep) {
     if (next === "enroll") {
-      const { secret } = await api<{ secret: string }>("POST", "/auth/mfa/enroll");
-      setStep({ name: "enroll", secret });
+      try {
+        await fetchSecret();
+      } catch (err) {
+        // The password may already be changed here, so leave a step that retries without it.
+        setStep({ name: "enroll", secret: null });
+        throw err;
+      }
     } else {
       setStep(next === "password" ? { name: "password" } : { name: "verify", recovery: false });
     }
@@ -60,6 +70,7 @@ export default function Login({ sessionEnded, onSignedIn }: Props) {
       const body = { new_password: value("new_password"), setup_code: value("setup_code").trim() };
       await goTo((await api<Next>("POST", "/auth/password", body)).next);
     } else if (step.name === "enroll") {
+      if (step.secret === null) return fetchSecret();
       const { recovery_codes, ...session } = await api<LoginResponse & { recovery_codes: string[] }>(
         "POST", "/auth/mfa/enroll/confirm", { code: value("code") });
       setStep({ name: "recovery", codes: recovery_codes, session });
@@ -119,7 +130,10 @@ export default function Login({ sessionEnded, onSignedIn }: Props) {
             {field("New password again", { name: "repeat", type: "password", autoComplete: "new-password", maxLength: 256 })}
           </>
         )}
-        {step.name === "enroll" && (
+        {step.name === "enroll" && step.secret === null && (
+          <p>Your setup key did not load. Press Continue to try again.</p>
+        )}
+        {step.name === "enroll" && step.secret !== null && (
           <>
             <p>Add this setup key to your authenticator app, then enter the 6-digit code it shows.</p>
             <p><code className="secret">{step.secret}</code></p>
@@ -149,7 +163,9 @@ export default function Login({ sessionEnded, onSignedIn }: Props) {
             </label>
           </>
         )}
-        <button type="submit" className="btn btn-primary" disabled={busy}>
+        {/* The retry step has no field, so the button takes focus. */}
+        <button type="submit" className="btn btn-primary" disabled={busy}
+          ref={step.name === "enroll" && step.secret === null && !busy ? (el) => el?.focus() : undefined}>
           {busy ? "Signing in..." : step.name === "credentials" ? "Sign in" : "Continue"}
         </button>
       </form>

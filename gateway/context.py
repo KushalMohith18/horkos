@@ -66,6 +66,7 @@ class Ctx:
     mode: Literal["alert", "block"] = "block"
     score: Optional[float] = None
     snapshot: Snapshot = field(default_factory=Snapshot)
+    grant: Optional[str] = None        # signed statement of the live grant on the requested record; forwarded to the API
     state: dict[str, Any] = field(default_factory=dict)   # private per-check data, key = module name
     decision: str = "allow"
     reasons: list[Reason] = field(default_factory=list)

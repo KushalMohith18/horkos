@@ -35,7 +35,7 @@ The button is disabled and reads "Signing in..." while waiting. Password is clea
 3. Filters: decision (select), user ID (text), **Clear**.
 4. Event table, newest first: Time, Decision, User, Operation, Reason, Status, Count. **Load older** uses `next`.
 
-Refresh every 2 seconds; pause when the tab is hidden. A **Pause updates** button is always shown. While focus or
+Refresh every second, so a new event shows within 2 seconds; pause when the tab is hidden. A **Pause updates** button is always shown. While focus or
 pointer is in the table, or older rows are loaded, new rows wait behind "N new events, show". Grouped rows show
 "x50" with the accessible text "50 similar events".
 

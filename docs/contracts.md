@@ -94,7 +94,10 @@ RS256 only. Claims, all required: `iss`="horkos-demo-api", `aud`="horkos-demo", 
 ## 6. Gateway to backend (`common/signing.py`)
 - `X-Horkos-Timestamp`: unix seconds. Window 30 s.
 - `X-Horkos-Signature`: hex HMAC-SHA256(gateway_hmac, join("\n", ts, METHOD, raw path, raw query,
-  Authorization value or "", hex sha256(body))).
+  Authorization value or "", hex sha256(body), X-Horkos-Grant value or "")).
+- `X-Horkos-Grant`: set by the gateway only, when an explicit grant allowed the record the route addresses: JSON
+  {grant_id, company, user, type, id, method, level, expires_at}. A client-sent value is never forwarded. The backend
+  applies it only to the named record, caller and method (record GET, order PATCH); otherwise 404.
 - `X-Request-Id`: for correlation only, not signed.
 
 Only `Authorization`, `Content-Type`, `Accept`, `X-Test-Key`, `X-Payment-*` are forwarded from the client.
@@ -116,7 +119,7 @@ SEQUENCE_UNUSUAL, SEQUENCE_LOOP, CHECK_FAILED.
 | h:api:demo:chal:{challenge_id} | account digest, 10 min |
 | h:api:demo:pay_company:{payment_id} | company |
 | h:api:demo:otp:{account,challenge,ip,resend,login}:{digest} | counters |
-| h:{company}:settings | hash mode (alert default, block), config_version |
+| h:{company}:settings | hash mode (alert or block; the publisher fills a missing mode with the last one an admin chose, else alert, and never overwrites), config_version |
 | h:{company}:rules, model | JSON |
 | h:{company}:rev:{sid or jti}, lock:{user} | revocations and locks, with expiry |
 | h:{company}:rev:{session_ref} | written by risk and admin; the revocation check matches it, so it must match `session_ref(sid)` |
@@ -157,6 +160,7 @@ Never stored: tokens, OTPs, passwords, emails, bodies, raw paths.
   - `object_refs`: every route row ref, plus refs only the company row has (its mapped types). A company row adds checks, never drops one.
   - From the route row, always: `public`, `flow`, `creates`, `sensitivity`, `prev_step`, `operation`, `method`, `path`.
   - A missing company row, or one with `approved: false`, refuses a non-public operation with `RULE_NOT_APPROVED`: 403 in block mode, `would_block` in alert mode, where the remaining checks still run on the route row (owners are checked and recorded). A row whose `operation` differs counts as missing. Public operations use the route row.
+  - Missing data is never a default. No route table key, no `mode` of `alert` or `block` in the company settings, or no company rules key refuses a protected request with `CHECK_FAILED` 503 in every mode, and it is not forwarded. An empty list is a published table. A safe public read (public `public_read` GET with no object ref) still passes, flagged, while a route table is available. A login request without a token, for a company whose mode or rules are missing, is handled in block mode like one for an unknown account, so the answer does not reveal which accounts exist. The admin service must publish the route table, every company's rules and mode before the gateway can serve signed-in requests.
   - The company-editable list is `common.rules.COMPANY_FIELDS`. A company row may widen `roles` and `admin_any_object` for its own company only, so every write to it is company admin only and audited.
   - Learning: a `would_block` event whose only reason is `RULE_NOT_APPROVED` passed every other check, so it counts as clean.
 
@@ -184,13 +188,13 @@ no session is 401. Times are unix seconds. Errors: {error}.
 | POST /auth/mfa/verify | {code} or {recovery_code} -> {username,company,role,csrf_token}; session cookie. 5 wrong = sign-in dropped |
 | POST /auth/step-up | {code} or {recovery_code} -> 204; sets fresh mfa time (5 min). A wrong code is 401 and ends the session. So does a second step-up sent while one is being checked. Every write listed in decision D13 uses `require_step_up` (403 "fresh code required"); a test fails for a new admin write that neither uses it nor is listed as exempt |
 | POST /auth/logout; GET /auth/me | 204; same body as verify |
-| GET /summary?minutes=60 | {mode, learning, totals:{allow,flag,would_block,block,revoke}, open_incidents} |
+| GET /summary?minutes=60 | {mode (alert, block, or null when none is published), learning, totals:{allow,flag,would_block,block,revoke}, open_incidents} |
 | GET /timeline?minutes=60&bucket=10 | {buckets:[{ts,allow,flag,would_block,block,revoke}]} |
 | GET /events?decision=&user=&before=&limit=50 | {items:[{id,ts,user_id,role,operation,decision,reasons,status,count}], next}; `next` is an opaque string, pass it back as `before` |
 | GET /events/{id} | event record + {messages:[text], action, call_chain:[op], session_revoked} |
 | POST /events/{id}/feedback | {verdict:"false_positive"/"confirmed"} -> 204 (admin) |
 | POST /sessions/{session_ref}/revoke, /unblock; POST /users/{user_id}/unblock | {reason} -> 204 (admin) |
-| POST /specs | multipart `file` (max 1 MB, local $ref only, string keys, no YAML aliases) -> {added:[],changed:[],removed:[]} when it matches the published routes (admin). Any route change -> 403, audited as spec.upload.refused; the route table is shared, so only the API owner may change it (D6). A repeated path parameter -> 422 |
+| POST /specs | multipart `file` (max 1 MB, local $ref only, string keys, no YAML aliases) -> {added:[],changed:[],removed:[]} when it matches the published routes (admin). Any route change -> 403, audited as spec.upload.refused; the route table is shared, so only the API owner may change it (D6). A repeated path parameter -> 422. No Content-Length or a chunked body -> 411; a declared body over 1 MB + 64 KB -> 413 |
 | GET /access-rules | {version, items:[row + {id:int, change}]} |
 | PATCH /access-rules/{id} | {version, roles?, admin_any_object?, rate_limit_per_min?} -> row; company admin only, audited; 422 for any other field or a rate limit above the route value; 409 if stale |
 | POST /access-rules/approve | {version, ids:[int]} -> {applied:bool}; 422, audited, nothing applied, while a non-public row has a path ID with no ownership check and no unowned mark |
@@ -198,10 +202,10 @@ no session is 401. Times are unix seconds. Errors: {error}.
 | PUT /identifiers/{name} | exactly one of {type} or {unowned:true} -> {name,type}; company admin with step-up until the API owner role exists, audited as identifier.map; built-in ID names are 422. Changed rows need approval again. Owners of an added type come only from the API owner import, so until then its records are refused (UNKNOWN_OWNER) |
 | POST /ownership/import | {objects:[{type,id,owner}], accounts:[{email,user_id}]}: company admins get 403, audited as ownership.import.refused, nothing written (D9: an unregistered ID cannot be claimed by a company). Demo owners are seeded at admin startup from common/seed. The API owner role will take this over |
 | GET /shares | {items:[{id,type,record_id,user_id,level,expires_at}]} live explicit grants of the company (company admin) |
-| POST /shares | {type,id,email (same company),level: read/update,reason (required, 200 max),expires_at (unix seconds, required, future)} -> 201 {id,type,record_id,user_id,level,expires_at}; a record or grantee of another company is 404; writes the gateway grant key (section 8); company admin with step-up, audited as share.create before it takes effect |
+| POST /shares | {type,id,email (same company),level: read/update,reason (required, 200 max),expires_at (unix seconds, required, future)} -> 201 {id,type,record_id,user_id,level,expires_at}; type must be `order` (the only type with an end-to-end grant route; others 422, audited as share.create.refused, nothing written); a record or grantee of another company is 404; writes the gateway grant key (section 8); company admin with step-up, audited as share.create before it takes effect |
 | DELETE /shares/{id} | -> 204; removes the grant key, so the next request is refused; company admin with step-up, audited as share.withdraw; another company's id is 404 |
 | GET /learning; POST /learning/train | {status:"not_trained"/"training"/"ready", trained_at, data_hash, counts} |
-| GET /settings; PUT /settings/mode | {mode, all_approved}; {mode} -> same; block with unapproved rows is 409 |
+| GET /settings; PUT /settings/mode | {mode (alert, block, or null when none is published), all_approved}; {mode} -> same; block with unapproved rows is 409 |
 | GET /audit?before=&limit=50 | {items:[{ts,actor,action,target,detail}], next} |
 | GET /rate-limits/missing | {items:[operation]} (later) |
 

@@ -3,6 +3,7 @@
 An explicit grant (D11) lets one user of the owner's company touch one record: "read" allows GET only,
 "update" also allows PUT and PATCH. DELETE, export and share operations are never granted.
 """
+import json
 import logging
 import math
 import time
@@ -59,8 +60,15 @@ def _verdict(ctx: Ctx, owner: dict) -> Reason | None:
     return Reason.NOT_OWNER
 
 
-async def _grant(ctx: Ctx, type_: str, id_: str) -> str | None:
-    """Grant ID when an explicit grant for this caller, record and method exists and is live; else None.
+def _statement(ctx: Ctx, type_: str, id_: str, grant: dict) -> str:
+    """The grant as the API sees it. The gateway MAC covers it, so the API can trust these fields as signed."""
+    return json.dumps({"grant_id": grant["grant_id"], "company": ctx.claims.company, "user": ctx.claims.sub,
+                       "type": type_, "id": id_, "method": ctx.method.upper(), "level": grant["level"],
+                       "expires_at": grant["expires_at"]}, separators=(",", ":"), sort_keys=True)
+
+
+async def _grant(ctx: Ctx, type_: str, id_: str) -> dict | None:
+    """The grant record when an explicit grant for this caller, record and method exists and is live; else None.
 
     Only called for the owner's company (see _verdict). The grant record must name the caller's company and
     user as well as sit under the company-scoped key, so a hand-written record cannot cross companies.
@@ -81,16 +89,16 @@ async def _grant(ctx: Ctx, type_: str, id_: str) -> str | None:
             return None
     except ValueError:
         return None
-    return grant.get("grant_id") or None
+    return grant if grant.get("grant_id") else None
 
 
-async def _allowed(ctx: Ctx, type_: str, id_: str, owner: dict) -> tuple[Reason | None, str | None]:
-    """(reason to refuse or None, grant ID that allowed it or None)."""
+async def _allowed(ctx: Ctx, type_: str, id_: str, owner: dict) -> tuple[Reason | None, dict | None]:
+    """(reason to refuse or None, grant record that allowed it or None)."""
     reason = _verdict(ctx, owner)
     if reason is not Reason.NOT_OWNER:
         return reason, None
-    grant_id = await _grant(ctx, type_, id_)
-    return (None, grant_id) if grant_id else (reason, None)
+    grant = await _grant(ctx, type_, id_)
+    return (None, grant) if grant else (reason, None)
 
 
 async def _deny(ctx: Ctx, denied: list[tuple[str, str, Reason]]) -> Result:
@@ -133,21 +141,23 @@ async def check(ctx: Ctx) -> Result:
     if not pairs:
         return Result.ok()
     denied = []
-    used = None
+    used = None             # (type, id, grant record) of the grant on the requested record
     for (type_, value), owner in zip(pairs, await _owners(ctx, pairs)):
         if (type_, value) in shareable:
-            reason, grant_id = await _allowed(ctx, type_, value, owner)
+            reason, grant = await _allowed(ctx, type_, value, owner)
         else:
-            reason, grant_id = _verdict(ctx, owner), None
+            reason, grant = _verdict(ctx, owner), None
         if reason is not None:
             denied.append((type_, value, reason))
-        elif grant_id and used is None:
-            used = grant_id
+        elif grant and used is None:
+            used = (type_, value, grant)
     ctx.snapshot.owner_match = not denied and used is None     # a grant is not ownership
     if denied:
         return await _deny(ctx, denied)
     if used:
-        ctx.snapshot.grant_id = used
+        type_, value, grant = used
+        ctx.snapshot.grant_id = grant["grant_id"]
+        ctx.grant = _statement(ctx, type_, value, grant)
     return Result.ok()
 
 
@@ -188,12 +198,12 @@ async def _check_response(ctx: Ctx, data) -> Result | None:
                 pairs.append((ref.type, value))
     used = None
     for (type_, value), owner in zip(pairs, await _owners(ctx, pairs)):
-        reason, grant_id = await _allowed(ctx, type_, value, owner)
+        reason, grant = await _allowed(ctx, type_, value, owner)
         if reason is not None:
             return _leak()
-        used = used or grant_id
+        used = used or grant
     if used:
-        ctx.snapshot.grant_id = ctx.snapshot.grant_id or used   # the grant on the requested record wins
+        ctx.snapshot.grant_id = ctx.snapshot.grant_id or used["grant_id"]   # the grant on the requested record wins
     return None
 
 
