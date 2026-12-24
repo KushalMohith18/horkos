@@ -18,6 +18,9 @@ import urllib.request
 from datetime import datetime, timezone
 from pathlib import Path
 
+import httpx
+
+from traffic.client import dashboard_login
 from traffic.holdout.generate import ATTACK_TYPES, CUSTOMERS, SEED, build
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -309,14 +312,16 @@ def run_normal(env, s):
     env.normal["sessions_refused"] += sess["refused"]
 
 
-def read_modes(env):
-    """Mode and approval state per company, read with each company's admin token."""
+def read_modes():
+    """Mode and approval state per company, read from the admin API (dashboard sign-in, as traffic/measure.py does)."""
     from common.seed import COMPANIES  # imported here so the judging logic stays importable without the seed package
     modes = {}
     for company in COMPANIES:
-        st, b = call("GET", "/settings", None, env.admin_token(company))
-        if st != 200 or not isinstance(b, dict):
-            raise RuntimeError(f"{company}: GET /settings returned {st}")
+        with dashboard_login(f"{company}-viewer") as dash:
+            r = dash.get("/settings")
+            b = r.json() if r.status_code == 200 else None
+            if not isinstance(b, dict):
+                raise RuntimeError(f"{company}: GET /admin/v1/settings returned {r.status_code}")
         modes[company] = (b.get("mode"), b.get("all_approved"))
     return modes
 
@@ -341,9 +346,9 @@ def main():
         print(f"client secrets missing or unreadable in {SECRETS}: {type(e).__name__}")
         return 2
     try:
-        modes = read_modes(env)
-    except RuntimeError as e:
-        print(f"could not read gateway mode: {e}; nothing run")
+        modes = read_modes()
+    except (RuntimeError, ValueError, OSError, httpx.HTTPError) as e:
+        print(f"could not read mode from the admin API: {e}; nothing run")
         return 2
     unblocked = sorted(c for c, (mode, _) in modes.items() if mode != "block")
     if unblocked:
