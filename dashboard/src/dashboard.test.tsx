@@ -794,3 +794,13 @@ test("access table controls are native buttons and checkboxes, so keyboard users
   expect(box.tabIndex).toBeGreaterThanOrEqual(0);
   expect(edit.tabIndex).toBeGreaterThanOrEqual(0);
 });
+
+test("4: a newly stored event is on screen within one second", async () => {
+  let items = [event("u1")];
+  handler = timelineHandler(() => ({ items, next: null }));
+  await show(<Timeline me={admin} />);
+  expect(host.querySelectorAll("tbody .link-btn")).toHaveLength(1);
+  items = [event("u2"), event("u1")];
+  await tick(1000);
+  expect(host.querySelectorAll("tbody .link-btn")).toHaveLength(2);
+});
