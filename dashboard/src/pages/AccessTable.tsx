@@ -1,7 +1,7 @@
-import { useId, useState, type ChangeEvent } from 'react';
+import { useEffect, useId, useState, type ChangeEvent } from 'react';
 import { api, ApiError } from '../api';
 import type { AccessItem, AccessList, ObjectRef, Sensitivity, SpecResult } from '../types';
-import { ADMIN_REQUIRED, ConfirmDialog, LoadError, messageOf, useLoad, type Me } from './ui';
+import { ADMIN_REQUIRED, ConfirmDialog, LoadError, Skeleton, messageOf, useLoad, type Me } from './ui';
 
 // Role names follow docs/contracts.md section 10.
 const ROLES: string[] = ['customer', 'admin'];
@@ -11,10 +11,12 @@ const OBJECT_TYPES: string[] = ['user', 'order', 'invoice', 'account', 'card', '
 const LOCATIONS: ObjectRef['location'][] = ['path', 'query', 'body', 'response'];
 const CREATES = ['order', 'payment', 'invoice'];
 const MAX_SPEC_BYTES = 1024 * 1024;
-const CONFLICT = 'Someone else changed this table. Reload to see the latest version.';
+const CONFLICT = 'Someone else changed this table. Check the latest version, then save again.';
+const ROW_CHANGED = 'Someone else changed this rule. The form now shows the latest values: make your change again.';
 
 type Draft = {
   version: number; // table version the admin was looking at when editing started
+  base: string; // the rule as it was then
   roles: string[];
   sensitivity: Sensitivity;
   object_refs: ObjectRef[];
@@ -45,13 +47,21 @@ function weakens(orig: AccessItem, d: Draft): boolean {
     (d.admin_any_object && !orig.admin_any_object) ||
     RANK[d.sensitivity] < RANK[orig.sensitivity] ||
     d.roles.some((role) => !orig.roles.includes(role)) ||
+    Number(d.rate_limit_per_min) > orig.rate_limit_per_min ||
+    (!!orig.prev_step && d.prev_step?.trim() !== orig.prev_step) ||
+    (!!orig.creates && d.creates !== orig.creates.type) ||
     orig.object_refs.some((o) => !kept.has(refKey(o)))
   );
+}
+
+function ruleKey(r: AccessItem): string {
+  return JSON.stringify([r.public, r.flow, r.roles, r.sensitivity, r.object_refs, r.creates, r.prev_step, r.admin_any_object, r.rate_limit_per_min]);
 }
 
 function toDraft(r: AccessItem, version: number): Draft {
   return {
     version,
+    base: ruleKey(r),
     roles: [...r.roles],
     sensitivity: r.sensitivity,
     object_refs: r.object_refs.map((o) => ({ ...o })),
@@ -79,6 +89,26 @@ export default function AccessTable({ me }: { me: Me }) {
 
   const items = data?.items ?? [];
   const unapproved = items.filter((r) => !r.approved).length;
+
+  // An upload or reload can remove the row being edited; drop the edit or Edit stays disabled.
+  useEffect(() => {
+    if (editId === null || !data || data.items.some((r) => r.id === editId)) return;
+    cancelEdit();
+    setActionError('The rule you were editing is no longer in the table. Your edit was not saved.');
+  }, [data, editId]);
+
+  // After a reload the edit moves to the new table version, but only if its own rule is unchanged.
+  useEffect(() => {
+    const row = data?.items.find((r) => r.id === editId);
+    if (!data || !row || !draft || draft.version === data.version) return;
+    if (ruleKey(row) === draft.base) {
+      setDraft({ ...draft, version: data.version });
+    } else {
+      setDraft(toDraft(row, data.version));
+      setConfirmWeaken(false);
+      setDraftError(ROW_CHANGED);
+    }
+  }, [data, editId]);
 
   function toggle(id: number) {
     setSelected((prev) => {
@@ -201,7 +231,7 @@ export default function AccessTable({ me }: { me: Me }) {
     } catch (e) {
       if (e instanceof ApiError && e.status === 409) {
         setDraftError(CONFLICT);
-        reload(); // refresh the table; the typed input stays
+        reload(); // the effect above keeps the typed input unless this rule itself changed
       }
       else if (e instanceof ApiError && e.status === 403) setDraftError(ADMIN_REQUIRED);
       else setDraftError(`Not saved: ${messageOf(e)}`);
@@ -258,7 +288,7 @@ export default function AccessTable({ me }: { me: Me }) {
       {notice && <p className="banner" role="status">{notice}</p>}
       {actionError && <p className="banner error" role="alert">{actionError}</p>}
 
-      {loading && !data && <p className="muted" aria-busy="true">Loading access rules...</p>}
+      {loading && !data && <Skeleton label="Loading access rules..." />}
       {error && !data && <LoadError message="Could not load the access table." onRetry={reload} />}
       {error && data && (
         <p className="banner error" role="alert">
@@ -297,7 +327,15 @@ export default function AccessTable({ me }: { me: Me }) {
                         disabled={!admin || busy}
                       />
                     </td>
-                    <td className="mono">{r.operation}</td>
+                    <td>
+                      <span className="mono">{r.operation}</span>
+                      {/* What an approval also grants, so it is never approved unseen. */}
+                      <div className="muted">
+                        {[r.public && 'Public', r.creates && `Creates ${r.creates.type}`, r.admin_any_object && 'Admin may access any object']
+                          .filter(Boolean)
+                          .join(' \u00B7 ')}
+                      </div>
+                    </td>
                     <td>{r.roles.join(', ')}</td>
                     <td>{r.sensitivity}</td>
                     <td className="mono">

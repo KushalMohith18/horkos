@@ -55,7 +55,8 @@ async def run_checks(ctx: Ctx, timeout: float, modules=PIPELINE) -> tuple[list, 
 
 async def run_after(ctx: Ctx, ran: list, up: Upstream, timeout: float) -> Result | None:
     withheld = None
-    for module in reversed(ran):
+    # reverse order; a module with AFTER_LAST runs after all the others, so it sees the final decision
+    for module in sorted(reversed(ran), key=lambda m: getattr(m, "AFTER_LAST", False)):
         hook = getattr(module, "after", None)
         if hook is None:
             continue
@@ -63,7 +64,8 @@ async def run_after(ctx: Ctx, ran: list, up: Upstream, timeout: float) -> Result
             result = await asyncio.wait_for(hook(ctx, up), timeout)
         except Exception as exc:
             log.error("after hook %s failed: %s", module.__name__, type(exc).__name__)
-            continue
+            fallback = getattr(module, "after_failed", None)     # fail closed where the hook guards the response
+            result = fallback(ctx, up) if fallback else None
         if result is not None and apply(ctx, result):
             withheld = result
     return withheld

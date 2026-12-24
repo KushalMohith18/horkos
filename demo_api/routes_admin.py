@@ -4,8 +4,8 @@ from typing import Literal
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from pydantic import BaseModel, ConfigDict, Field
 
-from demo_api.routes_shop import (OrderItems, OrderOut, OrderSummary, _check_products, _line_rows, _order_out,
-                                  _recalc)
+from demo_api.routes_shop import (OrderItems, OrderList, OrderOut, OrderSummary, _check_products, _line_rows,
+                                  _order_out, _recalc)
 from demo_api.state import admin_user, current_user
 
 router = APIRouter(prefix="/admin", dependencies=[Depends(admin_user)], tags=["admin"])
@@ -15,10 +15,6 @@ flawed = APIRouter(prefix="/test/flawed", dependencies=[Depends(current_user)],
 
 class Strict(BaseModel):
     model_config = ConfigDict(extra="forbid")
-
-
-class OrderList(BaseModel):
-    items: list[OrderSummary]
 
 
 class User(BaseModel):
@@ -121,7 +117,8 @@ def flawed_patch_order(order_id: str, body: OrderItems, request: Request):
 
 @flawed.delete("/orders/{order_id}", status_code=204, response_class=Response)
 def flawed_delete_order(order_id: str, request: Request):
-    _db(request)["orders"].pop(order_id, None)
+    with request.app.state.lock:
+        _db(request)["orders"].pop(order_id, None)
     return Response(status_code=204)
 
 

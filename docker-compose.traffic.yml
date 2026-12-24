@@ -1,0 +1,16 @@
+# Data generation only (traffic/normal.py). Raises OTP request and IP limits so many logins can run.
+# Never raises the per-account 5-try OTP lock. Do not use for measurement runs.
+# Use: docker compose -f docker-compose.yml -f docker-compose.traffic.yml up -d
+services:
+  gateway:
+    environment:
+      HORKOS_OTP_ACCOUNT_REQUESTS: "100000"
+      HORKOS_OTP_IP_REQUESTS: "100000"
+      HORKOS_OTP_IP_TRIES: "100000"
+      HORKOS_RATE_SCALE: "100"
+  demo_api:
+    environment:
+      HORKOS_OTP_ACCOUNT_REQUESTS: "100000"
+      HORKOS_OTP_IP_REQUESTS: "100000"
+      HORKOS_OTP_IP_TRIES: "100000"
+      HORKOS_RATE_SCALE: "100"

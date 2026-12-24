@@ -50,6 +50,17 @@ export function useLoad<T>(load: () => Promise<T>) {
   return { data, setData, error, loading, reload, updatedAt };
 }
 
+export function Skeleton({ label, rows = 3 }: { label: string; rows?: number }) {
+  return (
+    <div role="status">
+      <span className="sr-only">{label}</span>
+      {Array.from({ length: rows }, (_, i) => (
+        <span key={i} className="skeleton" aria-hidden="true" />
+      ))}
+    </div>
+  );
+}
+
 export function LoadError({ message, onRetry }: { message: string; onRetry: () => void }) {
   return (
     <div className="banner error" role="alert">

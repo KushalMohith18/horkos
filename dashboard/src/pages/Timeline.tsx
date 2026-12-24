@@ -15,6 +15,7 @@ import {
   type TimelineBucket,
 } from "../types";
 import Drawer, { DecisionTag } from "./Drawer";
+import { Skeleton } from "./ui";
 
 const ORDER: Decision[] = ["allow", "flag", "would_block", "block", "revoke"];
 const POLL_MS = 2000;
@@ -94,20 +95,22 @@ function BucketTable({ buckets }: { buckets: TimelineBucket[] }) {
   );
 }
 
-function CountCards({ summary }: { summary: Summary | null }) {
+function CountCards({ summary, loading }: { summary: Summary | null; loading: boolean }) {
+  const value = (n: number | undefined) =>
+    loading ? <span className="skeleton" aria-hidden="true" /> : (n ?? "\u2014");
   return (
     <section className="cards" aria-label="Counts in the last 60 minutes">
       {ORDER.map((key) => (
         <div key={key} className="card count">
           <DecisionTag decision={key} />
-          <p className="count-value">{summary ? summary.totals[key] : "\u2014"}</p>
+          <p className="count-value">{value(summary?.totals[key])}</p>
         </div>
       ))}
       <div className="card count">
         <span className="tag d-flag">
           <span aria-hidden="true">{"\u26A0"}</span> Open incidents
         </span>
-        <p className="count-value">{summary ? summary.open_incidents : "\u2014"}</p>
+        <p className="count-value">{value(summary?.open_incidents)}</p>
       </div>
     </section>
   );
@@ -140,29 +143,35 @@ export default function Timeline({ me }: { me: Me }) {
   const [olderCursor, setOlderCursor] = useState<string | null | undefined>(undefined);
   const [loadingOlder, setLoadingOlder] = useState(false);
   const [olderError, setOlderError] = useState<string | null>(null);
-  const [frozen, setFrozen] = useState<EventItem[] | null>(null);
+  // A snapshot keeps its own cursor: "Load older" must continue from the rows on screen, not from the live page.
+  const [frozen, setFrozen] = useState<EventList | null>(null);
 
   const ms = paused ? 0 : POLL_MS;
   const filters = filterQuery(decision, user);
 
   const summary = usePoll(() => api<Summary>("GET", "/summary?minutes=60"), ms);
   const timeline = usePoll(() => api<TimelineData>("GET", "/timeline?minutes=60&bucket=10"), ms);
-  const events = usePoll(() => api<EventList>("GET", `/events?limit=50${filters}`), ms);
+  const events = usePoll(
+    () => api<EventList>("GET", `/events?limit=50${filters}`).then((list) => ({ ...list, filters })),
+    ms,
+  );
+  // Bumped on every filter change so a late "Load older" answer is dropped.
+  const filterGen = useRef(0);
 
-  const liveItems = events.data?.items ?? [];
-  const liveRef = useRef(liveItems);
-  liveRef.current = liveItems;
+  // Rows fetched under a previous filter are never shown (or frozen) under the new one.
+  const current = events.data?.filters === filters ? events.data : null;
+  const loaded = current !== null;
+  const liveItems = current?.items ?? [];
+  const liveRef = useRef(current);
+  liveRef.current = current;
 
-  const holding = focusHold || pointerHold || older.length > 0;
+  const holding = focusHold || pointerHold || loadingOlder || older.length > 0;
 
   // Freeze the visible rows while the user is in the table or has loaded older rows.
   useEffect(() => {
-    if (holding) {
-      setFrozen((prev) => prev ?? liveRef.current);
-    } else {
-      setFrozen(null);
-    }
-  }, [holding]);
+    if (!holding) setFrozen(null);
+    else if (loaded) setFrozen((prev) => prev ?? liveRef.current);
+  }, [holding, loaded]);
 
   // A filter change starts a fresh list.
   const firstRun = useRef(true);
@@ -171,6 +180,8 @@ export default function Timeline({ me }: { me: Me }) {
       firstRun.current = false;
       return;
     }
+    filterGen.current++;
+    setLoadingOlder(false);
     setOlder([]);
     setOlderCursor(undefined);
     setOlderError(null);
@@ -179,38 +190,65 @@ export default function Timeline({ me }: { me: Me }) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [decision, user]);
 
-  const cursor = olderCursor !== undefined ? olderCursor : (events.data?.next ?? null);
+  // The first cursor is only valid once the list on screen belongs to the current filter.
+  const firstCursor = (frozen ?? current)?.next ?? null;
+  const cursor = olderCursor !== undefined ? olderCursor : firstCursor;
 
   const visible = useMemo(() => {
-    const base = frozen ?? liveItems;
+    const base = frozen?.items ?? liveItems;
     const seen = new Set<string>();
     return [...base, ...older].filter((e) => (seen.has(e.id) ? false : (seen.add(e.id), true)));
   }, [frozen, liveItems, older]);
 
-  const frozenIds = new Set((frozen ?? []).map((e) => e.id));
+  const frozenIds = new Set((frozen?.items ?? []).map((e) => e.id));
   const newCount = frozen ? liveItems.filter((e) => !frozenIds.has(e.id)).length : 0;
+
+  function showNew() {
+    if (!current) return;
+    const bottom = current.items[current.items.length - 1];
+    // Same (ts, id) order as the server's paging.
+    const isOlder = (e: EventItem) => e.ts < bottom.ts || (e.ts === bottom.ts && e.id < bottom.id);
+    const top = frozen?.items[0];
+    if (older.length > 0 && current.next !== null && top && !isOlder(top)) {
+      // The latest page reaches the rows on screen: keep those that fell off it.
+      setFrozen({ ...current, items: [...current.items, ...frozen.items.filter(isOlder)] });
+      return;
+    }
+    // Otherwise there may be a gap: restart from the latest page, whose cursor leads to everything older.
+    filterGen.current++;
+    setLoadingOlder(false);
+    setOlder([]);
+    setOlderCursor(undefined);
+    setFrozen(current);
+  }
 
   async function loadOlder() {
     if (!cursor) return;
+    setFrozen((prev) => prev ?? current);
     setLoadingOlder(true);
     setOlderError(null);
+    const gen = filterGen.current;
     try {
       const page = await api<EventList>(
         "GET",
         `/events?limit=50${filters}&before=${encodeURIComponent(cursor)}`,
       );
+      if (gen !== filterGen.current) return;
       setOlder((prev) => [...prev, ...page.items]);
       setOlderCursor(page.next);
     } catch {
-      setOlderError("Could not load older events. Try again.");
+      if (gen === filterGen.current) setOlderError("Could not load older events. Try again.");
     } finally {
-      setLoadingOlder(false);
+      if (gen === filterGen.current) setLoadingOlder(false);
     }
   }
 
   const filtersActive = decision !== "" || user.trim() !== "";
-  const eventsFailed = events.error != null && events.data == null;
-  const eventsStale = events.error != null && events.data != null;
+  const eventsFailed = events.error != null && current == null;
+  // Report the age of the oldest data whose refresh is failing, not of a poll that still works.
+  const staleSince = [events, timeline, summary].flatMap((p) =>
+    p.error != null && p.updatedAt != null ? [p.updatedAt] : [],
+  );
 
   return (
     <section aria-labelledby="timeline-title" className="page">
@@ -227,13 +265,13 @@ export default function Timeline({ me }: { me: Me }) {
         </p>
       ) : null}
 
-      {(eventsStale || (summary.error != null && summary.data != null)) && (
+      {staleSince.length > 0 && (
         <p className="banner" role="status">
-          Connection lost. Showing data from {formatTime(Math.floor((events.updatedAt ?? summary.updatedAt ?? Date.now()) / 1000))}.
+          Connection lost. Showing data from {formatTime(Math.floor(Math.min(...staleSince) / 1000))}.
         </p>
       )}
 
-      <CountCards summary={summary.data} />
+      <CountCards summary={summary.data} loading={!summary.data && !summary.error} />
 
       <div className="card">
         <div className="row-between">
@@ -261,7 +299,7 @@ export default function Timeline({ me }: { me: Me }) {
             </button>
           </p>
         ) : (
-          <p role="status">Loading chart...</p>
+          <Skeleton label="Loading chart..." />
         )}
       </div>
 
@@ -280,7 +318,7 @@ export default function Timeline({ me }: { me: Me }) {
           </label>
           <label className="field">
             <span>User ID</span>
-            <input value={user} onChange={(e) => setUser(e.target.value)} autoComplete="off" />
+            <input value={user} maxLength={64} onChange={(e) => setUser(e.target.value)} autoComplete="off" />
           </label>
           <button
             type="button"
@@ -297,7 +335,7 @@ export default function Timeline({ me }: { me: Me }) {
 
         {newCount > 0 && (
           <p className="new-events" role="status" aria-live="polite">
-            <button type="button" className="btn" onClick={() => setFrozen(liveRef.current)}>
+            <button type="button" className="btn" onClick={showNew}>
               {newCount} new events, show
             </button>
           </p>
@@ -310,8 +348,8 @@ export default function Timeline({ me }: { me: Me }) {
               Retry
             </button>
           </p>
-        ) : events.data == null ? (
-          <p role="status">Loading events...</p>
+        ) : current == null ? (
+          <Skeleton label="Loading events..." />
         ) : visible.length === 0 ? (
           <div>
             <p>{filtersActive ? "No events match." : "No events in the last 60 minutes."}</p>
@@ -333,7 +371,8 @@ export default function Timeline({ me }: { me: Me }) {
             className="table-wrap"
             onFocus={() => setFocusHold(true)}
             onBlur={(e) => {
-              if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setFocusHold(false);
+              // Keep the rows while the drawer is open, so its opener still exists on close.
+              if (selected === null && !e.currentTarget.contains(e.relatedTarget as Node | null)) setFocusHold(false);
             }}
             onPointerEnter={() => setPointerHold(true)}
             onPointerLeave={() => setPointerHold(false)}
@@ -352,9 +391,16 @@ export default function Timeline({ me }: { me: Me }) {
               </thead>
               <tbody>
                 {visible.map((e) => (
-                  <tr key={e.id} onClick={() => setSelected(e.id)}>
+                  <tr
+                    key={e.id}
+                    onClick={(ev) => {
+                      // A click on a cell (or Safari on the button) leaves focus behind; the drawer returns it here.
+                      ev.currentTarget.querySelector("button")?.focus();
+                      setSelected(e.id);
+                    }}
+                  >
                     <td>
-                      <button type="button" className="link-btn" onClick={() => setSelected(e.id)}>
+                      <button type="button" className="link-btn">
                         <time dateTime={isoTime(e.ts)}>{formatTime(e.ts)}</time>
                       </button>
                     </td>

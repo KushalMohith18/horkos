@@ -1,5 +1,5 @@
-import { useEffect, useState } from "react";
-import { api, ApiError, onUnauthorized, setCsrfToken } from "./api";
+import { useEffect, useRef, useState } from "react";
+import { api, ApiError, onStaleCsrf, onUnauthorized, setCsrfToken } from "./api";
 import { usePoll } from "./usePoll";
 import type { LoginResponse, Me, Summary } from "./types";
 import Login from "./pages/Login";
@@ -29,12 +29,41 @@ function ModeBanner() {
   );
 }
 
+const SESSION_CHANNEL = "horkos-session";
+
+// The cookie is shared by all tabs, so another tab can change who this one is. Sign-in is announced on a channel;
+// the poll covers everything else.
+function SessionWatch({ check }: { check: () => Promise<boolean> }) {
+  const { reload } = usePoll(check, 2000);
+  useEffect(() => {
+    const channel = new BroadcastChannel(SESSION_CHANNEL);
+    channel.onmessage = () => void reload();
+    return () => channel.close();
+  }, [reload]);
+  return null;
+}
+
 export default function App() {
   const [me, setMe] = useState<Me | null>(null);
   const [checking, setChecking] = useState(true);
   const [sessionEnded, setSessionEnded] = useState(false);
   const [signOutFailed, setSignOutFailed] = useState(false);
   const [route, setRoute] = useState<Route>(currentRoute);
+
+  const meRef = useRef(me);
+  meRef.current = me;
+
+  // True when the session is still the one on screen (its token is refreshed). A different one replaces it.
+  async function checkSession(): Promise<boolean> {
+    const shown = meRef.current;
+    const { csrf_token, username, company, role } = await api<LoginResponse>("GET", "/auth/me");
+    if (!shown || meRef.current !== shown) return false; // signed out or replaced while waiting
+    setCsrfToken(csrf_token);
+    if (username === shown.username && company === shown.company && role === shown.role) return true;
+    setSignOutFailed(false);
+    setMe({ username, company, role });
+    return false;
+  }
 
   useEffect(() => {
     const onHash = () => setRoute(currentRoute());
@@ -68,12 +97,16 @@ export default function App() {
       onUnauthorized(null);
       return;
     }
+    onStaleCsrf(() => checkSession().catch(() => false));
     onUnauthorized(() => {
       setCsrfToken(null);
       setSessionEnded(true);
       setMe(null);
     });
-    return () => onUnauthorized(null);
+    return () => {
+      onUnauthorized(null);
+      onStaleCsrf(null);
+    };
   }, [me]);
 
   async function signOut() {
@@ -88,7 +121,7 @@ export default function App() {
       }
     }
     setCsrfToken(null);
-    setSessionEnded(false);
+    setSessionEnded(true);
     setMe(null);
   }
 
@@ -104,13 +137,18 @@ export default function App() {
           setCsrfToken(csrfToken);
           setSessionEnded(false);
           setMe(signedIn);
+          const channel = new BroadcastChannel(SESSION_CHANNEL);
+          channel.postMessage("signed-in"); // no identity in the message: other tabs ask the server
+          channel.close();
         }}
       />
     );
   }
 
   return (
-    <div className="app">
+    // The key drops every page, row and dialog of the previous identity.
+    <div className="app" key={JSON.stringify([me.company, me.username, me.role])}>
+      <SessionWatch check={checkSession} />
       {/* preventDefault keeps the hash route; focus moves to the content instead */}
       <a
         className="skip-link"
