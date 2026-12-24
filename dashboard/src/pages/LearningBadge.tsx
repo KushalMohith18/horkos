@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { api, ApiError } from '../api';
+import { api } from '../api';
 import { usePoll } from '../usePoll';
 import type { IconName, LearningInfo } from '../types';
 import { ADMIN_REQUIRED, Time, messageOf, type Me } from './ui';
@@ -27,8 +27,7 @@ export default function LearningBadge({ me }: { me: Me }) {
       await api('POST', '/learning/train');
       await reload();
     } catch (e) {
-      if (e instanceof ApiError && e.status === 403) setErr(ADMIN_REQUIRED);
-      else setErr(`Training not started: ${messageOf(e)}`);
+      setErr(`Training not started: ${messageOf(e)}`);
       void reload();
     } finally {
       setBusy(false);
