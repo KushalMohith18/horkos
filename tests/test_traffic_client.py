@@ -18,6 +18,7 @@ from traffic import client as traffic_client
 from traffic import normal
 from traffic.attacks import _common
 from traffic.client import ApiError, check, session_cookie
+from traffic.holdout import run as holdout_run
 from traffic.normal import ID_LIKE
 
 
@@ -176,6 +177,12 @@ def test_dashboard_login_client_works_in_a_with_block_against_the_real_admin_app
     with traffic_client.dashboard_login("acme-admin") as dash:
         assert dash.get("/auth/me").json()["username"] == "acme-admin"
         assert dash.post("/_test_write", json={}).json() == {"ok": "acme-admin"}
+
+
+def test_sealed_runner_reads_mode_from_the_real_admin_app(admin_app, monkeypatch):
+    monkeypatch.delenv("HORKOS_GATEWAY_URL", raising=False)
+    monkeypatch.setattr("common.seed.COMPANIES", ("acme",))  # this app seeds acme accounts only
+    assert holdout_run.read_modes() == {"acme": (None, False)}  # nothing published: the run refuses to start
 
 
 def test_dashboard_login_viewer_is_refused_by_the_admin_write_route(admin_app):

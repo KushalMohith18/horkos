@@ -167,3 +167,11 @@ def test_run_stops_with_a_message_when_the_admin_sign_in_fails(monkeypatch, caps
     assert run.main() == 2
     out = capsys.readouterr().out
     assert "could not read mode from the admin API" in out and "nothing run" in out and "seed=" not in out
+
+
+def test_mode_read_refuses_a_named_gateway_without_its_dashboard(monkeypatch):
+    monkeypatch.setenv("HORKOS_GATEWAY_URL", "https://stack.example.test:8443")
+    monkeypatch.delenv("HORKOS_DASHBOARD_URL", raising=False)
+    monkeypatch.setattr(run, "dashboard_login", lambda username: pytest.fail("signed in to the default dashboard"))
+    with pytest.raises(RuntimeError, match="HORKOS_DASHBOARD_URL"):
+        run.read_modes()
