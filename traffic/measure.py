@@ -204,8 +204,8 @@ def main(argv=None) -> int:
                  f"{'PASS' if fb_ok else 'FAIL'}")
     lat_ok = source == "stack" and p99 is not None and p99 <= P99_OVERHEAD_MAX_MS
     shown = f"{p99:.2f} ms" if p99 is not None else f"not measured ({latency_error})" if latency_error else "not measured"
-    # the gate covers the public GET /products only: protected requests are not measured here
-    lines.append(f"p99 overhead ({source}, public GET /products only): {shown} "
+    # worst p99 of the routes measured: public GET /products and protected GET /me, in process and through the stack
+    lines.append(f"p99 overhead ({source}, GET /products and GET /me): {shown} "
                  f"(target <= {P99_OVERHEAD_MAX_MS:.0f} ms)  {'PASS' if lat_ok else 'FAIL'}")
     leak_ok = leaks == []
     shown_leaks = f"{len(leaks)} hit(s)" if leaks is not None else f"not measured ({leak_error})"

@@ -9,11 +9,12 @@ services:
       HORKOS_OTP_IP_TRIES: "100000"
 
   # One-off latency run (NFR-01). Inside the internal network so the demo API is never published.
-  # Gets the signing key only, for the direct baseline. `up` does not start it.
+  # Gets the signing key for the direct baseline and the seeded test sign-in (password file and OTP test key), never
+  # the JWT private key. `up` does not start it.
   latency:
     profiles: [latency]
     build: { context: ., dockerfile: gateway/Dockerfile }
-    command: ["python", "traffic/latency.py", "--url", "http://gateway:8000", "--direct-url", "http://demo_api:8000", "--hmac-file", "/run/horkos/gateway_hmac"]
-    volumes: ["./traffic/latency.py:/app/traffic/latency.py:ro", "./secrets/gateway/gateway_hmac:/run/horkos/gateway_hmac:ro"]
+    command: ["python", "traffic/latency.py", "--url", "http://gateway:8000", "--direct-url", "http://demo_api:8000", "--hmac-file", "/run/horkos/gateway_hmac", "--demo-users-file", "/run/horkos/demo_users.json", "--test-key-file", "/run/horkos/test_key"]
+    volumes: ["./traffic/latency.py:/app/traffic/latency.py:ro", "./secrets/gateway/gateway_hmac:/run/horkos/gateway_hmac:ro", "./secrets/client/demo_users.json:/run/horkos/demo_users.json:ro", "./secrets/client/test_key:/run/horkos/test_key:ro"]
     networks: [internal]
     security_opt: ["no-new-privileges:true"]
