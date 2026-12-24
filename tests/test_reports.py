@@ -176,8 +176,15 @@ class _FakeAdmin:
             "operation": "POST /admin/coupons", "method": "POST", "path": "/admin/coupons",
             "approved": True, "public": False, "roles": ["admin"], "object_refs": []}]})
 
+    def post(self, path, json=None):
+        return httpx.Response(204)  # the release test's audited unblock calls
 
-def _patch_release(monkeypatch, login_fn=lambda email: "tok", admin_fn=lambda username: _FakeAdmin()):
+
+# Header and payload are real base64url JSON; the sid claim is what the release test reads. Signature is a marker.
+_FAKE_TOKEN = "eyJhbGciOiJIUzI1NiJ9.eyJzaWQiOiJzaWQtMSJ9.fake-signature"
+
+
+def _patch_release(monkeypatch, login_fn=lambda email: _FAKE_TOKEN, admin_fn=lambda username: _FakeAdmin()):
     from tools import horkos_test
     _FakeGateway.calls = []
     monkeypatch.setattr(horkos_test, "end_sessions_on_term", lambda: None)
@@ -194,7 +201,7 @@ def test_release_test_probes_admin_only_write_as_customer(monkeypatch, capsys):
     assert horkos_test.main() == 0
 
     # The customer probe for the admin-only write is sent with the probe ID and an empty body.
-    assert ("tok", "POST", "/admin/coupons", {}) in _FakeGateway.calls
+    assert (_FAKE_TOKEN, "POST", "/admin/coupons", {}) in _FakeGateway.calls
 
 
 @pytest.mark.parametrize("login_error, expected", [

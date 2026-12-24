@@ -19,6 +19,7 @@ LAYOUT = {
     "jwt_public.pem": ["demo_api", "gateway"],
     "gateway_hmac": ["gateway", "demo_api"],
     "webhook_hmac": ["gateway", "payment_fake"],
+    "signals_hmac": ["gateway"],  # keys the device and network digests; rotating it causes one false DEVICE_CHANGED flag per user
     "payment_api_key": ["demo_api", "payment_fake"],
     "redis_password": ["redis", "gateway", "admin"],
     "demo_users.json": ["demo_api", "client"],
