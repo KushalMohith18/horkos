@@ -38,12 +38,20 @@ def is_refusal(status: int, body) -> bool:
     return status in REFUSED and isinstance(body, dict) and "error" in body and "request_id" in body
 
 
+def _scheme() -> str:
+    """One switch for every script (e.g. https once TLS is on, #33). Anything else fails closed."""
+    scheme = os.environ.get("HORKOS_SCHEME", "http")
+    if scheme not in ("http", "https"):
+        raise ValueError("HORKOS_SCHEME must be http or https")
+    return scheme
+
+
 def gateway_url() -> str:
-    return f"http://127.0.0.1:{os.environ.get('HORKOS_GATEWAY_PORT', '8080')}"
+    return f"{_scheme()}://127.0.0.1:{os.environ.get('HORKOS_GATEWAY_PORT', '8080')}"
 
 
 def dashboard_url() -> str:
-    return f"http://127.0.0.1:{os.environ.get('HORKOS_DASHBOARD_PORT', '8081')}"
+    return f"{_scheme()}://127.0.0.1:{os.environ.get('HORKOS_DASHBOARD_PORT', '8081')}"
 
 
 def _secret(name: str) -> str:

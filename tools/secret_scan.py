@@ -22,6 +22,12 @@ PATTERNS = {
     "jwt": re.compile(r"\beyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}"),
     "long-hex": re.compile(r"\b[0-9a-fA-F]{40,}\b"),
 }
+# Logs only: a labelled OTP or password is a secret even though it has no fixed shape. Too loose for source files.
+LOG_PATTERNS = {
+    "labelled-otp": re.compile(r"(?i)\b(?:otp|totp|one[_ -]?time[_ -]?(?:code|password)|verification[_ -]?code)"
+                               r"[\"']?\s*[:=]\s*[\"']?\d{6}\b"),
+    "labelled-password": re.compile(r"(?i)\b(?:password|passwd|(?:totp|otp)[_ -]?secret)[\"']?\s*[:=]\s*[\"']?\S{6,}"),
+}
 MIN_VALUE = 16          # generated secrets are at least 16 characters; shorter strings give false hits
 CHECKSUM_LINE = re.compile(r"([0-9a-f]{64}) [ *]([\w.-]+)")
 
@@ -77,10 +83,12 @@ def secret_values(root: Path) -> list[str]:
     return values
 
 
-def scan_text(name: str, text: str, values: list[str], checksums: set[int] = frozenset()) -> list[str]:
+def scan_text(name: str, text: str, values: list[str], checksums: set[int] = frozenset(),
+              logs: bool = False) -> list[str]:
     hits = []
+    rules = {**PATTERNS, **LOG_PATTERNS} if logs else PATTERNS
     for number, line in enumerate(text.splitlines(), 1):
-        for rule, pattern in PATTERNS.items():
+        for rule, pattern in rules.items():
             if pattern.search(line) and not (rule == "long-hex" and number in checksums):
                 hits.append(f"{name}:{number}: {rule}")
         if any(v in line for v in values):
@@ -104,7 +112,7 @@ def main(argv: list[str] | None = None) -> int:
         if not values:
             print("warning: no values found under secrets/, known-value check skipped", file=sys.stderr)
         if args.logs:
-            hits = scan_text("<stdin>", decode(sys.stdin.buffer.read()), values)
+            hits = scan_text("<stdin>", decode(sys.stdin.buffer.read()), values, logs=True)
         else:
             hits = []
             for path in tracked_files(root):

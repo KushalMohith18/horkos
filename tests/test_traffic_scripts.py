@@ -56,6 +56,7 @@ def measured(world, tmp_path, monkeypatch):
     monkeypatch.setattr(measure, "model_pair",
                         lambda: {"model_off": side, "model_on": {**side, "flagged": True}, "pass": True})
     monkeypatch.setattr(measure, "latency", lambda args: 5.0)
+    monkeypatch.setattr(measure, "log_scan", lambda args: [])
     monkeypatch.setattr(measure, "modes", lambda: {"acme": "block", "globex": "block"})
     monkeypatch.setattr(normal, "run", lambda sessions, seed: [False] * sessions)
     monkeypatch.setattr(measure, "RESULTS", tmp_path / "results.json")
@@ -128,6 +129,27 @@ def test_compose_latency_runs_inside_the_stack(monkeypatch, code, p99):
     assert measure.latency(argparse.Namespace(compose_latency=True)) == p99
 
 
+def test_added_overhead_is_the_p99_of_paired_differences(capsys):
+    import asyncio
+    import httpx
+    fast = httpx.MockTransport(lambda request: httpx.Response(200, json=[]))
+    slow = httpx.MockTransport(lambda request: httpx.Response(200, json=[]))
+    direct = httpx.AsyncClient(transport=fast, base_url="http://d")
+    gw = httpx.AsyncClient(transport=slow, base_url="http://g")
+    d, g = asyncio.run(latency.run_paired(direct, gw, 20, 1000.0, lambda: {}, lambda: {}))
+    assert len(d) == 20 and all(x is not None for x in d) and all(x is not None for x in g)
+    args = argparse.Namespace(rate=1000.0, n=20)
+    assert latency.summarise("d", d, "g", g, args) == 0
+    assert "(paired, n=20)" in capsys.readouterr().out
+
+
+def test_a_failed_gateway_request_is_an_error_and_drops_only_its_pair(capsys):
+    d = [10.0, 11.0, 12.0]
+    g = [15.0, None, 14.0]
+    assert latency.summarise("d", d, "g", g, argparse.Namespace(rate=1.0, n=3)) == 1
+    assert "(paired, n=2)" in capsys.readouterr().out
+
+
 def test_latency_container_stays_internal_and_gets_only_the_signing_key():
     service = yaml.safe_load((measure.ROOT / "docker-compose.measure.yml").read_text())["services"]["latency"]
     assert service["networks"] == ["internal"] and "ports" not in service and service["profiles"] == ["latency"]
@@ -138,6 +160,32 @@ def test_latency_container_stays_internal_and_gets_only_the_signing_key():
 def test_latency_script_loads_without_test_only_packages():
     code = "import sys; sys.modules['fakeredis'] = sys.modules['demo_api'] = None; import traffic.latency"
     subprocess.run([sys.executable, "-c", code], cwd=measure.ROOT, check=True)
+
+
+def test_dashboard_sessions_do_not_count_toward_the_normal_set(measured, monkeypatch, capsys):
+    flags = [None] * 60 + [False] * 1940                        # 2000 sessions, 60 with no gateway flag
+    monkeypatch.setattr(normal, "run", lambda sessions, seed: flags)
+    assert measure.main(STACK) == 1                             # 1940 judged is below the 2000 minimum
+    assert "gateway sessions judged: 1940" in capsys.readouterr().out
+    assert json.loads(measured.read_text())["gateway_sessions_judged"] == 1940
+
+
+def test_a_secret_in_the_stack_logs_fails_the_run(measured, monkeypatch):
+    monkeypatch.setattr(measure, "log_scan", lambda args: ["stack-logs:3: labelled-otp"])
+    assert measure.main(STACK) == 1
+    assert json.loads(measured.read_text())["log_scan_hits"] == ["stack-logs:3: labelled-otp"]
+
+
+def test_log_scan_reads_the_stack_logs_with_the_log_rules(monkeypatch):
+    seen = {}
+
+    def fake_run(command, **kwargs):
+        seen["command"] = command
+        return subprocess.CompletedProcess(command, 0, stdout="ok\notp=493817\n", stderr="")
+
+    monkeypatch.setattr(measure.subprocess, "run", fake_run)
+    hits = measure.log_scan(argparse.Namespace())
+    assert seen["command"] == measure.COMPOSE_LOGS and hits == ["stack-logs:2: labelled-otp"]
 
 
 def test_measure_reports_steps_that_cannot_run_and_fails(measured, monkeypatch):
