@@ -130,7 +130,8 @@ def test_audit_chain_stays_linked_under_parallel_appends(server):
             ok(result)
     linked = ("SELECT count(*), count(*) FILTER (WHERE prev_hash = COALESCE(p, '\\x')) FROM "
               "(SELECT prev_hash, lag(hash) OVER (ORDER BY id) AS p FROM audit_log) x;")
-    assert ok(server(linked, ADMIN)) == ["16|16"]
+    # The integrity check runs as the table owner: admin reads are company-scoped, so the whole chain is not visible to it.
+    assert ok(server(linked)) == ["16|16"]
     for sql in ("UPDATE audit_log SET actor = 'x';", "DELETE FROM audit_log;", "TRUNCATE audit_log;"):
         denied(server(sql), "append-only")  # even for the table owner
     denied(server("DELETE FROM audit_log;", ADMIN))
@@ -193,6 +194,33 @@ def test_gateway_maps_a_login_email_to_its_company(server):
 def test_audit_entry_must_name_actor_action_and_target(server):
     denied(server("SELECT append_audit('acme', '', 'c', 't', '{}');", ADMIN), "audit entries need")
     denied(server("SELECT append_audit('acme', 'a', '', 't', '{}');", ADMIN), "audit entries need")
+
+
+def test_session_company_binds_the_audit_company(server):
+    denied(server("SELECT append_audit('globex', 'a', 'c', 't', '{}');", ADMIN, "acme"),
+           "must match the session company")
+
+
+def test_admin_reads_only_its_company_audit_entries(server):
+    ok(server("SELECT append_audit('globex', 'a', 'c', 't', '{}');", WRITER, "globex"))
+    count = "SELECT count(*) FROM audit_log WHERE company = 'globex';"
+    assert ok(server(count, ADMIN, "globex")) == ["1"]
+    assert ok(server(count, ADMIN, "acme")) == ["0"]
+    assert ok(server(count, WRITER)) != ["0"]  # the record writer copies every entry
+
+
+def test_revoked_share_grant_cannot_be_revived(server):
+    ok(server("INSERT INTO share_grants (company, type, object_id, grantee, actions, expires_at, reason, created_by) "
+              "VALUES ('acme', 'order', 'sg-1', 'u1', '{read}', now() + interval '1 day', 'r', 'admin');", ADMIN, "acme"))
+    ok(server("UPDATE share_grants SET revoked_at = now() WHERE object_id = 'sg-1';", ADMIN, "acme"))
+    denied(server("UPDATE share_grants SET revoked_at = NULL WHERE object_id = 'sg-1';", ADMIN, "acme"),
+           "cannot be revived")
+
+
+def test_same_object_id_in_another_company_is_no_conflict(server):
+    ok(server("INSERT INTO object_owners VALUES ('demo', 'order', '1', 'globex', 'u2');", GATEWAY, "globex"))
+    denied(server("INSERT INTO object_owners VALUES ('demo', 'order', '1', 'acme', 'u1');", GATEWAY, "acme"),
+           "duplicate key")
 
 
 def test_db_connect_with_the_real_driver(server, monkeypatch):

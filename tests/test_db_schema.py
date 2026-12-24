@@ -68,9 +68,24 @@ def test_no_public_rights():
 
 
 def test_unique_constraints_match_design():
-    assert "PRIMARY KEY (api, type, id)" in SQL
+    assert "PRIMARY KEY (company, api, type, id)" in SQL
     assert "UNIQUE (company, kind, reference)" in SQL
     assert "hash bytea NOT NULL UNIQUE" in SQL
+
+
+def test_audit_log_has_row_level_security_for_admin_and_writer():
+    assert "ALTER TABLE audit_log ENABLE ROW LEVEL SECURITY;" in SQL
+    assert "CREATE POLICY company_isolation ON audit_log FOR SELECT TO horkos_admin" in SQL
+    assert "CREATE POLICY writer_read_all ON audit_log FOR SELECT TO horkos_record_writer USING (true);" in SQL
+
+
+def test_revoked_share_grants_cannot_be_revived():
+    assert "CREATE TRIGGER share_grants_revoke_final BEFORE UPDATE OF revoked_at ON share_grants" in SQL
+    assert "IF OLD.revoked_at IS NOT NULL AND NEW.revoked_at IS DISTINCT FROM OLD.revoked_at THEN" in SQL
+
+
+def test_audit_function_refuses_another_company_than_the_session():
+    assert "p_company IS DISTINCT FROM v_session_company" in SQL
 
 
 def test_no_secrets_in_schema():

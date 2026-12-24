@@ -32,13 +32,14 @@ CREATE TABLE IF NOT EXISTS access_rules (
   UNIQUE (company, operation)
 );
 
+-- Keyed by company too: another company's id can neither collide with this one nor reveal that it exists.
 CREATE TABLE IF NOT EXISTS object_owners (
   api text NOT NULL,
   type text NOT NULL,
   id text NOT NULL,
   company text NOT NULL,
   owner text NOT NULL,
-  PRIMARY KEY (api, type, id)
+  PRIMARY KEY (company, api, type, id)
 );
 
 CREATE TABLE IF NOT EXISTS share_grants (
@@ -165,10 +166,15 @@ DECLARE
   v_prev bytea;
   v_id bigint;
   v_ts timestamptz := clock_timestamp();
+  v_session_company text := NULLIF(current_setting('horkos.company', true), '');
 BEGIN
   -- The caller is trusted for identity (the database cannot verify it), but an entry must name what it records.
   IF coalesce(p_actor, '') = '' OR coalesce(p_action, '') = '' OR coalesce(p_target, '') = '' THEN
     RAISE EXCEPTION 'audit entries need actor, action and target';
+  END IF;
+  -- A session scoped to one company cannot write an entry for another company.
+  IF v_session_company IS NOT NULL AND p_company IS DISTINCT FROM v_session_company THEN
+    RAISE EXCEPTION 'audit company must match the session company';
   END IF;
   LOCK TABLE audit_log IN EXCLUSIVE MODE;
   SELECT hash INTO v_prev FROM audit_log ORDER BY id DESC LIMIT 1;
@@ -181,6 +187,19 @@ BEGIN
                                                         p_target, COALESCE(p_detail, '{}'::jsonb))::text, 'UTF8')));
   RETURN v_id;
 END $$;
+
+-- A revoked share cannot be revived or re-dated. Only a new grant restores access.
+CREATE OR REPLACE FUNCTION share_grants_check_revoke() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+  IF OLD.revoked_at IS NOT NULL AND NEW.revoked_at IS DISTINCT FROM OLD.revoked_at THEN
+    RAISE EXCEPTION 'a revoked share grant cannot be revived';
+  END IF;
+  RETURN NEW;
+END $$;
+
+DROP TRIGGER IF EXISTS share_grants_revoke_final ON share_grants;
+CREATE TRIGGER share_grants_revoke_final BEFORE UPDATE OF revoked_at ON share_grants
+  FOR EACH ROW EXECUTE FUNCTION share_grants_check_revoke();
 
 -- 'settled' is final, so a used coupon or payment cannot be reused. 'released' may only go back to 'claimed' (a new attempt).
 CREATE OR REPLACE FUNCTION claims_check_state() RETURNS trigger LANGUAGE plpgsql AS $$
@@ -249,6 +268,15 @@ DROP POLICY IF EXISTS writer_read ON events;
 CREATE POLICY writer_read ON events FOR SELECT TO horkos_record_writer USING (true);
 DROP POLICY IF EXISTS writer_update ON events;
 CREATE POLICY writer_update ON events FOR UPDATE TO horkos_record_writer USING (true) WITH CHECK (true);
+
+-- Audit: the admin service reads only its company's entries. The record writer copies every entry, so it reads all.
+-- Writes go through append_audit (table owner), which bypasses RLS and keeps its own chain lock.
+ALTER TABLE audit_log ENABLE ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS writer_read_all ON audit_log;
+CREATE POLICY writer_read_all ON audit_log FOR SELECT TO horkos_record_writer USING (true);
+DROP POLICY IF EXISTS company_isolation ON audit_log;
+CREATE POLICY company_isolation ON audit_log FOR SELECT TO horkos_admin
+  USING (company = current_setting('horkos.company', true));
 
 -- Rights. One statement per grant, so the test can read them. No PUBLIC rights on any table or function.
 REVOKE ALL ON audit_log, access_rules, object_owners, share_grants, claims, events, admin_users, api_specs, app_users, revocations, locks FROM PUBLIC;
