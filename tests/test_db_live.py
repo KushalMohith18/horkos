@@ -6,6 +6,7 @@ import os
 import shutil
 import socket
 import subprocess
+import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
@@ -248,3 +249,56 @@ def test_db_connect_with_the_real_driver(server, monkeypatch):
         db.set_company(cur, "acme")
         cur.execute("SELECT current_user")
         assert cur.fetchone()[0] == GATEWAY
+
+
+def test_failed_schema_run_leaves_no_tables(server, tmp_path):
+    ok(run([TOOLS["psql"], "-U", "postgres", "-c", "CREATE DATABASE scratch"], env=server.env))
+    broken = tmp_path / "broken.sql"
+    # The failing statement goes just before COMMIT, so everything before it has run.
+    broken.write_text(db.schema_sql().replace("\nCOMMIT;", "\nSELECT no_such_function();\nCOMMIT;"), encoding="utf-8")
+    failed = run([TOOLS["psql"], "-v", "ON_ERROR_STOP=1", "-U", "postgres", "-d", "scratch", "-f", str(broken)],
+                 env=server.env)
+    assert failed.returncode != 0
+    counted = run([TOOLS["psql"], "-tA", "-U", "postgres", "-d", "scratch", "-c",
+                   "SELECT count(*) FROM information_schema.tables WHERE table_schema = 'public'"], env=server.env)
+    assert ok(counted) == ["0"]
+
+
+def test_same_email_or_username_in_two_companies_is_no_conflict(server):
+    ok(server("INSERT INTO app_users (company, user_id, email) VALUES ('acme', 'dup-a', 'dup@shared.example');",
+              ADMIN, "acme"))
+    ok(server("INSERT INTO app_users (company, user_id, email) VALUES ('globex', 'dup-g', 'dup@shared.example');",
+              ADMIN, "globex"))
+    assert ok(server("SELECT company_for_email('dup@shared.example');", GATEWAY)) == []  # ambiguous: fails closed
+    add = "INSERT INTO admin_users (company, username, role, password_hash) VALUES "
+    ok(server(add + "('acme', 'shared-name', 'viewer', 'h');", ADMIN, "acme"))
+    ok(server(add + "('globex', 'shared-name', 'viewer', 'h');", ADMIN, "globex"))
+    assert ok(server("SELECT company_for_username('shared-name');", ADMIN)) == []
+    ok(server(add + "(NULL, 'owner-dup', 'api_owner', 'h');", ADMIN))
+    denied(server(add + "(NULL, 'owner-dup', 'api_owner', 'h');", ADMIN), "duplicate key")
+
+
+def test_waiting_audit_append_gives_up_on_a_lock(server):
+    holder = subprocess.Popen([TOOLS["psql"], "-X", "-q", "-v", "ON_ERROR_STOP=1", "-U", "postgres", "-d", "horkos"],
+                              env=server.env, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
+                              text=True)
+    holder.stdin.write("BEGIN;\nLOCK TABLE audit_log IN ACCESS EXCLUSIVE MODE;\nSELECT pg_sleep(8);\nCOMMIT;\n")
+    holder.stdin.close()
+    try:
+        time.sleep(2)  # let the holder take the lock
+        started = time.monotonic()
+        waited = server(AUDIT, ADMIN)
+        assert time.monotonic() - started < 6
+        denied(waited, "lock timeout")
+    finally:
+        holder.communicate(timeout=60)
+
+
+def test_admin_reads_company_less_audit_and_events_only_without_a_company(server):
+    ok(server("SELECT append_audit(NULL, 'owner', 'set', 'o-1', '{}');", ADMIN))
+    ok(server("INSERT INTO events (stream_position, event_id, kind, request_id, ts, decision) "
+              "VALUES ('s-null', 'e-n', 'decision', 'r-n', now(), 'allow');", WRITER))
+    assert ok(server("SELECT count(*) FROM audit_log WHERE target = 'o-1';", ADMIN)) == ["1"]
+    assert ok(server("SELECT count(*) FROM events WHERE stream_position = 's-null';", ADMIN)) == ["1"]
+    assert ok(server("SELECT count(*) FROM audit_log WHERE target = 'o-1';", ADMIN, "acme")) == ["0"]
+    assert ok(server("SELECT count(*) FROM events WHERE stream_position = 's-null';", ADMIN, "acme")) == ["0"]

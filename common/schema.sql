@@ -1,6 +1,8 @@
 -- Horkos records database (PostgreSQL). Run once by the table owner (migration role), never by a service.
 -- Roles are created without login. Login secrets come from secret files (common/init_secrets.py), not from this file.
 -- Re-runnable: IF NOT EXISTS, OR REPLACE and DROP ... IF EXISTS everywhere.
+-- One transaction: a failure part-way leaves no tables, not a partial schema.
+BEGIN;
 
 DO $$
 BEGIN
@@ -102,7 +104,7 @@ CREATE TABLE IF NOT EXISTS audit_log (
 CREATE TABLE IF NOT EXISTS admin_users (
   id bigserial PRIMARY KEY,
   company text,
-  username text NOT NULL UNIQUE,
+  username text NOT NULL,
   role text NOT NULL CHECK (role IN ('viewer', 'company_admin', 'api_owner')),
   password_hash text NOT NULL,
   mfa_secret_encrypted bytea,
@@ -111,14 +113,18 @@ CREATE TABLE IF NOT EXISTS admin_users (
   setup_code_hash text,
   recovery_code_hashes text[] NOT NULL DEFAULT '{}',
   session_version integer NOT NULL DEFAULT 0,
-  CHECK ((role = 'api_owner') = (company IS NULL))
+  CHECK ((role = 'api_owner') = (company IS NULL)),
+  UNIQUE (company, username)
 );
+-- NULL company is not unique in a table constraint, so the API owner usernames get their own index.
+CREATE UNIQUE INDEX IF NOT EXISTS admin_users_owner_username ON admin_users (username) WHERE company IS NULL;
 
 -- Users of the protected application (D9).
 CREATE TABLE IF NOT EXISTS app_users (
   company text NOT NULL,
   user_id text NOT NULL,
-  email text UNIQUE,
+  email text,
+  UNIQUE (company, email),
   first_seen timestamptz NOT NULL DEFAULT now(),
   PRIMARY KEY (company, user_id)
 );
@@ -161,7 +167,7 @@ CREATE TRIGGER audit_log_no_truncate BEFORE TRUNCATE ON audit_log
   FOR EACH STATEMENT EXECUTE FUNCTION audit_log_block_change();
 
 CREATE OR REPLACE FUNCTION append_audit(p_company text, p_actor text, p_action text, p_target text, p_detail jsonb)
-RETURNS bigint LANGUAGE plpgsql SECURITY DEFINER SET search_path = public, pg_temp AS $$
+RETURNS bigint LANGUAGE plpgsql SECURITY DEFINER SET search_path = public, pg_temp SET lock_timeout = '2s' AS $$
 DECLARE
   v_prev bytea;
   v_id bigint;
@@ -218,15 +224,17 @@ CREATE TRIGGER claims_state_final BEFORE UPDATE OF state ON claims
   FOR EACH ROW EXECUTE FUNCTION claims_check_state();
 
 -- Gateway maps a login email to its company before any company is set. Returns one company, nothing else.
+-- NULL when no company, or more than one, has the address: an ambiguous login fails closed.
 CREATE OR REPLACE FUNCTION company_for_email(p_email text) RETURNS text
 LANGUAGE sql STABLE SECURITY DEFINER SET search_path = public, pg_temp AS $$
-  SELECT company FROM app_users WHERE email = p_email
+  SELECT min(company) FROM app_users WHERE email = p_email HAVING count(*) = 1
 $$;
 
 -- Admin sign-in maps a username to its company before any company is set. NULL for the API owner and for unknown names.
+-- NULL for the API owner, for unknown names, and for a name that more than one account has.
 CREATE OR REPLACE FUNCTION company_for_username(p_username text) RETURNS text
 LANGUAGE sql STABLE SECURITY DEFINER SET search_path = public, pg_temp AS $$
-  SELECT company FROM admin_users WHERE username = p_username
+  SELECT min(company) FROM admin_users WHERE username = p_username HAVING count(*) = 1
 $$;
 
 -- Row-level security: company comes from the session setting horkos.company (common/db.py set_company).
@@ -287,7 +295,11 @@ DROP POLICY IF EXISTS writer_read_all ON audit_log;
 CREATE POLICY writer_read_all ON audit_log FOR SELECT TO horkos_record_writer USING (true);
 DROP POLICY IF EXISTS company_isolation ON audit_log;
 CREATE POLICY company_isolation ON audit_log FOR SELECT TO horkos_admin
-  USING (company = current_setting('horkos.company', true));
+  USING (company IS NOT DISTINCT FROM NULLIF(current_setting('horkos.company', true), ''));
+-- Entries with no company are the API owner's; visible only with no company set.
+DROP POLICY IF EXISTS owner_scope ON events;
+CREATE POLICY owner_scope ON events FOR SELECT TO horkos_admin
+  USING (company IS NOT DISTINCT FROM NULLIF(current_setting('horkos.company', true), ''));
 
 -- Rights. One statement per grant, so the test can read them. No PUBLIC rights on any table or function.
 REVOKE ALL ON audit_log, access_rules, object_owners, share_grants, claims, events, admin_users, api_specs, app_users, revocations, locks FROM PUBLIC;
@@ -362,3 +374,5 @@ GRANT INSERT ON admin_users TO horkos_admin;
 GRANT UPDATE (password_hash, mfa_secret_encrypted, must_change_password, disabled, setup_code_hash,
               recovery_code_hashes, session_version) ON admin_users TO horkos_admin;
 GRANT USAGE ON SEQUENCE admin_users_id_seq TO horkos_admin;
+
+COMMIT;

@@ -5,6 +5,7 @@ The live test against a throwaway server is in tests/test_db_live.py.
 import re
 import sys
 import types
+from pathlib import Path
 
 import pytest
 
@@ -135,3 +136,28 @@ def test_connect_fails_without_the_secret_file(tmp_path, monkeypatch):
     monkeypatch.setitem(sys.modules, "psycopg", types.SimpleNamespace(connect=lambda **kwargs: kwargs))
     with pytest.raises(FileNotFoundError):
         db.connect(db.GATEWAY_ROLE)
+
+
+def test_schema_runs_in_one_transaction():
+    assert re.search(r"^BEGIN;$", SQL, re.M) and SQL.rstrip().endswith("COMMIT;")
+
+
+def test_audit_append_gives_up_on_a_lock_after_two_seconds():
+    assert "SET lock_timeout = '2s'" in SQL
+
+
+def test_login_identifiers_are_unique_per_company_not_globally():
+    assert "email text,\n  UNIQUE (company, email)" in SQL
+    assert "username text NOT NULL,\n" in SQL
+    assert "UNIQUE (company, username)" in SQL
+    assert "CREATE UNIQUE INDEX IF NOT EXISTS admin_users_owner_username ON admin_users (username) WHERE company IS NULL;" in SQL
+
+
+def test_admin_sees_company_less_rows_only_without_a_company():
+    assert "USING (company IS NOT DISTINCT FROM NULLIF(current_setting('horkos.company', true), ''));" in SQL
+    assert "CREATE POLICY owner_scope ON events FOR SELECT TO horkos_admin" in SQL
+
+
+def test_compose_healthcheck_requires_all_service_logins():
+    compose = (Path(__file__).resolve().parents[1] / "docker-compose.yml").read_text(encoding="utf-8")
+    assert "rolcanlogin" in compose and "= 3 ]" in compose
