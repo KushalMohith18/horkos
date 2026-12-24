@@ -7,9 +7,16 @@ import json
 import httpx
 import pytest
 
+from admin.store import Store
+from admin.trainer import _fit
 from common import keys
-from common.rules import Creates, ObjectRef, Rule
+from common.reasons import Reason
+from common.rules import COMPANY_FIELDS, Creates, ObjectRef, Rule
+from gateway import model as seqmodel
+from gateway import pipeline
 from gateway.app import create_app as gateway_app
+from gateway.checks import role
+from gateway.context import Claims, Ctx
 
 ORDER_REF = ObjectRef(type="order", location="path", name="order_id")
 ORDER_ROUTE = Rule(operation="GET /orders/{order_id}", method="GET", path="/orders/{order_id}",
@@ -140,7 +147,8 @@ async def test_unknown_company_row_still_checks_ownership_in_alert_mode(client, 
     decision = (await decisions(redis))[-1]
     assert decision["decision"] == "would_block"
     assert decision["operation"] == ORDER_ROUTE.operation
-    assert {"UNKNOWN_ROUTE", "OTHER_COMPANY"} <= set(decision["reasons"])
+    assert {"RULE_NOT_APPROVED", "OTHER_COMPANY"} <= set(decision["reasons"])
+    assert "UNKNOWN_ROUTE" not in decision["reasons"]
 
 
 ORDER_CREATE = Rule(operation="POST /orders", method="POST", path="/orders", roles=["customer"],
@@ -154,3 +162,68 @@ async def test_owner_is_recorded_whatever_the_company_row_says(coupon_gw, publis
     response = await coupon_gw.post("/orders", json={}, headers=auth(token))
     assert response.status_code == 200
     assert await redis.hgetall(keys.owner("order", "o-1")) == {"company": "acme", "owner": "u-acme-c1"}
+
+
+# The reason says what is wrong, and only the company-editable fields ever leave the company row.
+
+async def test_company_row_with_another_operation_name_is_refused(client, publish, redis, token):
+    await publish_company(redis, publish, ORDER_ROUTE, company_row(ORDER_ROUTE, operation="GET /orders/{id}"))
+    await own(redis, "ord-1001")
+    response = await client.get("/orders/ord-1001", headers=auth(token))
+    assert response.status_code == 403
+    assert (await decisions(redis))[-1]["reasons"] == ["RULE_NOT_APPROVED"]
+
+
+@pytest.mark.parametrize("flow", ["login", "otp", "otp_resend", "coupon", "checkout", "payment_webhook", "confirm"])
+async def test_company_row_changes_only_company_fields(client, publish, redis, token, monkeypatch, flow):
+    route = company_row(ORDER_ROUTE, flow=flow, sensitivity="sensitive", creates=Creates(type="invoice"),
+                        prev_step="GET /orders")
+    row = company_row(route, flow=None, sensitivity="public_read", object_refs=[], creates=None, prev_step=None,
+                      public=True, roles=["admin"], admin_any_object=True, rate_limit_per_min=5)
+    await publish_company(redis, publish, route, row)
+    seen = []
+
+    async def capture(ctx, timeout, modules):
+        seen.append(ctx.rule)
+        return [], None
+
+    monkeypatch.setattr(pipeline, "run_checks", capture)
+    await client.get("/orders/ord-1001", headers=auth(token))
+    assert seen == [route.model_copy(update={name: getattr(row, name) for name in COMPANY_FIELDS})]
+
+
+async def test_company_row_widens_roles_for_its_own_company_only(client, publish, redis, token):
+    route = company_row(ORDER_ROUTE, roles=["admin"])
+    await publish([route], company="globex", mode="block")
+    await publish_company(redis, publish, route, company_row(route, roles=["admin", "customer"]))
+    await own(redis, "ord-1001")
+    await own(redis, "ord-1005", owner="u-globex-c1", company="globex")
+    assert (await client.get("/orders/ord-1001", headers=auth(token))).status_code == 200
+    other = auth(token, sub="u-globex-c1", company="globex")
+    assert (await client.get("/orders/ord-1005", headers=other)).status_code == 403
+
+
+async def test_role_check_refuses_an_unapproved_rule():
+    claims = Claims(sub="u-acme-c1", company="acme", role="customer", sid="s", jti="j", exp=2**31)
+    ctx = Ctx(request_id="r", method="GET", path="/orders/o", query={}, headers={}, body=b"", json=None,
+              client_ip="", redis=None, claims=claims, rule=company_row(ORDER_ROUTE, approved=False))
+    assert (await role.check(ctx)).reasons == [Reason.RULE_NOT_APPROVED]
+
+
+@pytest.mark.parametrize("owner,trains", [("u-acme-c1", True), ("u-acme-c2", False)], ids=["own", "not-owner"])
+async def test_order_model_learns_from_clean_calls_to_unapproved_operations(client, publish, redis, token,
+                                                                             owner, trains):
+    await publish_company(redis, publish, ORDER_ROUTE, None, mode="alert")
+    await own(redis, "ord-1001", owner=owner)
+    await client.get("/orders/ord-1001", headers=auth(token))
+    recorded = (await decisions(redis))[-1]
+    assert recorded["decision"] == "would_block"
+    store = Store(":memory:")
+    store.ingest([json.dumps({**recorded, "id": f"e{i}", "session_ref": f"s{i}"})
+                  for i in range(seqmodel.MIN_SESSIONS)], "1-0")
+    rows = store.session_events("acme")
+    if trains:
+        assert _fit(rows, {})[1]["customer"]
+    else:
+        with pytest.raises(ValueError):
+            _fit(rows, {})

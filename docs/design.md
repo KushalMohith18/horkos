@@ -107,6 +107,7 @@ adds the short label for table cells and the next step for the drawer. Unknown c
 |---|---|---|---|
 | BAD_REQUEST | The request was malformed or ambiguous. | Bad request | Check the calling client; repeats may be probing. |
 | UNKNOWN_ROUTE | This route is not in the API specification. | Unknown route | Upload the current specification, or treat as probing. |
+| RULE_NOT_APPROVED | This operation is not approved for your company yet. | Not approved | Review and approve the operation in the access table. |
 | TOKEN_MISSING | No login token was sent. | No token | Confirm the client sends its token. |
 | TOKEN_INVALID | The login token is forged, expired or not valid for this API. | Invalid token | Repeats may mean forging or token reuse. |
 | SESSION_REVOKED | This session was revoked. | Revoked session | See the earlier revoke in Audit. |

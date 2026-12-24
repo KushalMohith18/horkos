@@ -13,7 +13,7 @@ from redis.asyncio import Redis
 from common import config, keys, signing
 from common.events import Event, session_ref
 from common.reasons import Reason
-from common.rules import Rule
+from common.rules import COMPANY_FIELDS, Rule
 from gateway import identity, pipeline, routing
 from gateway.checks import hygiene, revocation
 from gateway.context import Ctx, Result, Upstream
@@ -99,10 +99,10 @@ def create_app(redis=None, upstream: httpx.AsyncClient | None = None,
             # Unknown to this company. The route row stays so alert mode still checks ownership and records owners.
             ctx.rule = ctx.rule.model_copy(update={"approved": False, "admin_any_object": False})
             return
-        # The company row may only narrow: object refs, flow, sensitivity and public stay from the route table.
-        ctx.rule = ctx.rule.model_copy(update={
-            "roles": own.roles, "admin_any_object": own.admin_any_object, "approved": own.approved,
-            "rate_limit_per_min": min(own.rate_limit_per_min, ctx.rule.rate_limit_per_min)})
+        # Object refs, flow, sensitivity, public and prev_step stay from the route table.
+        merged = {name: getattr(own, name) for name in COMPANY_FIELDS}
+        merged["rate_limit_per_min"] = min(own.rate_limit_per_min, ctx.rule.rate_limit_per_min)
+        ctx.rule = ctx.rule.model_copy(update={**merged, "approved": True})
 
     def event(ctx: Ctx, **extra) -> Event:
         c = ctx.claims
@@ -164,9 +164,9 @@ def create_app(redis=None, upstream: httpx.AsyncClient | None = None,
             return await deny(Result.block(Reason.CHECK_FAILED, 503, always=True))
         modules = pipeline.PIPELINE
         if ctx.rule is None or not (ctx.rule.public or ctx.rule.approved):
-            unknown = Result.block(Reason.UNKNOWN_ROUTE)
-            if pipeline.apply(ctx, unknown):
-                return await deny(unknown)
+            refused = Result.block(Reason.UNKNOWN_ROUTE if ctx.rule is None else Reason.RULE_NOT_APPROVED)
+            if pipeline.apply(ctx, refused):
+                return await deny(refused)
         if ctx.rule is None:
             modules = [revocation]      # alert mode forwards it, but revocations and locks still apply
         ran, blocked = await pipeline.run_checks(ctx, timeout, modules)

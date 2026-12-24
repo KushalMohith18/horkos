@@ -23,4 +23,6 @@ async def check(ctx: Ctx) -> Result:
     admin_write = ctx.claims.role == "admin" and rule.path.startswith("/admin/") and rule.approved
     if not admin_write and _has_protected(ctx.json):
         return Result.block(Reason.FORBIDDEN_FIELD, severity="high")
+    if not rule.approved:       # last, so alert mode still records the two findings above
+        return Result.block(Reason.RULE_NOT_APPROVED)
     return Result.ok()
