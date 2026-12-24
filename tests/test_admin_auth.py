@@ -1,6 +1,7 @@
 """Dashboard login: password, TOTP second factor, recovery codes, step-up, expiry, CSRF, roles. In process, fakeredis."""
 import asyncio
 import json
+import logging
 
 import fakeredis
 import httpx
@@ -521,3 +522,17 @@ def test_every_admin_write_needs_step_up_unless_listed(tmp_path, redis_store):
              for r in routes(app.routes) if r.methods - {"GET", "HEAD", "OPTIONS"}}
     assert NO_STEP_UP <= set(found), "stale exemption"
     assert {path for path, guarded in found.items() if not guarded} == NO_STEP_UP
+
+
+async def test_secrets_and_codes_are_never_logged(admin_client, clock, caplog):
+    caplog.set_level(logging.DEBUG)
+    secret, r = await enrol(admin_client, clock)
+    recovery = r.json()["recovery_codes"][0]
+    assert (await login(admin_client, "acme-admin", PW["acme-admin"])).json() == {"next": "verify"}
+    ok = await admin_client.post(P + "/auth/mfa/verify", json={"recovery_code": recovery})
+    assert ok.status_code == 200
+    assert (await admin_client.post(P + "/auth/logout", headers={"X-CSRF-Token": ok.json()["csrf_token"]})
+            ).status_code == 204
+    assert (await login(admin_client, "acme-admin", "wrong-password-1")).status_code == 401
+    for value in (secret, recovery, PW["acme-admin"], "wrong-password-1", SETUP["acme-admin"]):
+        assert value not in caplog.text
