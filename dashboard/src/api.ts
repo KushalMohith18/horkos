@@ -80,8 +80,8 @@ export async function api<T>(method: string, path: string, body?: unknown, retri
     } catch {
       // no JSON body; keep the generic message
     }
-    // A wrong step-up code is not an ended session.
-    if (response.status === 401 && path !== "/auth/login" && !(path === "/auth/step-up" && message === "code is wrong")) {
+    // A wrong step-up code also ends the session on the server.
+    if (response.status === 401 && path !== "/auth/login") {
       csrfToken = null;
       unauthorizedHandler?.();
     }

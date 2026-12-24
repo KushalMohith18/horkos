@@ -106,8 +106,8 @@ test("a write refused for a fresh code is sent once more after step-up; a cancel
   expect(calls).toHaveLength(3);
 });
 
-test("a wrong step-up code keeps the session and the dialog", async () => {
-  replies = { "/auth/step-up": [refused(401, "code is wrong"), new Response(null, { status: 204 })] };
+test("a wrong step-up code ends the session and sends nothing again", async () => {
+  replies = { "/auth/step-up": [refused(401, "code is wrong")] };
   const ended = vi.fn();
   const done = vi.fn();
   onUnauthorized(ended);
@@ -122,10 +122,9 @@ test("a wrong step-up code keeps the session and the dialog", async () => {
     await settle();
   };
   await enter();
-  expect(host.querySelector("[role=alert]")!.textContent).toBe("That code is not valid.");
-  expect(ended).not.toHaveBeenCalled();
-  await enter();
-  expect(done).toHaveBeenCalledWith(true);
+  expect(ended).toHaveBeenCalled();
+  expect(done).toHaveBeenCalledWith(false);
+  expect(calls).toHaveLength(1);
 });
 
 test("the user name opens change password, and success signs out", async () => {
