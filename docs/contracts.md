@@ -124,6 +124,7 @@ SEQUENCE_UNUSUAL, SEQUENCE_LOOP, CHECK_FAILED.
 | h:{company}:seq:{user}:{sid}, hist:{user}, objmiss:{user} | history and denied IDs |
 | h:{company}:pay:{payment_id} | hash order_id, amount, user, state (created, paid, used) |
 | h:{company}:coupon:{code digest}:{user} | reserved or committed |
+| h:{company}:grant:{type}:{id}:{user} | explicit share on one record, hash company, user, level (read or update), expires_at, grant_id; absent means no grant; withdraw deletes it; expiry also set as key TTL |
 | h:{company}:shadow:... | alert-mode consequences (`keys.shadow`) |
 | h:admin:sess:{token hash} | dashboard session, 8 h absolute, 30 min idle |
 | h:admin:login:{user, ip or mfa}:{digest} | login attempts per minute; `mfa` counts wrong codes for 15 min |
@@ -133,7 +134,7 @@ SEQUENCE_UNUSUAL, SEQUENCE_LOOP, CHECK_FAILED.
 ## 9. Event record (`common/events.py`)
 {kind: decision|outcome, id, ts, request_id, company|null, user_id, role, session_ref, operation (template or
 "UNKNOWN"), status, decision: allow|flag|would_block|block|revoke, reasons:[code], score, mode: alert|block,
-latency_ms, snapshot:{recent_ops, expected_next, unusual_step, unusual_index, owner_match}}; unusual_step is set only when the score is above the model's low threshold, unusual_index is its position in recent_ops
+latency_ms, snapshot:{recent_ops, expected_next, unusual_step, unusual_index, owner_match, grant_id}}; unusual_step is set only when the score is above the model's low threshold, unusual_index is its position in recent_ops; grant_id is the ID of the grant that satisfied the ownership check, null when none was used; a grant never covers DELETE, export or share operations
 
 A `decision` is appended before forwarding; the `outcome` with the same `id` carries status, latency and the final
 decision. A refused request has a single `decision`. `company: null` events appear in no dashboard.

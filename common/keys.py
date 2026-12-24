@@ -53,6 +53,8 @@ def history(company: str, user: str) -> str: return f"h:{safe(company)}:hist:{sa
 def object_miss(company: str, user: str) -> str: return f"h:{safe(company)}:objmiss:{safe(user)}"
 def payment(company: str, payment_id: str) -> str: return f"h:{safe(company)}:pay:{safe(payment_id)}"  # hash order_id, amount, user, state
 def coupon(company: str, code: str, user: str) -> str: return f"h:{safe(company)}:coupon:{digest(code)}:{safe(user)}"
+def grant(company: str, type_: str, id_: str, user: str) -> str:  # hash company, user, level, expires_at, grant_id; absent = no grant
+    return f"h:{safe(company)}:grant:{safe(type_)}:{safe(id_)}:{safe(user)}"
 
 
 def shadow(key: str) -> str:

@@ -67,6 +67,7 @@ export interface EventSnapshot {
   unusual_step: string | null;
   unusual_index?: number | null;
   owner_match: boolean | null;
+  grant_id?: string | null;
 }
 
 export interface EventDetail {
