@@ -19,8 +19,8 @@ services:
       - postgres_data:/var/lib/postgresql/data
       - ./common/schema.sql:/docker-entrypoint-initdb.d/10-schema.sql:ro
       - ./common/pg_init.sh:/docker-entrypoint-initdb.d/20-logins.sh:ro
-    # Healthy only when the server is up and all three service logins exist (a failed login setup must not look healthy).
-    healthcheck: { test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U postgres -d horkos && [ \"$$(psql -tA -U postgres -d horkos -c \"SELECT count(*) FROM pg_roles WHERE rolcanlogin AND rolname IN ('horkos_gateway','horkos_record_writer','horkos_admin')\")\" = 3 ]"], interval: 5s, timeout: 3s, retries: 20 }
+    # Healthy only when the server is up and all ten service logins exist (3 service, 6 per company, 1 API owner) (a failed login setup must not look healthy).
+    healthcheck: { test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U postgres -d horkos && [ \"$$(psql -tA -U postgres -d horkos -c \"SELECT count(*) FROM pg_roles WHERE rolcanlogin AND rolname LIKE 'horkos%'\")\" = 10 ]"], interval: 5s, timeout: 3s, retries: 20 }
     networks: [internal]
     depends_on: { init: { condition: service_completed_successfully } }
 

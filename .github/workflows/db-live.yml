@@ -20,4 +20,4 @@ jobs:
       - name: Schema and live database tests
         env:
           HORKOS_REQUIRE_LIVE_DB: "1"
-        run: python -m pytest tests/test_db_schema.py tests/test_db_live.py tests/test_init_secrets.py -q
+        run: python -m pytest tests/test_db_schema.py tests/test_db_live.py tests/test_db_company_identity.py tests/test_init_secrets.py -q

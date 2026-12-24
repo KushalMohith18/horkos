@@ -50,12 +50,10 @@ def server(tmp_path_factory):
     assert started.returncode == 0, (base / "server.log").read_text(errors="replace")
     try:
         def psql(sql, role="postgres", company=None, api_owner=False):
-            password = superuser if role == "postgres" else (secrets_dir / db.PASSWORD_FILES[role]).read_text()
-            if company:
-                sql = f"SET horkos.company = '{company}';\n{sql}"
-            if api_owner:
-                sql = f"SET horkos.api_owner = 'on';\n{sql}"
-            return run([TOOLS["psql"], "-X", "-q", "-t", "-A", "-v", "ON_ERROR_STOP=1", "-U", role, "-d", "horkos"],
+            # The company is chosen by the login, as in production: there is no session setting to change.
+            login = db.API_OWNER_LOGIN if api_owner else role if role == "postgres" else db.login_name(role, company)
+            password = superuser if role == "postgres" else (secrets_dir / db.password_file(login)).read_text()
+            return run([TOOLS["psql"], "-X", "-q", "-t", "-A", "-v", "ON_ERROR_STOP=1", "-U", login, "-d", "horkos"],
                        env={**env, "PGPASSWORD": password}, sql=sql)
 
         assert run([TOOLS["psql"], "-U", "postgres", "-c", "CREATE DATABASE horkos"], env=env).returncode == 0
@@ -156,7 +154,6 @@ def test_admin_sees_only_the_accounts_of_the_session_company(server):
     assert ok(server(names, ADMIN, api_owner=True)) == ["a-owner"]
     # A code path that forgot to set a scope reaches no API owner account, and a company session cannot widen itself.
     assert ok(server(names, ADMIN)) == []
-    assert ok(server(names, ADMIN, "acme", api_owner=True)) == ["a-acme"]
     assert ok(server("UPDATE admin_users SET password_hash = 'x' WHERE username = 'a-owner' RETURNING 1;", ADMIN)) == []
     denied(server(add + "(NULL, 'a-owner-2', 'api_owner', 'h');", ADMIN), "row-level security")
     denied(server(add + "('globex', 'a-x', 'viewer', 'h');", ADMIN, "acme"), "row-level security")
@@ -252,10 +249,9 @@ def test_db_connect_with_the_real_driver(server, monkeypatch):
     monkeypatch.setenv("PGHOST", "127.0.0.1")
     monkeypatch.setenv("PGPORT", str(server.port))
     monkeypatch.setenv("HORKOS_SECRETS_DIR", str(server.secrets_dir))
-    with db.connect(GATEWAY) as conn, conn.cursor() as cur:
-        db.set_company(cur, "acme")
+    with db.connect(GATEWAY, "acme") as conn, conn.cursor() as cur:
         cur.execute("SELECT current_user")
-        assert cur.fetchone()[0] == GATEWAY
+        assert cur.fetchone()[0] == db.login_name(GATEWAY, "acme")
 
 
 def test_failed_schema_run_leaves_no_tables(server, tmp_path):

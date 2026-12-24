@@ -1,5 +1,10 @@
 -- Horkos records database (PostgreSQL). Run once by the table owner (migration role), never by a service.
 -- Roles are created without login. Login secrets come from secret files (common/init_secrets.py), not from this file.
+-- Company logins (<role>_<company>) and the API owner login are created by common/pg_init.sh and mapped in db_logins.
+-- Limit: the record writer (horkos_record_writer) reads every company's events and audit entries and may name any
+-- company in an audit entry when it has no company login. Its compromise exposes all companies. Row-level security
+-- protects against a bug or a mis-bound session in a service, not against a compromised service.
+-- Limit: database traffic is not encrypted yet; the internal network is the only protection for it.
 -- Re-runnable: IF NOT EXISTS, OR REPLACE and DROP ... IF EXISTS everywhere.
 -- One transaction: a failure part-way leaves no tables, not a partial schema.
 BEGIN;
@@ -172,19 +177,19 @@ DECLARE
   v_prev bytea;
   v_id bigint;
   v_ts timestamptz := clock_timestamp();
-  v_session_company text := NULLIF(current_setting('horkos.company', true), '');
+  v_session_company text := NULLIF(horkos_login_company(), '');
 BEGIN
   -- The caller is trusted for identity (the database cannot verify it), but an entry must name what it records.
   IF coalesce(p_actor, '') = '' OR coalesce(p_action, '') = '' OR coalesce(p_target, '') = '' THEN
     RAISE EXCEPTION 'audit entries need actor, action and target';
   END IF;
-  -- A session scoped to one company cannot write an entry for another company.
+  -- A login bound to one company cannot write an entry for another company.
   IF v_session_company IS NOT NULL AND p_company IS DISTINCT FROM v_session_company THEN
     RAISE EXCEPTION 'audit company must match the session company';
   END IF;
-  -- The admin service names its session company, or no company as a declared API owner session (common/db.py).
-  IF session_user = 'horkos_admin' AND (p_company IS DISTINCT FROM v_session_company
-      OR (p_company IS NULL AND current_setting('horkos.api_owner', true) IS DISTINCT FROM 'on')) THEN
+  -- Admin logins name their company, or NULL only as the API owner login.
+  IF pg_has_role(session_user, 'horkos_admin', 'MEMBER') AND (p_company IS DISTINCT FROM v_session_company
+      OR (p_company IS NULL AND NOT horkos_login_api_owner())) THEN
     RAISE EXCEPTION 'audit company must match the session company';
   END IF;
   LOCK TABLE audit_log IN EXCLUSIVE MODE;
@@ -242,8 +247,30 @@ LANGUAGE sql STABLE SECURITY DEFINER SET search_path = public, pg_temp AS $$
   SELECT min(company) FROM admin_users WHERE lower(username) = lower(p_username) HAVING count(*) = 1
 $$;
 
--- Row-level security: company comes from the session setting horkos.company (common/db.py set_company).
--- Unset means no rows (fail closed). The table owner bypasses RLS; no service role does.
+-- Which company and role a login belongs to. Written by pg_init.sh (one login per company and service role).
+-- The database reads it from session_user, which a client cannot change; a SET of a company setting does nothing.
+CREATE TABLE IF NOT EXISTS db_logins (
+  login text PRIMARY KEY,
+  company text CHECK (company <> ''),
+  api_owner boolean NOT NULL DEFAULT false,
+  CHECK (NOT (api_owner AND company IS NOT NULL))
+);
+REVOKE ALL ON db_logins FROM PUBLIC;
+
+-- Company of the connected login. NULL for unscoped and API owner logins (they see no company rows).
+CREATE OR REPLACE FUNCTION horkos_login_company() RETURNS text
+LANGUAGE sql STABLE SECURITY DEFINER SET search_path = public, pg_temp AS $$
+  SELECT company FROM db_logins WHERE login = session_user
+$$;
+
+-- True only for the API owner login. The admin service cannot raise it for itself.
+CREATE OR REPLACE FUNCTION horkos_login_api_owner() RETURNS boolean
+LANGUAGE sql STABLE SECURITY DEFINER SET search_path = public, pg_temp AS $$
+  SELECT coalesce((SELECT api_owner FROM db_logins WHERE login = session_user), false)
+$$;
+
+-- Row-level security: company comes from the connected login (db_logins), never from a session setting.
+-- No company login means no rows (fail closed). The table owner bypasses RLS; no service role does.
 ALTER TABLE access_rules ENABLE ROW LEVEL SECURITY;
 ALTER TABLE object_owners ENABLE ROW LEVEL SECURITY;
 ALTER TABLE share_grants ENABLE ROW LEVEL SECURITY;
@@ -253,41 +280,39 @@ ALTER TABLE app_users ENABLE ROW LEVEL SECURITY;
 ALTER TABLE revocations ENABLE ROW LEVEL SECURITY;
 ALTER TABLE locks ENABLE ROW LEVEL SECURITY;
 ALTER TABLE admin_users ENABLE ROW LEVEL SECURITY;
--- A company sees only its own accounts. API owner accounts (company IS NULL) need horkos.api_owner = 'on' and no company;
--- with neither set there are no rows.
+-- A company sees only its own accounts. API owner accounts (company IS NULL) need the API owner login;
+-- other logins see no rows for them.
 DROP POLICY IF EXISTS company_isolation ON admin_users;
 CREATE POLICY company_isolation ON admin_users
-  USING (company = current_setting('horkos.company', true)
-    OR (company IS NULL AND current_setting('horkos.api_owner', true) = 'on'
-        AND coalesce(current_setting('horkos.company', true), '') = ''))
-  WITH CHECK (company = current_setting('horkos.company', true)
-    OR (company IS NULL AND current_setting('horkos.api_owner', true) = 'on'
-        AND coalesce(current_setting('horkos.company', true), '') = ''));
+  USING (company = horkos_login_company()
+    OR (company IS NULL AND horkos_login_api_owner()))
+  WITH CHECK (company = horkos_login_company()
+    OR (company IS NULL AND horkos_login_api_owner()));
 
 DROP POLICY IF EXISTS company_isolation ON access_rules;
 CREATE POLICY company_isolation ON access_rules
-  USING (company = current_setting('horkos.company', true)) WITH CHECK (company = current_setting('horkos.company', true));
+  USING (company = horkos_login_company()) WITH CHECK (company = horkos_login_company());
 DROP POLICY IF EXISTS company_isolation ON object_owners;
 CREATE POLICY company_isolation ON object_owners
-  USING (company = current_setting('horkos.company', true)) WITH CHECK (company = current_setting('horkos.company', true));
+  USING (company = horkos_login_company()) WITH CHECK (company = horkos_login_company());
 DROP POLICY IF EXISTS company_isolation ON share_grants;
 CREATE POLICY company_isolation ON share_grants
-  USING (company = current_setting('horkos.company', true)) WITH CHECK (company = current_setting('horkos.company', true));
+  USING (company = horkos_login_company()) WITH CHECK (company = horkos_login_company());
 DROP POLICY IF EXISTS company_isolation ON claims;
 CREATE POLICY company_isolation ON claims
-  USING (company = current_setting('horkos.company', true)) WITH CHECK (company = current_setting('horkos.company', true));
+  USING (company = horkos_login_company()) WITH CHECK (company = horkos_login_company());
 DROP POLICY IF EXISTS company_isolation ON events;
 CREATE POLICY company_isolation ON events
-  USING (company = current_setting('horkos.company', true)) WITH CHECK (company = current_setting('horkos.company', true));
+  USING (company = horkos_login_company()) WITH CHECK (company = horkos_login_company());
 DROP POLICY IF EXISTS company_isolation ON app_users;
 CREATE POLICY company_isolation ON app_users
-  USING (company = current_setting('horkos.company', true)) WITH CHECK (company = current_setting('horkos.company', true));
+  USING (company = horkos_login_company()) WITH CHECK (company = horkos_login_company());
 DROP POLICY IF EXISTS company_isolation ON revocations;
 CREATE POLICY company_isolation ON revocations
-  USING (company = current_setting('horkos.company', true)) WITH CHECK (company = current_setting('horkos.company', true));
+  USING (company = horkos_login_company()) WITH CHECK (company = horkos_login_company());
 DROP POLICY IF EXISTS company_isolation ON locks;
 CREATE POLICY company_isolation ON locks
-  USING (company = current_setting('horkos.company', true)) WITH CHECK (company = current_setting('horkos.company', true));
+  USING (company = horkos_login_company()) WITH CHECK (company = horkos_login_company());
 -- The record writer copies events across companies, so it gets an insert-only policy.
 DROP POLICY IF EXISTS writer_insert ON events;
 CREATE POLICY writer_insert ON events FOR INSERT TO horkos_record_writer WITH CHECK (true);
@@ -305,15 +330,13 @@ DROP POLICY IF EXISTS writer_read_all ON audit_log;
 CREATE POLICY writer_read_all ON audit_log FOR SELECT TO horkos_record_writer USING (true);
 DROP POLICY IF EXISTS company_isolation ON audit_log;
 CREATE POLICY company_isolation ON audit_log FOR SELECT TO horkos_admin
-  USING (company = current_setting('horkos.company', true)
-    OR (company IS NULL AND current_setting('horkos.api_owner', true) = 'on'
-        AND coalesce(current_setting('horkos.company', true), '') = ''));
+  USING (company = horkos_login_company()
+    OR (company IS NULL AND horkos_login_api_owner()));
 -- Entries with no company are the API owner's, under the same rule.
 DROP POLICY IF EXISTS owner_scope ON events;
 CREATE POLICY owner_scope ON events FOR SELECT TO horkos_admin
-  USING (company = current_setting('horkos.company', true)
-    OR (company IS NULL AND current_setting('horkos.api_owner', true) = 'on'
-        AND coalesce(current_setting('horkos.company', true), '') = ''));
+  USING (company = horkos_login_company()
+    OR (company IS NULL AND horkos_login_api_owner()));
 
 -- Rights. One statement per grant, so the test can read them. No PUBLIC rights on any table or function.
 REVOKE ALL ON audit_log, access_rules, object_owners, share_grants, claims, events, admin_users, api_specs, app_users, revocations, locks FROM PUBLIC;

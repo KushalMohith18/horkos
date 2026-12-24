@@ -16,7 +16,7 @@ SQL = db.schema_sql()
 COMPANY_TABLES = ["access_rules", "object_owners", "share_grants", "claims", "events", "app_users", "revocations", "locks"]
 # admin_users has its own policy (company IS NULL for the API owner); tests/test_db_live.py covers it.
 TABLES = ["api_specs", "access_rules", "object_owners", "share_grants", "claims", "events", "audit_log", "admin_users",
-          "app_users", "revocations", "locks"]
+          "app_users", "revocations", "locks", "db_logins"]
 
 
 def grants_for(role):
@@ -32,7 +32,7 @@ def test_all_tables_defined():
 @pytest.mark.parametrize("table", COMPANY_TABLES)
 def test_company_tables_have_row_level_security(table):
     assert f"ALTER TABLE {table} ENABLE ROW LEVEL SECURITY;" in SQL
-    assert re.search(rf"CREATE POLICY company_isolation ON {table}\n\s+USING \(company = current_setting\('horkos\.company', true\)\)", SQL)
+    assert re.search(rf"CREATE POLICY company_isolation ON {table}\n\s+USING \(company = horkos_login_company\(\)\)", SQL)
 
 
 def test_gateway_cannot_reach_admin_accounts_or_audit():
@@ -78,7 +78,7 @@ def test_no_public_rights():
 def test_no_company_column_accepts_an_empty_string():
     # An empty company would read as "no company" to unscoped sessions, so every company column refuses it.
     columns = re.findall(r"^  company text[^\n]*,$", SQL, re.M)
-    assert len(columns) == 10
+    assert len(columns) == 11
     assert all("CHECK (company <> '')" in column for column in columns)
 
 
@@ -119,20 +119,6 @@ def test_apply_schema_sends_the_file():
     cursor = FakeCursor()
     db.apply_schema(cursor)
     assert cursor.calls == [(SQL, None)]
-
-
-def test_set_company_scopes_transaction_with_parameters():
-    cursor = FakeCursor()
-    db.set_company(cursor, "acme")
-    assert cursor.calls == [("SELECT set_config(%s, %s, true)", (db.COMPANY_SETTING, "acme"))]
-
-
-@pytest.mark.parametrize("company", ["", None])
-def test_set_company_refuses_missing_company(company):
-    cursor = FakeCursor()
-    with pytest.raises(ValueError):
-        db.set_company(cursor, company)
-    assert cursor.calls == []
 
 
 @pytest.mark.parametrize("role", [db.GATEWAY_ROLE, db.WRITER_ROLE, db.ADMIN_ROLE])
@@ -180,15 +166,14 @@ def test_compose_runs_migrations_once_after_postgres_is_healthy():
 
 
 def test_company_less_rows_need_an_api_owner_session():
-    assert SQL.count("OR (company IS NULL AND current_setting('horkos.api_owner', true) = 'on'") == 4
+    assert SQL.count("OR (company IS NULL AND horkos_login_api_owner()") == 4
 
 
-def test_set_api_owner_is_transaction_scoped():
-    cursor = FakeCursor()
-    db.set_api_owner(cursor)
-    assert cursor.calls == [("SELECT set_config(%s, %s, true)", (db.API_OWNER_SETTING, "on"))]
+def test_company_comes_from_the_login_not_a_session_setting():
+    assert "current_setting('horkos." not in SQL
+    assert "CREATE TABLE IF NOT EXISTS db_logins" in SQL and "WHERE login = session_user" in SQL
 
 
 def test_compose_healthcheck_requires_all_service_logins():
     compose = (Path(__file__).resolve().parents[1] / "docker-compose.yml").read_text(encoding="utf-8")
-    assert "rolcanlogin" in compose and "= 3 ]" in compose
+    assert "rolcanlogin" in compose and "= 10 ]" in compose
