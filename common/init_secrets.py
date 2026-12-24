@@ -24,6 +24,7 @@ LAYOUT = {
     "demo_users.json": ["demo_api", "client"],
     "test_key": ["demo_api", "client"],
     "dashboard_users.json": ["admin", "client"],
+    "dashboard_setup_codes.json": ["admin", "client"],  # second secret needed at first sign-in
     "admin_mfa_key": ["admin"],  # encrypts TOTP secrets, kept outside the database
 }
 
@@ -41,6 +42,9 @@ def _new(name: str) -> bytes:
     if name == "dashboard_users.json":
         return json.dumps([{"username": f"{c}-{role}", "company": c, "role": role, "password": secrets.token_urlsafe(12)}
                            for c in COMPANIES for role in ("admin", "viewer")], indent=2).encode()
+    if name == "dashboard_setup_codes.json":
+        return json.dumps({f"{c}-{role}": secrets.token_urlsafe(12)
+                           for c in COMPANIES for role in ("admin", "viewer")}, indent=2).encode()
     if name == "admin_mfa_key":
         return Fernet.generate_key()
     return secrets.token_hex(32).encode()

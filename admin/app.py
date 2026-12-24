@@ -5,9 +5,9 @@ Run: uvicorn admin.app:create_app --factory
 import asyncio
 import importlib
 import importlib.util
-import secrets
 from contextlib import asynccontextmanager
 from pathlib import Path
+from urllib.parse import urlsplit
 
 import redis.asyncio as aioredis
 from fastapi import APIRouter, FastAPI, HTTPException, Request
@@ -15,7 +15,7 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
 
-from admin import auth
+from admin import accounts, auth
 from admin.routes_auth import router as auth_router
 from admin.store import Store
 from common import config
@@ -47,8 +47,8 @@ def create_app(redis=None, db_path=None, users=None) -> FastAPI:
     app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None, lifespan=lifespan)
     app.state.redis = redis if redis is not None else aioredis.from_url(config.redis_url(), decode_responses=True)
     app.state.store = Store(db_path or config.env("HORKOS_DB", "/data/horkos.db"))
+    accounts.init(app.state.store)
     app.state.users = auth.load_users(users)
-    app.state.boot = secrets.token_hex(16)
 
     @app.exception_handler(HTTPException)
     async def http_error(request: Request, exc: HTTPException):
@@ -60,7 +60,15 @@ def create_app(redis=None, db_path=None, users=None) -> FastAPI:
 
     @app.middleware("http")
     async def security_headers(request: Request, call_next):
-        response = await call_next(request)
+        # An extra CSRF layer on writes, never authorisation. Scripts send no Origin.
+        origin = request.headers.get("origin")
+        if request.method not in ("GET", "HEAD", "OPTIONS") and origin is not None \
+                and urlsplit(origin).netloc != request.headers.get("host"):
+            response = JSONResponse({"error": "origin not allowed"}, status_code=403)
+        else:
+            response = await call_next(request)
+        response.headers["Cache-Control"] = "no-store"
+        response.headers["Strict-Transport-Security"] = "max-age=31536000"
         response.headers["Content-Security-Policy"] = "default-src 'self'; frame-ancestors 'none'"
         response.headers["X-Content-Type-Options"] = "nosniff"
         response.headers["Referrer-Policy"] = "no-referrer"

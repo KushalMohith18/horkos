@@ -1,27 +1,40 @@
-"""Login, second factor, logout and current session for the dashboard. Mounted under /admin/v1 by admin/app.py.
+"""Login, password, second factor, logout and current session for the dashboard. Mounted under /admin/v1.
 
-Password -> pending sign-in (202 + PENDING_COOKIE). Then TOTP enrolment (first sign-in) or TOTP/recovery code.
-Only a passed second factor creates a session. Contract: docs/contracts.md section 11.
+Password -> pending sign-in (202 + PENDING_COOKIE). First sign-in or after a reset: new password with the setup
+code, then TOTP enrolment. Afterwards: TOTP or recovery code. Only a passed second factor creates a session.
+Contract: docs/contracts.md section 11.
 """
+import json
+import logging
 from typing import Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from pydantic import BaseModel, Field, model_validator
 
-from admin import mfa
-from admin.auth import (COOKIE, PENDING_COOKIE, PENDING_TTL, SESSION_TTL, User, check_password, create_session,
-                        delete_session, drop_pending, load_pending, load_session, require_user, save_pending,
-                        set_mfa_at, create_pending)
+from admin import accounts, mfa
+from admin.auth import (COOKIE, PENDING_COOKIE, PENDING_TTL, SESSION_TTL, User, check_password, create_pending,
+                        create_session, delete_session, drop_pending, load_pending, load_session, new_hash,
+                        require_step_up, require_user, save_pending, set_mfa_at)
 from common import keys
 
+log = logging.getLogger("admin.auth")
 router = APIRouter()
-LOGIN_LIMIT = 5  # attempts per username per minute
+LOGIN_LIMIT = 5  # attempts per username per minute from one address
+ACCOUNT_CEILING = 30  # attempts per username per minute from all addresses
 ADDRESS_LIMIT = 30  # attempts per client address per minute, whatever the username
+MIN_PASSWORD = 12
+PASSWORD_RULE = f"password must be at least {MIN_PASSWORD} characters, not your username, and not the old one"
 
 
 class Login(BaseModel):
     username: str = Field(min_length=1, max_length=64)
     password: str = Field(min_length=1, max_length=256)
+
+
+class NewPassword(BaseModel):
+    new_password: str = Field(min_length=1, max_length=256)
+    setup_code: Optional[str] = Field(default=None, max_length=64)  # first sign-in
+    current_password: Optional[str] = Field(default=None, min_length=1, max_length=256)  # signed in
 
 
 class Code(BaseModel):
@@ -40,11 +53,36 @@ def _body(record: dict) -> dict:
             "csrf_token": record["csrf"]}
 
 
-async def _limit(redis, key: str, limit: int) -> None:
-    attempts = await redis.incr(key)
-    await redis.expire(key, 60, nx=True)
-    if attempts > limit:
-        raise HTTPException(429, "too many attempts")
+def _address(request: Request) -> str:
+    return request.client.host if request.client else ""  # never a forwarded header: no proxy is trusted
+
+
+def _too_many(request: Request, username: str, first: bool) -> HTTPException:
+    """Audits the first refusal of a window only, so a flood cannot fill the log. No company: unknown username."""
+    user = request.app.state.users.get(username)
+    if first and user:
+        request.app.state.store.audit(user["company"], "unknown", "auth.rate_limited", f"user:{username}", "")
+    elif first:
+        log.warning("sign-in rate limit reached")
+    return HTTPException(429, "too many attempts")
+
+
+async def _limit_login(request: Request, username: str) -> None:
+    # Address first, then address and username: a blocked address must not use up other people's allowance.
+    address = _address(request)
+    for key, limit in ((keys.admin_login("ip", address), ADDRESS_LIMIT),
+                       (keys.admin_login("userip", f"{username}|{address}"), LOGIN_LIMIT),
+                       (keys.admin_login("user", username), ACCOUNT_CEILING)):
+        attempts = await request.app.state.redis.incr(key)
+        await request.app.state.redis.expire(key, 60, nx=True)
+        if attempts > limit:
+            raise _too_many(request, username, attempts == limit + 1)
+
+
+async def _attempt(request: Request, username: str) -> None:
+    over = await mfa.attempt(request.app.state.redis, username, _address(request))
+    if over:
+        raise _too_many(request, username, over == 1)
 
 
 def _set_cookie(response: Response, name: str, token: str, ttl: int) -> None:
@@ -52,49 +90,101 @@ def _set_cookie(response: Response, name: str, token: str, ttl: int) -> None:
 
 
 async def _check_code(request: Request, username: str, code: Code) -> bool:
-    """Checks a TOTP or recovery code and saves the record state on success. Callers count failures."""
-    redis = request.app.state.redis
-    if not await mfa.attempt(redis, username):
-        raise HTTPException(429, "too many attempts")
-    stored = await mfa.load(redis, username)
-    if stored is None:
+    """Checks a TOTP or recovery code and spends it. Callers audit failures."""
+    store = request.app.state.store
+    await _attempt(request, username)
+    raw = accounts.get(store, username)["mfa"]
+    if raw is None:
         raise HTTPException(403, "second factor not enrolled")
+    stored = json.loads(raw)
     if code.code is not None:
         step = mfa.match_step(mfa.open_secret(stored["secret"]), code.code, stored["last_step"])
-        if step is None or not await mfa.claim(redis, username, f"step:{step}", 4 * mfa.STEP):
+        if step is None:
             return False
         stored["last_step"] = step
-    elif not (mfa.take_recovery(stored, code.recovery_code)
-              and await mfa.claim(redis, username, "recovery:" + mfa.hash_recovery(code.recovery_code))):
+    elif not mfa.take_recovery(stored, code.recovery_code):
         return False
-    await mfa.save(redis, username, stored)
-    await mfa.reset(redis, username)
+    if not accounts.save_mfa(store, username, json.dumps(stored), old=raw):
+        return False
+    await mfa.reset(request.app.state.redis, username, _address(request))
     return True
 
 
 @router.post("/auth/login", status_code=202)
 async def login(body: Login, request: Request, response: Response):
     redis, store, users = request.app.state.redis, request.app.state.store, request.app.state.users
-    # Address first: a blocked address must not go on using up other people's username allowance.
-    address = request.client.host if request.client else ""
-    await _limit(redis, keys.admin_login("ip", address), ADDRESS_LIMIT)
-    await _limit(redis, keys.admin_login("user", body.username), LOGIN_LIMIT)
-    user = await check_password(users, body.username, body.password)
+    await _limit_login(request, body.username)
+    version = accounts.get(store, body.username)["version"]  # read before the slow hash check
+    user = await check_password(users, store, body.username, body.password)
     if user is None:
         known = users.get(body.username)  # an unknown username belongs to no company's log
         if known:
             store.audit(known["company"], "unknown", "auth.login_failed", f"user:{body.username}", "")
         raise HTTPException(401, "username or password is wrong")
-    enrolled = await mfa.load(redis, body.username) is not None
-    state = "verify" if enrolled else "enroll"
-    token = await create_pending(redis, body.username, user["company"], user["role"], state, request.app.state.boot)
+    account = accounts.get(store, body.username)
+    state = "password" if account["must_change"] else "verify" if account["mfa"] else "enroll"
+    token = await create_pending(redis, body.username, user["company"], user["role"], state, version)
     _set_cookie(response, PENDING_COOKIE, token, PENDING_TTL)
     return {"next": state}
 
 
+def _check_new_password(username: str, new: str, old_matches: bool) -> None:
+    if len(new) < MIN_PASSWORD or new.lower() == username.lower() or old_matches:
+        raise HTTPException(422, PASSWORD_RULE)
+
+
+@router.post("/auth/password")
+async def password(body: NewPassword, request: Request):
+    """Signed in: {current_password, new_password} after a fresh code. First sign-in: {new_password, setup_code}."""
+    if body.current_password is not None:
+        return await _change_password(body, request)
+    return await _first_password(body, request)
+
+
+async def _first_password(body: NewPassword, request: Request) -> dict:
+    redis, store, users = request.app.state.redis, request.app.state.store, request.app.state.users
+    token, pending = await load_pending(request)
+    if pending["state"] != "password":
+        raise HTTPException(403, "password change not required")
+    username = pending["username"]
+    await _attempt(request, username)
+    # The setup code arrives apart from the password, so a seen password alone cannot claim the account.
+    wanted = accounts.get(store, username)["setup_hash"] or users[username]["setup"]
+    if not wanted or accounts.hash_code(body.setup_code or "") != wanted:
+        return await _wrong(request, token, pending, "setup code is wrong")
+    old = await check_password(users, store, username, body.new_password)
+    _check_new_password(username, body.new_password, old is not None)
+    hashed = await new_hash(body.new_password)
+    if not accounts.set_password(store, username, hashed, pending["acct_version"]):
+        raise HTTPException(401, "sign in again")
+    await mfa.reset(redis, username, _address(request))
+    store.audit(pending["company"], username, "auth.password_changed", f"user:{username}", "")
+    pending["acct_version"] += 1
+    pending["state"] = "enroll"  # a new or reset account has no second factor
+    await save_pending(redis, token, pending)
+    return {"next": "enroll"}
+
+
+async def _change_password(body: NewPassword, request: Request) -> Response:
+    store, users = request.app.state.store, request.app.state.users
+    user = await require_step_up(request, await require_user(request))
+    await _limit_login(request, user.username)  # the current password can be guessed here too
+    version = request.state.session["acct_version"]
+    if await check_password(users, store, user.username, body.current_password) is None:
+        store.audit(user.company, user.username, "auth.password_change_failed", f"user:{user.username}", "")
+        raise HTTPException(403, "current password is wrong")
+    _check_new_password(user.username, body.new_password, body.new_password == body.current_password)
+    if not accounts.set_password(store, user.username, await new_hash(body.new_password), version):
+        raise HTTPException(401, "unauthorized")
+    await delete_session(request.app.state.redis, request.cookies[COOKIE])  # every other session is void too
+    store.audit(user.company, user.username, "auth.password_changed", f"user:{user.username}", "")
+    response = Response(status_code=204)
+    response.delete_cookie(COOKIE, path="/", secure=True, httponly=True, samesite="strict")
+    return response
+
+
 @router.post("/auth/mfa/enroll")
-async def enroll_start(request: Request, response: Response):
-    response.headers["Cache-Control"] = "no-store"
+async def enroll_start(request: Request):
     token, pending = await load_pending(request)
     if pending["state"] != "enroll":
         raise HTTPException(403, "enrolment not required")
@@ -110,20 +200,19 @@ async def enroll_confirm(body: Code, request: Request, response: Response):
     token, pending = await load_pending(request)
     if pending["state"] != "enroll" or "secret" not in pending:
         raise HTTPException(403, "enrolment not started")
-    if not await mfa.attempt(redis, pending["username"]):
-        raise HTTPException(429, "too many attempts")
-    secret = mfa.open_secret(pending["secret"])
-    step = mfa.match_step(secret, body.code, last_step=-1)
+    username = pending["username"]
+    await _attempt(request, username)
+    step = mfa.match_step(mfa.open_secret(pending["secret"]), body.code, last_step=-1)
     if step is None:
         return await _wrong(request, token, pending)
     recovery = mfa.new_recovery_codes()
     record = {"secret": pending["secret"], "last_step": step,
               "recovery": [mfa.hash_recovery(c) for c in recovery]}
-    if not await mfa.save(redis, pending["username"], record, new=True):
+    if not accounts.save_mfa(store, username, json.dumps(record), old=None):
         await drop_pending(redis, token)  # another sign-in enrolled first: never overwrite it
         raise HTTPException(401, "sign in again")
-    await mfa.reset(redis, pending["username"])
-    store.audit(pending["company"], pending["username"], "auth.mfa_enrolled", f"user:{pending['username']}", "")
+    await mfa.reset(redis, username, _address(request))
+    store.audit(pending["company"], username, "auth.mfa_enrolled", f"user:{username}", "")
     await drop_pending(redis, token)
     return await _finish(request, response, pending, recovery)
 
@@ -142,7 +231,7 @@ async def verify(body: Code, request: Request, response: Response):
     return await _finish(request, response, pending, None)
 
 
-async def _wrong(request: Request, token: str, pending: dict):
+async def _wrong(request: Request, token: str, pending: dict, message: str = "code is wrong"):
     redis = request.app.state.redis
     request.app.state.store.audit(pending["company"], pending["username"], "auth.mfa_failed",
                                   f"user:{pending['username']}", "")
@@ -151,17 +240,16 @@ async def _wrong(request: Request, token: str, pending: dict):
         await drop_pending(redis, token)  # the user must start again from the password
     else:
         await save_pending(redis, token, pending)
-    raise HTTPException(401, "code is wrong")
+    raise HTTPException(401, message)
 
 
 async def _finish(request: Request, response: Response, pending: dict, recovery: Optional[list[str]]) -> dict:
     redis, store = request.app.state.redis, request.app.state.store
     username = pending["username"]
-    session = await create_session(redis, pending, username, request.app.state.boot)
+    session = await create_session(redis, pending)
     store.audit(pending["company"], username, "auth.login", f"user:{username}", "")
     _set_cookie(response, COOKIE, session["token"], SESSION_TTL)
     response.delete_cookie(PENDING_COOKIE, path="/", secure=True, httponly=True, samesite="strict")
-    response.headers["Cache-Control"] = "no-store"
     body = _body(session["record"])
     if recovery is not None:
         body["recovery_codes"] = recovery  # shown once, never returned again

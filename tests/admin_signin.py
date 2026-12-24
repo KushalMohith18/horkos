@@ -3,8 +3,7 @@ import time
 
 from cryptography.fernet import Fernet
 
-from admin import mfa
-from common import keys
+from admin import accounts, mfa
 
 LOGIN = "/admin/v1/auth/login"
 MFA = "/admin/v1/auth/mfa"
@@ -16,11 +15,16 @@ def use_mfa_key(monkeypatch, tmp_path):
 
 
 async def sign_in(client, username, password):
-    """The session response, or the refused login response. Re-enrols each time so no code is ever replayed."""
-    await client._transport.app.state.redis.delete(keys.admin_mfa(username))
+    """The session response, or the refused login response. Starts from a new account every time."""
+    state = client._transport.app.state
+    state.store.conn.execute("DELETE FROM accounts WHERE username = ?", (username,))
     r = await client.post(LOGIN, json={"username": username, "password": password})
     if r.status_code != 202:
         return r
+    state.users[username]["setup"] = accounts.hash_code("test-setup-code")
+    r = await client.post("/admin/v1/auth/password",
+                          json={"new_password": "a-new-test-password", "setup_code": "test-setup-code"})
+    assert r.json() == {"next": "enroll"}, r.text
     secret = (await client.post(MFA + "/enroll")).json()["secret"]
     code = mfa._code(secret, int(time.time()) // mfa.STEP)
     return await client.post(MFA + "/enroll/confirm", json={"code": code})

@@ -184,7 +184,8 @@ async def test_login_failed_login_and_logout_are_audited(app):
         await sign_in(c, "acme-admin", "wrong-pass")
         await sign_in(c, "acme-admin")
         assert (await c.post(f"{API}/auth/logout")).status_code == 204
-    assert actions(app.state.store) == ["auth.logout", "auth.login", "auth.mfa_enrolled", "auth.login_failed"]
+    assert actions(app.state.store) == ["auth.logout", "auth.login", "auth.mfa_enrolled",
+                                        "auth.password_changed", "auth.login_failed"]
     assert actions(app.state.store, "globex") == []
 
 
@@ -242,8 +243,8 @@ async def test_admin_keys_come_from_common_keys(app, redis):
         await sign_in(c, "acme-admin")
     found = sorted([k async for k in redis.scan_iter("h:admin:*")])
     assert keys.admin_login("user", "acme-admin") in found and keys.admin_login("ip", "127.0.0.1") in found
-    assert keys.admin_mfa("acme-admin") in found
-    assert len(found) == 4
+    assert keys.admin_login("userip", "acme-admin|127.0.0.1") in found
+    assert len(found) == 4  # three login counters and the session; no account state lives in Redis
 
 
 # 12

@@ -7,15 +7,20 @@ import httpx
 import pytest
 from cryptography.fernet import Fernet
 from fastapi import Depends
+from fastapi.routing import APIRoute
 
-from admin import auth, mfa
+from admin import accounts, auth, mfa, reset_account
 from admin.app import create_app
 from common import init_secrets, keys
 
 USERS = [
-    {"username": "acme-admin", "company": "acme", "role": "admin", "password": "pw-admin-1"},
-    {"username": "acme-viewer", "company": "acme", "role": "viewer", "password": "pw-viewer-1"},
+    {"username": "acme-admin", "company": "acme", "role": "admin", "password": "pw-admin-1", "setup_code": "setup-a"},
+    {"username": "acme-viewer", "company": "acme", "role": "viewer", "password": "pw-viewer-1",
+     "setup_code": "setup-v"},
 ]
+SEEDED = {u["username"]: u["password"] for u in USERS}
+SETUP = {u["username"]: u["setup_code"] for u in USERS}
+PW = {"acme-admin": "admin-password-new-1", "acme-viewer": "viewer-password-new-1"}
 P = "/admin/v1"
 
 
@@ -71,10 +76,15 @@ async def login(client, username, password):
     return await client.post(P + "/auth/login", json={"username": username, "password": password})
 
 
-async def enrol(client, clock, username="acme-admin", password=None):
-    """First sign-in: password, TOTP enrolment, then a session. Returns (secret, confirm response)."""
-    password = password or {"acme-admin": "pw-admin-1", "acme-viewer": "pw-viewer-1"}[username]
-    assert (await login(client, username, password)).json() == {"next": "enroll"}
+async def first_password(client, username="acme-admin"):
+    assert (await login(client, username, SEEDED[username])).json() == {"next": "password"}
+    r = await client.post(P + "/auth/password", json={"new_password": PW[username], "setup_code": SETUP[username]})
+    assert r.json() == {"next": "enroll"}, r.text
+
+
+async def enrol(client, clock, username="acme-admin"):
+    """First sign-in: seeded password, new password, TOTP enrolment, then a session. Returns (secret, response)."""
+    await first_password(client, username)
     secret = (await client.post(P + "/auth/mfa/enroll")).json()["secret"]
     r = await client.post(P + "/auth/mfa/enroll/confirm", json={"code": _code(secret, clock)})
     assert r.status_code == 200, r.text
@@ -94,7 +104,7 @@ async def test_no_session_is_401(admin_client):
 
 async def test_password_alone_gives_no_access(admin_client):
     r = await login(admin_client, "acme-admin", "pw-admin-1")
-    assert r.status_code == 202 and r.json() == {"next": "enroll"}
+    assert r.status_code == 202 and r.json() == {"next": "password"}
     assert "csrf_token" not in r.text
     assert "__Host-horkos_session" not in str(r.headers.get_list("set-cookie"))
     assert (await admin_client.get(P + "/auth/me")).status_code == 401
@@ -104,6 +114,7 @@ async def test_password_alone_gives_no_access(admin_client):
 async def test_pending_cookie_is_not_a_session(admin_client):
     await login(admin_client, "acme-admin", "pw-admin-1")
     assert (await admin_client.post(P + "/auth/mfa/verify", json={"code": "123456"})).status_code == 403
+    assert (await admin_client.post(P + "/auth/mfa/enroll")).status_code == 403  # password change comes first
     assert (await admin_client.get(P + "/auth/me")).status_code == 401
 
 
@@ -119,7 +130,7 @@ async def test_enrolment_sets_host_cookie_and_returns_recovery_codes_once(admin_
 
 async def test_secret_is_encrypted_at_rest_and_not_returned_after_enrolment(admin_client, clock, redis_store):
     secret, r = await enrol(admin_client, clock)
-    stored = await redis_store.get(keys.admin_mfa("acme-admin"))
+    stored = accounts.get(admin_client._transport.app.state.store, "acme-admin")["mfa"]
     assert secret not in stored and secret not in r.text
     assert secret not in (await admin_client.get(P + "/auth/me")).text
 
@@ -147,13 +158,13 @@ async def test_login_is_rate_limited_per_username(admin_client):
 async def test_replayed_code_is_refused(admin_client, clock):
     secret, _ = await enrol(admin_client, clock)
     code = _code(secret, clock)  # the step used at enrolment
-    assert (await login(admin_client, "acme-admin", "pw-admin-1")).json() == {"next": "verify"}
+    assert (await login(admin_client, "acme-admin", PW["acme-admin"])).json() == {"next": "verify"}
     assert (await admin_client.post(P + "/auth/mfa/verify", json={"code": code})).status_code == 401
 
 
 async def test_code_outside_drift_window_is_refused(admin_client, clock):
     secret, _ = await enrol(admin_client, clock)
-    assert (await login(admin_client, "acme-admin", "pw-admin-1")).json() == {"next": "verify"}
+    assert (await login(admin_client, "acme-admin", PW["acme-admin"])).json() == {"next": "verify"}
     clock.now += 5 * mfa.STEP
     assert (await admin_client.post(P + "/auth/mfa/verify",
                                     json={"code": _code(secret, clock, -4)})).status_code == 401
@@ -162,12 +173,12 @@ async def test_code_outside_drift_window_is_refused(admin_client, clock):
 async def test_recovery_code_is_single_use(admin_client, clock):
     _, r = await enrol(admin_client, clock)
     recovery = r.json()["recovery_codes"][0]
-    assert (await login(admin_client, "acme-admin", "pw-admin-1")).json() == {"next": "verify"}
+    assert (await login(admin_client, "acme-admin", PW["acme-admin"])).json() == {"next": "verify"}
     ok = await admin_client.post(P + "/auth/mfa/verify", json={"recovery_code": recovery})
     assert ok.status_code == 200
     assert (await admin_client.post(P + "/auth/logout", headers={"X-CSRF-Token": ok.json()["csrf_token"]})
             ).status_code == 204
-    assert (await login(admin_client, "acme-admin", "pw-admin-1")).json() == {"next": "verify"}
+    assert (await login(admin_client, "acme-admin", PW["acme-admin"])).json() == {"next": "verify"}
     again = await admin_client.post(P + "/auth/mfa/verify", json={"recovery_code": recovery})
     assert again.status_code == 401
 
@@ -175,12 +186,12 @@ async def test_recovery_code_is_single_use(admin_client, clock):
 async def test_wrong_codes_drop_the_sign_in_and_lock_the_account(admin_client, clock):
     secret, _ = await enrol(admin_client, clock)
     for _ in range(2):
-        assert (await login(admin_client, "acme-admin", "pw-admin-1")).json() == {"next": "verify"}
+        assert (await login(admin_client, "acme-admin", PW["acme-admin"])).json() == {"next": "verify"}
         for _ in range(mfa.MAX_WRONG):
             assert (await admin_client.post(P + "/auth/mfa/verify", json={"code": "000000"})).status_code == 401
     # the sign-in was dropped after MAX_WRONG, and the account is now locked for everyone
     assert (await admin_client.post(P + "/auth/mfa/verify", json={"code": "000000"})).status_code == 401
-    assert (await login(admin_client, "acme-admin", "pw-admin-1")).json() == {"next": "verify"}
+    assert (await login(admin_client, "acme-admin", PW["acme-admin"])).json() == {"next": "verify"}
     clock.now += mfa.STEP
     r = await admin_client.post(P + "/auth/mfa/verify", json={"code": _code(secret, clock)})
     assert r.status_code == 429
@@ -222,7 +233,7 @@ async def test_session_is_refreshed_by_activity_until_8_hours(admin_client, cloc
 
 async def test_bumping_account_session_version_voids_sessions(admin_client, clock, redis_store):
     await enrol(admin_client, clock)
-    await auth.bump_session_version(redis_store, "acme-admin")
+    auth.bump_session_version(admin_client._transport.app.state.store, "acme-admin")
     assert (await admin_client.get(P + "/auth/me")).status_code == 401
 
 
@@ -271,7 +282,7 @@ def test_invalid_role_fails_closed():
 
 async def test_concurrent_use_of_one_code_creates_one_session(admin_client, clock):
     secret, _ = await enrol(admin_client, clock)
-    await login(admin_client, "acme-admin", "pw-admin-1")
+    await login(admin_client, "acme-admin", PW["acme-admin"])
     clock.now += mfa.STEP
     body = {"code": _code(secret, clock)}
     replies = await asyncio.gather(*(admin_client.post(P + "/auth/mfa/verify", json=body) for _ in range(5)))
@@ -280,24 +291,25 @@ async def test_concurrent_use_of_one_code_creates_one_session(admin_client, cloc
 
 async def test_parallel_guesses_cannot_pass_the_account_limit(admin_client, clock):
     await enrol(admin_client, clock)
-    await login(admin_client, "acme-admin", "pw-admin-1")
+    await login(admin_client, "acme-admin", PW["acme-admin"])
     replies = await asyncio.gather(*(admin_client.post(P + "/auth/mfa/verify", json={"code": "000000"})
                                      for _ in range(30)))
     assert [r.status_code for r in replies].count(401) <= mfa.LOCK_AFTER
 
 
-async def test_second_enrolment_cannot_overwrite_the_first(admin_client, clock, redis_store):
-    await login(admin_client, "acme-admin", "pw-admin-1")
+async def test_second_enrolment_cannot_overwrite_the_first(admin_client, clock):
+    await first_password(admin_client)
     secret = (await admin_client.post(P + "/auth/mfa/enroll")).json()["secret"]
-    await redis_store.set(keys.admin_mfa("acme-admin"), "enrolled by another sign-in")
+    store = admin_client._transport.app.state.store
+    assert accounts.save_mfa(store, "acme-admin", "enrolled by another sign-in", old=None)
     r = await admin_client.post(P + "/auth/mfa/enroll/confirm", json={"code": _code(secret, clock)})
     assert r.status_code == 401
-    assert await redis_store.get(keys.admin_mfa("acme-admin")) == "enrolled by another sign-in"
+    assert accounts.get(store, "acme-admin")["mfa"] == "enrolled by another sign-in"
 
 
-async def test_pending_sign_in_is_void_after_a_restart(admin_client):
-    await login(admin_client, "acme-admin", "pw-admin-1")
-    admin_client._transport.app.state.boot = "another-process"
+async def test_pending_sign_in_is_void_once_the_account_is_removed(admin_client):
+    await first_password(admin_client)
+    del admin_client._transport.app.state.users["acme-admin"]
     assert (await admin_client.post(P + "/auth/mfa/enroll")).status_code == 401
 
 
@@ -313,3 +325,199 @@ async def test_unblock_needs_a_fresh_code(admin_client, clock, path):
     clock.now += mfa.FRESH_SECONDS + 1
     r = await admin_client.post(P + path, json={"reason": "r"}, headers={"X-CSRF-Token": csrf})
     assert r.status_code == 403 and r.json() == {"error": "fresh code required"}
+
+
+# Forced password change, setup code, change of password
+
+def actions(client):
+    return [r["action"] for r in client._transport.app.state.store.audit_list("acme", None, 200)]
+
+
+@pytest.mark.parametrize("new", ["short-one", "pw-admin-1", "x" * 11])
+async def test_first_password_change_enforces_the_rule(admin_client, new):
+    await login(admin_client, "acme-admin", "pw-admin-1")
+    r = await admin_client.post(P + "/auth/password", json={"new_password": new, "setup_code": "setup-a"})
+    assert r.status_code == 422 and "at least 12" in r.json()["error"]
+
+
+@pytest.mark.parametrize("code", [None, "setup-v", "wrong"])
+async def test_password_alone_cannot_claim_a_new_account(admin_client, code):
+    await login(admin_client, "acme-admin", "pw-admin-1")
+    r = await admin_client.post(P + "/auth/password",
+                                json={"new_password": PW["acme-admin"], "setup_code": code})
+    assert r.status_code == 401 and r.json() == {"error": "setup code is wrong"}
+    assert (await admin_client.post(P + "/auth/mfa/enroll")).status_code == 403
+    assert accounts.get(admin_client._transport.app.state.store, "acme-admin")["password_hash"] is None
+    assert "auth.mfa_failed" in actions(admin_client)
+
+
+async def test_account_without_a_setup_code_cannot_be_claimed(admin_client):
+    admin_client._transport.app.state.users["acme-admin"]["setup"] = None
+    await login(admin_client, "acme-admin", "pw-admin-1")
+    r = await admin_client.post(P + "/auth/password", json={"new_password": PW["acme-admin"], "setup_code": ""})
+    assert r.status_code == 401
+
+
+async def test_seeded_password_stops_working_and_only_one_pending_sign_in_can_set_one(admin_client):
+    await login(admin_client, "acme-admin", "pw-admin-1")
+    stale = admin_client.cookies.get("__Host-horkos_pending")
+    await first_password(admin_client)
+    admin_client.cookies.set("__Host-horkos_pending", stale)
+    r = await admin_client.post(P + "/auth/password", json={"new_password": "another-password", "setup_code": "setup-a"})
+    assert r.status_code == 401
+    assert (await login(admin_client, "acme-admin", "pw-admin-1")).status_code == 401
+    assert (await login(admin_client, "acme-admin", PW["acme-admin"])).status_code == 202
+
+
+async def test_signed_in_password_change_needs_csrf_a_fresh_code_and_the_current_password(admin_client, clock):
+    _, r = await enrol(admin_client, clock)
+    csrf = {"X-CSRF-Token": r.json()["csrf_token"]}
+    body = {"current_password": PW["acme-admin"], "new_password": "a-third-password"}
+    assert (await admin_client.post(P + "/auth/password", json=body)).status_code == 403
+    wrong = dict(body, current_password="not-the-password")
+    assert (await admin_client.post(P + "/auth/password", json=wrong, headers=csrf)).status_code == 403
+    clock.now += mfa.FRESH_SECONDS + 1
+    stale = await admin_client.post(P + "/auth/password", json=body, headers=csrf)
+    assert stale.json() == {"error": "fresh code required"}
+    assert accounts.get(admin_client._transport.app.state.store, "acme-admin")["version"] == 1
+
+
+async def test_password_change_ends_every_session(admin_client, clock):
+    _, r = await enrol(admin_client, clock)
+    cookie = admin_client.cookies.get("__Host-horkos_session")
+    body = {"current_password": PW["acme-admin"], "new_password": "a-third-password"}
+    r = await admin_client.post(P + "/auth/password", json=body, headers={"X-CSRF-Token": r.json()["csrf_token"]})
+    assert r.status_code == 204
+    admin_client.cookies.set("__Host-horkos_session", cookie)
+    assert (await admin_client.get(P + "/auth/me")).status_code == 401
+    assert (await login(admin_client, "acme-admin", "a-third-password")).json() == {"next": "verify"}
+
+
+# Reset and durability
+
+async def test_operator_reset_forces_new_password_and_second_factor(admin_client, clock):
+    await enrol(admin_client, clock)
+    state = admin_client._transport.app.state
+    password, setup_code = reset_account.reset(state.store, state.users, "acme-admin")
+    assert (await admin_client.get(P + "/auth/me")).status_code == 401
+    assert (await login(admin_client, "acme-admin", PW["acme-admin"])).status_code == 401
+    assert (await login(admin_client, "acme-admin", password)).json() == {"next": "password"}
+    new = {"new_password": "after-the-reset-1", "setup_code": "setup-a"}  # the seeded code is no longer accepted
+    assert (await admin_client.post(P + "/auth/password", json=new)).status_code == 401
+    r = await admin_client.post(P + "/auth/password", json=dict(new, setup_code=setup_code))
+    assert r.json() == {"next": "enroll"}
+    assert "account.reset" in actions(admin_client)
+    assert password not in str(state.store.audit_list("acme", None, 200))
+    with pytest.raises(ValueError):
+        reset_account.reset(state.store, state.users, "nobody")
+
+
+async def test_losing_redis_does_not_reopen_enrolment(admin_client, clock, redis_store):
+    await enrol(admin_client, clock)
+    await redis_store.flushall()
+    assert (await login(admin_client, "acme-admin", "pw-admin-1")).status_code == 401
+    assert (await login(admin_client, "acme-admin", PW["acme-admin"])).json() == {"next": "verify"}
+    assert (await admin_client.post(P + "/auth/mfa/enroll")).status_code == 403
+
+
+# Limits and audit of refusals
+
+def client_from(client, address):
+    return httpx.AsyncClient(transport=httpx.ASGITransport(app=client._transport.app, client=(address, 1)),
+                             base_url="https://admin.test")
+
+
+async def test_one_address_cannot_lock_an_account_for_others(admin_client, clock):
+    secret, _ = await enrol(admin_client, clock)
+    async with client_from(admin_client, "10.0.0.9") as attacker:
+        statuses = []
+        for _ in range(3):
+            await login(attacker, "acme-admin", PW["acme-admin"])
+            statuses += [(await attacker.post(P + "/auth/mfa/verify", json={"code": "000000"})).status_code
+                         for _ in range(mfa.MAX_WRONG)]
+        assert 429 in statuses
+    r = await verify_login(admin_client, clock, secret, "acme-admin", PW["acme-admin"])
+    assert r.status_code == 200
+    assert actions(admin_client).count("auth.rate_limited") == 1
+
+
+async def test_guessing_from_many_addresses_stops_at_the_account_ceiling(admin_client, clock):
+    await enrol(admin_client, clock)
+    seen = []
+    for i in range(8):
+        async with client_from(admin_client, f"10.0.1.{i}") as c:
+            await login(c, "acme-admin", PW["acme-admin"])
+            seen += [(await c.post(P + "/auth/mfa/verify", json={"code": "000000"})).status_code
+                     for _ in range(mfa.MAX_WRONG)]
+    assert seen.count(401) <= mfa.ACCOUNT_CEILING and seen[-1] == 429
+
+
+async def test_login_limit_is_per_address_with_a_higher_account_ceiling(admin_client):
+    async with client_from(admin_client, "10.0.0.9") as attacker:
+        for _ in range(5):
+            await login(attacker, "acme-admin", "bad-password")
+        assert (await login(attacker, "acme-admin", "bad-password")).status_code == 429
+        assert (await login(attacker, "acme-admin", "bad-password")).status_code == 429
+    assert (await login(admin_client, "acme-admin", "pw-admin-1")).status_code == 202
+    assert actions(admin_client).count("auth.rate_limited") == 1  # once per window, however many refusals
+    statuses = []
+    for i in range(10):
+        async with client_from(admin_client, f"10.0.2.{i}") as c:
+            statuses += [(await login(c, "acme-admin", "bad-password")).status_code for _ in range(4)]
+    assert statuses[-1] == 429
+
+
+async def test_refused_step_up_is_audited(admin_client, clock):
+    _, r = await enrol(admin_client, clock)
+    clock.now += mfa.FRESH_SECONDS + 1
+    await admin_client.post(P + "/_test_sensitive", headers={"X-CSRF-Token": r.json()["csrf_token"]})
+    row = admin_client._transport.app.state.store.audit_list("acme", None, 1)[0]
+    assert (row["actor"], row["action"], row["target"]) == \
+        ("acme-admin", "auth.step_up_required", f"path:{P}/_test_sensitive")
+
+
+# Browser hardening and step-up coverage
+
+async def test_every_response_is_no_store_with_hsts(admin_client, clock):
+    for r in (await admin_client.get("/health"), await admin_client.get(P + "/auth/me"),
+              (await enrol(admin_client, clock))[1]):
+        assert r.headers["cache-control"] == "no-store"
+        assert r.headers["strict-transport-security"].startswith("max-age=")
+
+
+@pytest.mark.parametrize("origin,status", [(None, 202), ("https://admin.test", 202),
+                                           ("https://evil.test", 403), ("null", 403)])
+async def test_writes_from_another_origin_are_refused(admin_client, origin, status):
+    r = await admin_client.post(P + "/auth/login", json={"username": "acme-admin", "password": "pw-admin-1"},
+                                headers={"Origin": origin} if origin else {})
+    assert r.status_code == status
+
+
+# Admin writes that decision D13 does not list. A new write route must be added here or use require_step_up.
+NO_STEP_UP = {
+    "/auth/login", "/auth/mfa/enroll", "/auth/mfa/enroll/confirm", "/auth/mfa/verify", "/auth/step-up", "/auth/logout",
+    "/auth/password",  # checks inside, because the first-sign-in form has no session yet (tested above)
+    "/sessions/{ref}/revoke",  # ending a session only tightens
+    "/events/{event_id}/feedback", "/learning/train",  # the model only flags
+}
+
+
+def test_every_admin_write_needs_step_up_unless_listed(tmp_path, redis_store):
+    app = create_app(redis=redis_store, db_path=str(tmp_path / "r.db"), users=USERS)
+
+    def calls(dependant):
+        yield dependant.call
+        for sub in dependant.dependencies:
+            yield from calls(sub)
+
+    def routes(found_routes):
+        for route in found_routes:
+            if isinstance(route, APIRoute):
+                yield route
+            elif hasattr(route, "original_router"):  # an included router
+                yield from routes(route.original_router.routes)
+
+    found = {r.path.removeprefix(P): auth.require_step_up in set(calls(r.dependant))
+             for r in routes(app.routes) if r.methods - {"GET", "HEAD", "OPTIONS"}}
+    assert NO_STEP_UP <= set(found), "stale exemption"
+    assert {path for path, guarded in found.items() if not guarded} == NO_STEP_UP

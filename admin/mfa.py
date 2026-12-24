@@ -1,7 +1,7 @@
 """TOTP (RFC 6238), single-use recovery codes and attempt limits for dashboard sign-in.
 
-The TOTP secret is stored encrypted with the Fernet key in the secret file admin_mfa_key, never in plain text
-and never in the database. Codes, secrets and recovery codes are never logged or returned after enrolment.
+The TOTP secret is stored in the admin database, encrypted with the Fernet key in the secret file admin_mfa_key,
+which is kept outside the database. It is never stored in plain text. Codes, secrets and recovery codes are never logged or returned after enrolment.
 """
 import base64
 import hashlib
@@ -22,7 +22,8 @@ DIGITS = 6
 WINDOW = 1  # steps either side, for clock drift
 RECOVERY_COUNT = 10
 MAX_WRONG = 5  # wrong codes per sign-in before it is dropped
-LOCK_AFTER = 10  # wrong codes per account before the account is locked for LOCK_TTL
+LOCK_AFTER = 10  # wrong codes per account from one address before it is locked out for LOCK_TTL
+ACCOUNT_CEILING = 30  # wrong codes per account from all addresses in LOCK_TTL
 LOCK_TTL = 15 * 60
 FRESH_SECONDS = 5 * 60  # a code this recent is needed for the actions in step-up
 
@@ -87,28 +88,20 @@ def take_recovery(record: dict, code: object) -> bool:
     return False
 
 
-async def load(redis, username: str) -> Optional[dict]:
-    raw = await redis.get(keys.admin_mfa(username))
-    return json.loads(raw) if raw else None
+async def attempt(redis, username: str, address: str) -> Optional[int]:
+    """Counted before the code is checked, so parallel guesses cannot pass the limit. Success calls reset.
+
+    Returns None if the guess may be checked, otherwise how far over the limit this one is (1 is the first).
+    The address limit comes first, so one blocked address cannot use up the account's allowance.
+    """
+    for key, limit in ((keys.admin_login("mfa_addr", f"{username}|{address}"), LOCK_AFTER),
+                       (keys.admin_login("mfa", username), ACCOUNT_CEILING)):
+        count = await redis.incr(key)
+        await redis.expire(key, LOCK_TTL, nx=True)
+        if count > limit:
+            return count - limit
+    return None
 
 
-async def save(redis, username: str, record: dict, new: bool = False) -> bool:
-    """new: first enrolment, refused if the account already has a second factor."""
-    return bool(await redis.set(keys.admin_mfa(username), json.dumps(record), nx=new))
-
-
-async def claim(redis, username: str, what: str, ttl: Optional[int] = None) -> bool:
-    """Atomic single use: of two requests carrying the same code, only one gets True."""
-    return bool(await redis.set(keys.admin_mfa_used(username, what), "1", nx=True, ex=ttl))
-
-
-async def attempt(redis, username: str) -> bool:
-    """Counted before the code is checked, so parallel guesses cannot pass the limit. Success calls reset."""
-    key = keys.admin_login("mfa", username)
-    count = await redis.incr(key)
-    await redis.expire(key, LOCK_TTL, nx=True)
-    return count <= LOCK_AFTER
-
-
-async def reset(redis, username: str) -> None:
-    await redis.delete(keys.admin_login("mfa", username))
+async def reset(redis, username: str, address: str) -> None:
+    await redis.delete(keys.admin_login("mfa", username), keys.admin_login("mfa_addr", f"{username}|{address}"))
