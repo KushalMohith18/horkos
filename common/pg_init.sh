@@ -14,4 +14,4 @@ for pair in horkos_gateway:pg_gateway_password horkos_record_writer:pg_writer_pa
 ALTER ROLE $role LOGIN PASSWORD '$pw';"
 done
 # The statements go in on stdin, never argv, and are kept out of the server log. -1 makes the three logins all or nothing.
-printf '%s\n' "$stmts" | psql -q -1 -v ON_ERROR_STOP=1 --username "${POSTGRES_USER:-postgres}" --dbname "${POSTGRES_DB:-horkos}"
+printf '%s\n' "$stmts" | psql -q -1 -f - -v ON_ERROR_STOP=1 --username "${POSTGRES_USER:-postgres}" --dbname "${POSTGRES_DB:-horkos}"

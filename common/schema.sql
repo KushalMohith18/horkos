@@ -182,11 +182,14 @@ BEGIN
   RETURN v_id;
 END $$;
 
--- A claim leaves 'claimed' once, for 'settled' or 'released'. Neither can be changed again, so a coupon or payment cannot be reused.
+-- 'settled' is final, so a used coupon or payment cannot be reused. 'released' may only go back to 'claimed' (a new attempt).
 CREATE OR REPLACE FUNCTION claims_check_state() RETURNS trigger LANGUAGE plpgsql AS $$
 BEGIN
-  IF OLD.state <> 'claimed' AND NEW.state <> OLD.state THEN
-    RAISE EXCEPTION 'claim state is final once it is %', OLD.state;
+  IF OLD.state = 'settled' AND NEW.state <> OLD.state THEN
+    RAISE EXCEPTION 'claim state is final once it is settled';
+  END IF;
+  IF OLD.state = 'released' AND NEW.state = 'settled' THEN
+    RAISE EXCEPTION 'a released claim must be claimed again before it is settled';
   END IF;
   RETURN NEW;
 END $$;

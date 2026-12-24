@@ -63,7 +63,7 @@ def server(tmp_path_factory):
         done = run([TOOLS["sh"], (ROOT / "common" / "pg_init.sh").as_posix()],
                    env={**env, "POSTGRES_DB": "horkos", "HORKOS_SECRET_DIR": secrets_dir.as_posix()})
         assert done.returncode == 0, done.stderr
-        psql.port, psql.secrets_dir = port, secrets_dir
+        psql.port, psql.secrets_dir, psql.env = port, secrets_dir, env
         yield psql
     finally:
         run([TOOLS["pg_ctl"], "-D", str(data), "-m", "immediate", "stop"])
@@ -152,12 +152,27 @@ def test_claim_state_is_final_once_settled(server):
            "claim state is final")
 
 
-def test_released_claim_cannot_be_claimed_again(server):
+def test_released_claim_can_be_claimed_again_but_not_settled_directly(server):
     ok(server("INSERT INTO claims (company, kind, reference, state) VALUES ('acme', 'coupon', 'r-1', 'claimed');",
               GATEWAY, "acme"))
     ok(server("UPDATE claims SET state = 'released' WHERE reference = 'r-1';", ADMIN, "acme"))
-    denied(server("UPDATE claims SET state = 'claimed' WHERE reference = 'r-1';", GATEWAY, "acme"),
-           "claim state is final")
+    denied(server("UPDATE claims SET state = 'settled' WHERE reference = 'r-1';", GATEWAY, "acme"),
+           "claimed again")
+    reclaim = "UPDATE claims SET state = 'claimed' WHERE reference = 'r-1' AND state = 'released' RETURNING state;"
+    assert ok(server(reclaim, GATEWAY, "acme")) == ["claimed"]
+    assert ok(server(reclaim, GATEWAY, "acme")) == []  # only one caller wins
+
+
+def test_failed_login_setup_changes_no_login(server, tmp_path):
+    init_secrets.main(tmp_path)  # new passwords; the last role is missing, so the third statement fails
+    ok(server("ALTER ROLE horkos_admin RENAME TO horkos_admin_away;"))
+    try:
+        done = run([TOOLS["sh"], (ROOT / "common" / "pg_init.sh").as_posix()],
+                   env={**server.env, "POSTGRES_DB": "horkos", "HORKOS_SECRET_DIR": (tmp_path / "postgres").as_posix()})
+        assert done.returncode != 0, done.stdout
+        ok(server("SELECT 1;", GATEWAY))  # still the old password
+    finally:
+        server("ALTER ROLE horkos_admin_away RENAME TO horkos_admin;")
 
 
 def test_writer_raises_count_and_nothing_else(server):
@@ -181,7 +196,8 @@ def test_audit_entry_must_name_actor_action_and_target(server):
 
 
 def test_db_connect_with_the_real_driver(server, monkeypatch):
-    pytest.importorskip("psycopg")
+    if not os.environ.get("HORKOS_REQUIRE_LIVE_DB"):
+        pytest.importorskip("psycopg")
     monkeypatch.setenv("PGHOST", "127.0.0.1")
     monkeypatch.setenv("PGPORT", str(server.port))
     monkeypatch.setenv("HORKOS_SECRETS_DIR", str(server.secrets_dir))
