@@ -1,9 +1,22 @@
 """Judging logic of the sealed-set runner, against a stub `call` (no network, no product code)."""
+import re
 from types import SimpleNamespace
 
 import pytest
 
 from traffic.holdout import run
+
+
+# The routes the real service has behind the gateway (demo_api). Anything else fails the test.
+ROUTES = """
+GET /products, GET /products/{id}, GET /me, PATCH /me, PUT /me/address, GET /me/cards,
+GET /users/{id}/profile, PATCH /users/{id}/profile, GET /orders, POST /orders, GET /orders/{id}, PATCH /orders/{id},
+DELETE /orders/{id}, GET /orders/{id}/export, POST /orders/{id}/share, POST /orders/{id}/confirm, POST /coupons/apply,
+GET /invoices, GET /invoices/{id}, GET /accounts, GET /accounts/{id}, POST /auth/login, POST /auth/otp,
+POST /auth/otp/resend, GET /test/otp/{id}, POST /checkout, POST /payments/{id}/pay, POST /webhooks/payment,
+GET /admin/orders, POST /admin/orders/{id}/refund, GET /admin/users, PATCH /admin/users/{id}/role, POST /admin/coupons
+"""
+ROUTE = re.compile("|".join(r.strip().replace("{id}", "[^/]+") for r in ROUTES.split(",")))
 
 
 class Stub:
@@ -24,6 +37,8 @@ class Stub:
         return status, answer
 
     def answer(self, method, path, body, token):
+        if not ROUTE.fullmatch(f"{method} {path}"):
+            raise AssertionError(f"the real service has no route {method} {path}")
         if path == "/auth/login":
             return 200, {"challenge_id": body["email"]}
         if path.startswith("/test/otp/"):
@@ -40,8 +55,6 @@ class Stub:
             if key in self.used:
                 return 403, None
             self.used.add(key)
-        if path == "/settings":
-            raise AssertionError("the gateway has no /settings route; mode is read from the admin API")
         return 200, {}
 
 
