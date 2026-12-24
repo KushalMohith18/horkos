@@ -168,6 +168,7 @@ def failed(result: dict) -> bool:
 
 def cli(name: str, run) -> int:
     """`python -m traffic.attacks.<name>`: one JSON line, exit 1 on error or harm."""
+    client.end_sessions_on_term()
     try:
         result = run()
     except Exception as exc:  # type only: messages could carry request data

@@ -166,3 +166,21 @@ def test_concurrent_first_attack_dashboard_calls_log_in_once(monkeypatch):
         clients = list(pool.map(lambda _: api.dashboard("acme-viewer"), range(8)))
     assert len(logins) == 1 and all(c is clients[0] for c in clients)
     _common.close_dashboards()
+
+
+def test_single_attack_command_ends_the_dashboard_session_on_sigterm(admin_app, monkeypatch):
+    monkeypatch.setattr(_common.Api, "_dashboards", {})
+    dashboards = []
+
+    def run():
+        dashboards.append(_common.Api().dashboard("acme-viewer"))
+        signal.raise_signal(signal.SIGTERM)
+
+    previous = signal.signal(signal.SIGTERM, signal.SIG_IGN)   # without the handler the signal is a no-op here
+    try:
+        with pytest.raises(SystemExit):
+            _common.cli("x", run)
+    finally:
+        signal.signal(signal.SIGTERM, previous)
+    _common.close_dashboards()   # what atexit does
+    assert _session_status(dashboards[0]) == 401
