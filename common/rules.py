@@ -17,6 +17,10 @@ class Creates(BaseModel):
     response_field: str = "id"
 
 
+# What a company may set on its own row (PATCH /access-rules). Every other field comes from the route table.
+COMPANY_FIELDS = ("roles", "admin_any_object", "rate_limit_per_min")
+
+
 class Rule(BaseModel):
     model_config = ConfigDict(extra="forbid")
 

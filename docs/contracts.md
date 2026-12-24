@@ -101,7 +101,7 @@ A refused client gets only 401, 403, 429 or 503 with {error, request_id}.
 
 ## 7. Reason codes
 `common/reasons.py` holds each code and its plain message:
-BAD_REQUEST, UNKNOWN_ROUTE, TOKEN_MISSING, TOKEN_INVALID, SESSION_REVOKED, USER_LOCKED, RATE_LIMITED, ROLE_DENIED,
+BAD_REQUEST, UNKNOWN_ROUTE, RULE_NOT_APPROVED, TOKEN_MISSING, TOKEN_INVALID, SESSION_REVOKED, USER_LOCKED, RATE_LIMITED, ROLE_DENIED,
 FORBIDDEN_FIELD, NOT_OWNER, OTHER_COMPANY, UNKNOWN_OWNER, RESPONSE_LEAK, ID_ENUMERATION, OTP_LOCKED,
 OTP_REQUEST_FLOOD, COUPON_REUSED, PAYMENT_MISSING, PAYMENT_INVALID, WEBHOOK_BAD_SIGNATURE, WEBHOOK_REPLAY,
 SEQUENCE_UNUSUAL, SEQUENCE_LOOP, CHECK_FAILED.
@@ -152,7 +152,9 @@ Never stored: tokens, OTPs, passwords, emails, bodies, raw paths.
 - Field ownership when a company row is merged onto the route row (`gateway/app.py` `load_company`):
   - From the company row: `roles`, `admin_any_object`, `approved`, and `rate_limit_per_min` (capped at the route value, never above it).
   - From the route row, always: `public`, `flow`, `object_refs`, `creates`, `sensitivity`, `prev_step`, `operation`, `method`, `path`.
-  - A missing company row, or one with `approved: false`, makes a non-public operation unknown: 403 in block mode, `would_block` in alert mode, where the remaining checks still run on the route row (owners are checked and recorded). Public operations use the route row.
+  - A missing company row, or one with `approved: false`, refuses a non-public operation with `RULE_NOT_APPROVED`: 403 in block mode, `would_block` in alert mode, where the remaining checks still run on the route row (owners are checked and recorded). A row whose `operation` differs counts as missing. Public operations use the route row.
+  - The company-editable list is `common.rules.COMPANY_FIELDS`. A company row may widen `roles` and `admin_any_object` for its own company only, so every write to it is company admin only and audited.
+  - Learning: a `would_block` event whose only reason is `RULE_NOT_APPROVED` passed every other check, so it counts as clean.
 
 ## 11. Admin API, `/admin/v1` (port 8081, same origin as dashboard, no CORS)
 Cookie `horkos_session` (HttpOnly, Secure, SameSite=Strict; browsers accept Secure on localhost). Writes need
@@ -171,7 +173,7 @@ no session is 401. Times are unix seconds. Errors: {error}.
 | POST /sessions/{session_ref}/revoke, /unblock; POST /users/{user_id}/unblock | {reason} -> 204 (admin) |
 | POST /specs | multipart `file` (max 1 MB, no remote $ref) -> {added:[],changed:[],removed:[]} (admin) |
 | GET /access-rules | {version, items:[row + {id:int, change}]} |
-| PATCH /access-rules/{id} | {version, roles?, sensitivity?, object_refs?, creates?, prev_step?, admin_any_object?, rate_limit_per_min?} -> row; 409 if stale |
+| PATCH /access-rules/{id} | {version, roles?, admin_any_object?, rate_limit_per_min?} -> row; company admin only, audited; 422 for any other field or a rate limit above the route value; 409 if stale |
 | POST /access-rules/approve | {version, ids:[int]} -> {applied:bool} |
 | POST /ownership/import | {objects:[{type,id,owner}], accounts:[{email,user_id}]} -> {imported,rejected:[{id,why}]}; company = session |
 | GET /learning; POST /learning/train | {status:"not_trained"/"training"/"ready", trained_at, data_hash, counts} |

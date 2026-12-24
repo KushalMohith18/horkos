@@ -5,6 +5,7 @@ from enum import Enum
 class Reason(str, Enum):
     BAD_REQUEST = "BAD_REQUEST"
     UNKNOWN_ROUTE = "UNKNOWN_ROUTE"
+    RULE_NOT_APPROVED = "RULE_NOT_APPROVED"
     TOKEN_MISSING = "TOKEN_MISSING"
     TOKEN_INVALID = "TOKEN_INVALID"
     SESSION_REVOKED = "SESSION_REVOKED"
@@ -32,6 +33,7 @@ class Reason(str, Enum):
 MESSAGES = {
     Reason.BAD_REQUEST: "The request was malformed or ambiguous.",
     Reason.UNKNOWN_ROUTE: "This route is not in the API specification.",
+    Reason.RULE_NOT_APPROVED: "This operation is not approved for your company yet.",
     Reason.TOKEN_MISSING: "No login token was sent.",
     Reason.TOKEN_INVALID: "The login token is forged, expired or not valid for this API.",
     Reason.SESSION_REVOKED: "This session was revoked.",
