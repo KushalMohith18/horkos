@@ -19,6 +19,7 @@ from cryptography.x509.oid import ExtendedKeyUsageOID, NameOID
 from common.seed import COMPANIES, USERS
 
 TLS_SERVERS = ["gateway", "demo_api", "admin"]  # each serves HTTPS with its own certificate
+KEY_OWNER_UID = 10001  # uid the service containers run as (Dockerfiles: useradd --uid 10001)
 
 # file -> directories that receive it (least privilege)
 LAYOUT = {
@@ -123,10 +124,21 @@ def _tls(base: Path) -> None:
             _write(key_path, _pem_key(key), private=True)
         _write(base / dir_ / "ca_cert.pem", ca_pem)
 
+    _write(base / "payment_fake" / "ca_cert.pem", ca_pem)  # verifies the gateway webhook endpoint, no key
     for svc in TLS_SERVERS:
         sans = [x509.DNSName(svc), x509.DNSName("localhost"), x509.IPAddress(ipaddress.ip_address("127.0.0.1"))]
         leaf(svc, svc, ExtendedKeyUsageOID.SERVER_AUTH, sans, "tls")
     leaf("gateway", "horkos-gateway-client", ExtendedKeyUsageOID.CLIENT_AUTH, None, "client")
+    _own_keys(base)
+
+
+def _own_keys(base: Path) -> None:
+    """Run as root (init container): each service's own keys go to its uid, mode stays 0600. The CA key stays root-only."""
+    if not hasattr(os, "geteuid") or os.geteuid() != 0:
+        return
+    for svc in TLS_SERVERS:
+        os.chown(base / svc / "tls_key.pem", KEY_OWNER_UID, -1)
+    os.chown(base / "gateway" / "client_key.pem", KEY_OWNER_UID, -1)
 
 
 def main(base: Path) -> None:

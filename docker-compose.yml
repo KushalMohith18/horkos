@@ -53,7 +53,7 @@ services:
   payment_fake:
     <<: *app
     build: { context: ., dockerfile: payment_fake/Dockerfile }
-    environment: { WEBHOOK_URL: "http://gateway:8000/webhooks/payment" }
+    environment: { WEBHOOK_URL: "https://gateway:8000/webhooks/payment" }
     volumes: ["./secrets/payment_fake:/run/horkos:ro"]
     networks: [internal]
     depends_on: { init: { condition: service_completed_successfully } }

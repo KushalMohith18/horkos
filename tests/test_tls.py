@@ -205,3 +205,49 @@ def test_gateway_upstream_presents_its_client_certificate():
 def test_plain_http_is_refused_on_tls_port(demo_tls_server):
     with pytest.raises(httpx.TransportError):
         httpx.get(f"http://127.0.0.1:{demo_tls_server}/", timeout=5)
+
+
+def test_payment_webhook_uses_https_and_no_plain_http_gateway_url():
+    # Gateway serves only HTTPS, so the webhook target must be https in both the default and the compose file.
+    app_text = (ROOT / "payment_fake" / "app.py").read_text()
+    compose = (ROOT / "docker-compose.yml").read_text()
+    assert "https://gateway:8000/webhooks/payment" in app_text
+    assert "https://gateway:8000/webhooks/payment" in compose
+    assert "http://gateway" not in app_text + compose
+
+
+@pytest.fixture
+def gateway_tls_port(tls_dir):
+    async def ok(scope, receive, send):
+        if scope["type"] == "http":
+            await send({"type": "http.response.start", "status": 200, "headers": []})
+            await send({"type": "http.response.body", "body": b"ok"})
+
+    port = _free_port()
+    config = uvicorn.Config(ok, host="127.0.0.1", port=port, log_level="warning", lifespan="off",
+                            ssl_keyfile=str(tls_dir / "gateway" / "tls_key.pem"),
+                            ssl_certfile=str(tls_dir / "gateway" / "tls_cert.pem"))
+    server = uvicorn.Server(config)
+    thread = threading.Thread(target=server.run, daemon=True)
+    thread.start()
+    deadline = time.time() + 10
+    while not server.started and time.time() < deadline:
+        time.sleep(0.05)
+    assert server.started
+    yield port
+    server.should_exit = True
+    thread.join(5)
+
+
+def test_payment_webhook_client_trusts_only_the_local_ca(tls_dir, gateway_tls_port, tmp_path, monkeypatch):
+    from payment_fake import app as payment_app
+    url = f"https://127.0.0.1:{gateway_tls_port}/webhooks/payment"
+    monkeypatch.setenv("HORKOS_SECRETS_DIR", str(tls_dir / "payment_fake"))
+    with httpx.Client(verify=payment_app._webhook_verify()) as c:
+        assert c.get(url).status_code == 200
+    other = tmp_path / "other-ca"
+    init_secrets.main(other)  # a different CA must be refused
+    monkeypatch.setenv("HORKOS_SECRETS_DIR", str(other / "payment_fake"))
+    with pytest.raises(httpx.TransportError):
+        with httpx.Client(verify=payment_app._webhook_verify()) as c:
+            c.get(url)
