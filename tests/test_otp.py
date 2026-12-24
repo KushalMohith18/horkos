@@ -305,3 +305,16 @@ async def test_resend_shares_the_room_with_logins_in_flight(gw, publish, redis):
     response = await client.post("/auth/otp/resend", json={"challenge_id": "c-1"})
     assert response.status_code == 429 and state["hits"] == 0
     assert await redis.get(keys.otp("resend", keys.digest(EMAIL))) is None
+
+
+async def test_lost_in_flight_reservation_frees_itself_within_a_minute(gw, publish, redis, monkeypatch):
+    client, state = gw
+    await publish(RULES, company="acme", mode="block")
+    await seed(redis, "c-1")
+    state["status"] = 401
+    async def lost_settle(*args):                           # a settle step that never ran (e.g. lost to a Redis error)
+        return None
+    monkeypatch.setattr("gateway.checks.otp._settle_login", lost_settle)
+    await client.post("/auth/login", json={"email": EMAIL, "password": "x"})
+    ttl = await redis.ttl(keys.otp("resend", f"pending:{keys.digest(EMAIL)}"))
+    assert 0 < ttl <= 60

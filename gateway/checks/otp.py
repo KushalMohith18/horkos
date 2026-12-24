@@ -38,17 +38,22 @@ return 0
 """
 
 # Login, in one step. KEYS: fails from this address, fails in total, code requests, logins in flight.
-# ARGV: window, the two fail limits, the code limit. Returns 1 (locked), 2 (code flood) or 0 (reserved).
+# ARGV: window, the two fail limits, the code limit, the in-flight window. Returns 1 (locked), 2 (code flood) or 0 (reserved).
 _RESERVE = """
 local function n(i) return tonumber(redis.call('GET', KEYS[i]) or '0') end
 local limit = tonumber(ARGV[4])
 if n(1) >= tonumber(ARGV[2]) or n(2) >= tonumber(ARGV[3]) then return 1 end
 if n(3) >= limit or n(3) + n(4) >= 2 * limit then return 2 end
 for _, i in ipairs({1, 2, 4}) do
-  if redis.call('INCR', KEYS[i]) == 1 then redis.call('EXPIRE', KEYS[i], ARGV[1]) end
+  if redis.call('INCR', KEYS[i]) == 1 then
+    redis.call('EXPIRE', KEYS[i], i == 4 and ARGV[5] or ARGV[1])
+  end
 end
 return 0
 """
+# A reservation in flight lives at most the upstream timeout (5 s). If its settle step is lost, the count frees itself
+# after this window instead of after the 10 minute one. shortcut: fixed 60 s window, upgrade if the upstream timeout grows past it.
+IN_FLIGHT_WINDOW = 60
 
 # Resend, in one step: the code limit, and the same twice-the-limit room shared with logins in flight.
 # KEYS: code requests, logins in flight. ARGV: window, the code limit.
@@ -128,7 +133,7 @@ def _login_keys(ctx: Ctx, account: str) -> list[str]:
 async def _login_refused(ctx: Ctx, account: str) -> Reason | None:
     limits = [LOGIN_FAILS_PER_ADDRESS, int(config.env("HORKOS_OTP_ACCOUNT_FAILS", "50")),
               int(config.env("HORKOS_OTP_ACCOUNT_REQUESTS", "5"))]
-    over = await ctx.redis.eval(_RESERVE, 4, *_login_keys(ctx, account), WINDOW, *limits)
+    over = await ctx.redis.eval(_RESERVE, 4, *_login_keys(ctx, account), WINDOW, *limits, IN_FLIGHT_WINDOW)
     if over:
         return Reason.OTP_REQUEST_FLOOD if over == 2 else Reason.OTP_LOCKED
     ctx.state["otp"]["reserved"] = True
