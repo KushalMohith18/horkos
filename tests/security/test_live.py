@@ -18,10 +18,18 @@ async def test_path_tricks_refused_on_live_gateway():
             assert (await c.get(path)).status_code == 403, path
 
 
-async def test_spoofed_headers_do_not_change_a_public_read():
-    async with httpx.AsyncClient(base_url=GATEWAY, timeout=10) as c:
-        response = await c.get("/products", headers={"X-Tenant-Id": "globex", "X-Horkos-Signature": "forged"})
-        assert response.status_code == 200 and response.json()["items"]
+async def test_spoofed_headers_do_not_change_a_tenant_scoped_read():
+    # A public read would pass even if a tenant header were honoured, so compare a logged-in, company-scoped read.
+    from traffic.holdout.run import Env
+    token, status = Env().login("c1@acme.test")
+    assert token, f"login failed with {status}"
+    async with httpx.AsyncClient(base_url=GATEWAY, timeout=10, headers={"Authorization": f"Bearer {token}"}) as c:
+        plain = await c.get("/orders")
+        spoofed = await c.get("/orders", headers={"X-Tenant-Id": "globex", "X-Company": "globex",
+                                                  "X-Horkos-Signature": "forged"})
+    assert plain.status_code == 200 and plain.json()["items"]
+    assert (spoofed.status_code, spoofed.json()) == (plain.status_code, plain.json())
+    assert "globex" not in spoofed.text
 
 
 async def test_script_text_in_path_refused_on_live_gateway():
