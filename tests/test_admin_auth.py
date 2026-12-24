@@ -688,3 +688,21 @@ async def test_enrolment_and_its_audit_row_commit_together(admin_client, clock, 
         await admin_client.post(P + "/auth/mfa/enroll/confirm", json={"code": _code(secret, clock)})
     assert accounts.get(state.store, "acme-admin")["mfa"] is None  # no authenticator without its audit row
 
+
+async def test_recovery_code_spend_and_signed_in_change_need_their_audit_rows(admin_client, clock, monkeypatch):
+    _, r = await enrol(admin_client, clock)
+    csrf = {"X-CSRF-Token": r.json()["csrf_token"]}
+    state = admin_client._transport.app.state
+    before = accounts.get(state.store, "acme-admin")
+
+    def disk_full(*_args, **_kwargs):
+        raise RuntimeError("disk full")
+
+    monkeypatch.setattr(state.store, "audit", disk_full)
+    with pytest.raises(RuntimeError):
+        await admin_client.post(P + "/auth/step-up", json={"recovery_code": r.json()["recovery_codes"][0]},
+                                headers=csrf)
+    with pytest.raises(RuntimeError):
+        await admin_client.post(P + "/auth/password", headers=csrf,
+                                json={"current_password": PW["acme-admin"], "new_password": "another-password-2"})
+    assert accounts.get(state.store, "acme-admin") == before  # code not spent, password not changed
