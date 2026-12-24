@@ -106,10 +106,9 @@ class Store:
 
     # reads (all filter by company)
     def session_events(self, company: str) -> list[dict]:
-        cur = self.conn.execute("SELECT role, session_ref, operation, status, decision, ts FROM events "
-                                "WHERE company = ?", (company,))
-        return [dict(zip(("role", "session_ref", "operation", "status", "decision", "ts"), r))
-                for r in cur.fetchall()]
+        cur = self.conn.execute("SELECT role, session_ref, operation, status, decision, ts, reasons "
+                                "FROM events WHERE company = ?", (company,))
+        return [_row(cur, r) for r in cur.fetchall()]
 
     def user_known(self, company: str, user_id: str) -> bool:
         cur = self.conn.execute("SELECT 1 FROM events WHERE company = ? AND user_id = ? LIMIT 1", (company, user_id))
