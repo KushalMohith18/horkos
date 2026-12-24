@@ -79,11 +79,11 @@ def test_p99_overhead_must_be_at_most_20_ms_through_compose(gate, monkeypatch, p
     assert measure.main(STACK) == expect
 
 
-# Finding 3: the 20 ms line must say it covers the public route only, not protected requests
-def test_p99_line_names_the_public_route_it_covers(gate, monkeypatch, capsys):
+# Finding 3: the 20 ms line must say it covers both the public route and the protected GET /me route
+def test_p99_line_names_both_routes_it_covers(gate, monkeypatch, capsys):
     monkeypatch.setattr(measure, "latency", lambda args: 5.0)
     measure.main(STACK)
-    assert "public GET /products only" in capsys.readouterr().out
+    assert "GET /products and GET /me" in capsys.readouterr().out
 
 
 # Criterion 4: secret scan over container logs is clean

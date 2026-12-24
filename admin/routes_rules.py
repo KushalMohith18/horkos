@@ -273,9 +273,14 @@ REPAIR_SECONDS = 30  # longest a Redis key lost while the admin runs stays missi
 
 
 async def repair(app) -> None:
-    """Republishes when the gateway's keys are missing or an earlier publish failed. Healthy Redis is left alone."""
+    """Republishes when the gateway's keys are missing or an earlier publish failed. Lost revocations are restored on
+    every run, so a single lost session key is not missed; healthy keys are not overwritten."""
     redis = app.state.redis
     async with app.state.rules_lock:
+        companies = sorted(set(seed.COMPANIES) | app.state.pending_publish)
+        for company in companies:  # before the routes: the gateway serves again as soon as they are back
+            # shortcut: re-reads each company's audit rows every sweep, add a checkpoint when this is slow.
+            await _restore_revocations(app, company)
         missing = not await redis.exists(keys.routes())
         for company in seed.COMPANIES:
             missing = missing or not await redis.exists(keys.rules(company)) \
@@ -283,9 +288,6 @@ async def repair(app) -> None:
         if not (missing or app.state.pending_publish):
             return
         await _seed_owners(redis)  # as at startup: without them the demo records are refused to their owners
-        companies = sorted(set(seed.COMPANIES) | app.state.pending_publish)
-        for company in companies:  # before the routes: the gateway serves again as soon as they are back
-            await _restore_revocations(app, company)
         await publish_routes(app)
         for company in companies:
             await publish_company(app, company)
