@@ -23,6 +23,9 @@ router = APIRouter()
 log = logging.getLogger("admin.shares")
 SWEEP_SECONDS = 30  # longest a grant restored into Redis stays honoured while the admin service runs
 TYPE_PATTERN = r"^[a-z][a-z0-9_]{0,30}$"
+# Types the gateway and demo API honour end to end. invoice is left out: its response guard blocks a granted
+# invoice (open finding, needs a security decision). shortcut: add a type only after its grant test passes end to end.
+GRANTABLE_TYPES = frozenset({"order"})
 MAX_GRANT_SECONDS = 365 * 24 * 3600  # a grant has a bounded life; the gateway honours whatever TTL it is given
 
 
@@ -122,6 +125,9 @@ async def _create(redis, store, user: User, body: GrantIn) -> dict:
     if body.expires_at > now + MAX_GRANT_SECONDS:
         raise HTTPException(422, "expires_at must be within one year")
     target = f"{body.type}:{body.id}"
+    if body.type not in GRANTABLE_TYPES:
+        _log(store, user, "share.create.refused", target, "type has no grant-aware route")
+        raise HTTPException(422, "this record type cannot be shared")
     # Record and grantee must both belong to the admin's company; the same 404 for both, so IDs of others are not found.
     if await redis.hget(keys.owner(body.type, body.id), "company") != user.company:
         _log(store, user, "share.create.refused", target, "record not in company")
