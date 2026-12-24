@@ -5,8 +5,8 @@ check: flow "otp": count the attempt per account, challenge and IP before forwar
   flow "otp_resend": count code requests per account and IP before forwarding (OTP_REQUEST_FLOOD, 429).
   flow "login": refuse (429) when this account has too many wrong passwords from this address, or too many wrong
     passwords in total, or too many code requests. Otherwise reserve one of each, atomically, before forwarding.
-after: flow "login": keep the wrong-password counts only on 4xx and the code-request count only on 2xx or an
-    unknown outcome (fixed 10 min window); release them otherwise.
+after: flow "login": clear the wrong-password counts only on 2xx; keep the code-request count on 2xx or an
+    unknown outcome (fixed 10 min window); release it otherwise. A request never forwarded releases all three.
   flow "login" 2xx: SET keys.challenge(new challenge_id) = account digest, 10 min.
   flow "otp_resend" 2xx: SET keys.challenge(new challenge_id) = account digest, 10 min.
   flow "otp" 2xx: clear the account's attempt count, so correct codes do not add up to a lock.
@@ -121,12 +121,16 @@ async def _login_refused(ctx: Ctx, account: str) -> Reason | None:
 
 
 async def _settle_login(ctx: Ctx, account: str, up: Upstream) -> None:
-    """A rejected request (4xx) stays a wrong password; a sent or possibly sent code stays a code request."""
+    """Only a 2xx clears the wrong-password counts. A 4xx, 5xx or unknown outcome may be a wrong password, so they stay.
+    A code request is kept on 2xx or unknown; a request that never reached the backend releases everything."""
     per_address, total, sent = _login_keys(ctx, account)
     status = up.status or 0
-    release = [] if 400 <= status < 500 else [per_address, total]
-    if not (200 <= status < 300 or up.outcome == "unknown"):
-        release.append(sent)
+    if up.outcome == "not_forwarded":
+        release = [per_address, total, sent]
+    else:
+        release = [per_address, total] if 200 <= status < 300 else []
+        if not (200 <= status < 300 or up.outcome == "unknown"):
+            release.append(sent)
     if release:
         await ctx.redis.eval(_RELEASE, len(release), *release)
 

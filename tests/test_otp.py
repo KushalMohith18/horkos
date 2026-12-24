@@ -100,8 +100,8 @@ async def test_login_request_flood_is_limited_per_account(gw, publish, redis, mo
     assert statuses == [200, 200, 429] and state["hits"] == 2
 
 
-async def login(client, email: str = EMAIL):
-    return await client.post("/auth/login", json={"email": email, "password": "x"})
+async def login(client, email: str = EMAIL, headers: dict | None = None):
+    return await client.post("/auth/login", json={"email": email, "password": "x"}, headers=headers)
 
 
 async def test_wrong_passwords_from_one_address_do_not_lock_the_account_for_another(gw, publish, redis):
@@ -141,15 +141,29 @@ async def test_parallel_logins_cannot_pass_a_limit(gw, publish, redis, status, f
     assert state["hits"] == forwarded
 
 
-async def test_backend_error_on_login_counts_nothing(gw, publish, redis):
+async def test_backend_error_on_login_keeps_the_failure_counts(gw, publish, redis):
     client, state = gw
     await publish(RULES, company="acme", mode="block")
     await seed(redis, "c-1")
-    state["status"] = 500
-    assert [(await login(client)).status_code for _ in range(8)] == [500] * 8
+    state["status"] = 500                                   # may be a wrong password: it must not reset the count
+    assert [(await login(client)).status_code for _ in range(8)] == [500] * 5 + [429] * 3
     account = keys.digest(EMAIL)
-    for key in (keys.otp("login", f"{account}|127.0.0.1"), keys.otp("login", account), keys.otp("resend", account)):
-        assert await redis.get(key) == "0" and 0 < await redis.ttl(key) <= 600
+    assert await redis.get(keys.otp("login", f"{account}|127.0.0.1")) == "5"
+    assert await redis.get(keys.otp("login", account)) == "5"
+    sent = keys.otp("resend", account)                      # no code was sent, so the request is not counted
+    assert await redis.get(sent) == "0" and 0 < await redis.ttl(sent) <= 600
+
+
+async def test_trusted_proxy_hop_makes_the_client_address_the_proxy_appended_one(gw, publish, redis, monkeypatch):
+    monkeypatch.setenv("HORKOS_TRUSTED_PROXY_HOPS", "1")
+    client, state = gw
+    await publish(RULES, company="acme", mode="block")
+    await seed(redis, "c-1")
+    attacker = {"x-forwarded-for": "10.0.2.2, 10.0.1.1"}   # the left entry is client-supplied: owner's address spoofed
+    assert [(await login(client, headers=attacker)).status_code for _ in range(6)] == [401] * 5 + [429]
+    state["status"] = 200
+    owner = {"x-forwarded-for": "10.0.2.2"}                 # the proxy appended the owner's own address
+    assert (await login(client, headers=owner)).status_code == 200
 
 
 async def test_request_flood_is_a_fixed_window(gw, publish, redis, monkeypatch):

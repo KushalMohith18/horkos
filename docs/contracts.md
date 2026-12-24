@@ -20,6 +20,7 @@ Host ports can be overridden with `HORKOS_GATEWAY_PORT` and `HORKOS_DASHBOARD_PO
 | REDIS_HOST / REDIS_PORT | redis / 6379 | gateway, admin |
 | UPSTREAM_URL | http://demo_api:8000 | gateway |
 | HORKOS_CHECK_TIMEOUT_MS | 50 | gateway |
+| HORKOS_TRUSTED_PROXY_HOPS | 0 (proxies in front; each must append to X-Forwarded-For) | gateway |
 | HORKOS_DB | /data/horkos.db | admin |
 | DASHBOARD_DIR | dashboard/dist | admin |
 | PAYMENT_URL | http://payment_fake:8000 | demo_api |
