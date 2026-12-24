@@ -20,6 +20,13 @@ export function onStaleCsrf(handler: (() => Promise<boolean>) | null): void {
   staleCsrfHandler = handler;
 }
 
+let stepUpHandler: (() => Promise<boolean>) | null = null;
+
+// The handler asks for a fresh code; true means the server accepted one, so the refused write can be resent.
+export function onStepUp(handler: (() => Promise<boolean>) | null): void {
+  stepUpHandler = handler;
+}
+
 export function setCsrfToken(token: string | null): void {
   csrfToken = token;
 }
@@ -65,7 +72,8 @@ export async function api<T>(method: string, path: string, body?: unknown, retri
     } catch {
       // no JSON body; keep the generic message
     }
-    if (response.status === 401 && path !== "/auth/login") {
+    // A wrong step-up code is not an ended session.
+    if (response.status === 401 && path !== "/auth/login" && !(path === "/auth/step-up" && message === "code is wrong")) {
       csrfToken = null;
       unauthorizedHandler?.();
     }
@@ -73,6 +81,10 @@ export async function api<T>(method: string, path: string, body?: unknown, retri
     if (response.status === 403 && message === "csrf token missing or wrong" && !retried && staleCsrfHandler) {
       if (await staleCsrfHandler()) return api<T>(method, path, body, true);
       throw new ApiError(0, "Your session changed. Try again.");
+    }
+    if (response.status === 403 && message === "fresh code required" && !retried && stepUpHandler) {
+      if (await stepUpHandler()) return api<T>(method, path, body, true);
+      throw new ApiError(0, "a fresh code is needed.");
     }
     throw new ApiError(response.status, message);
   }
