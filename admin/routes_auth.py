@@ -106,6 +106,9 @@ async def _check_code(request: Request, username: str, code: Code) -> bool:
         return False
     if not accounts.save_mfa(store, username, json.dumps(stored), old=raw):
         return False
+    if code.code is None:
+        store.audit(request.app.state.users[username]["company"], username, "auth.recovery_code_used",
+                    f"user:{username}", "")
     await mfa.reset(request.app.state.redis, username, _address(request))
     return True
 
@@ -208,8 +211,8 @@ async def enroll_confirm(body: Code, request: Request, response: Response):
     recovery = mfa.new_recovery_codes()
     record = {"secret": pending["secret"], "last_step": step,
               "recovery": [mfa.hash_recovery(c) for c in recovery]}
-    if not accounts.save_mfa(store, username, json.dumps(record), old=None):
-        await drop_pending(redis, token)  # another sign-in enrolled first: never overwrite it
+    if not accounts.save_mfa(store, username, json.dumps(record), old=None, version=pending["acct_version"]):
+        await drop_pending(redis, token)  # enrolled or reset meanwhile: never overwrite
         raise HTTPException(401, "sign in again")
     await mfa.reset(redis, username, _address(request))
     store.audit(pending["company"], username, "auth.mfa_enrolled", f"user:{username}", "")
@@ -224,9 +227,6 @@ async def verify(body: Code, request: Request, response: Response):
         raise HTTPException(403, "second factor not required")
     if not await _check_code(request, pending["username"], body):
         return await _wrong(request, token, pending)
-    if body.recovery_code is not None:
-        request.app.state.store.audit(pending["company"], pending["username"], "auth.recovery_code_used",
-                                      f"user:{pending['username']}", "")
     await drop_pending(request.app.state.redis, token)
     return await _finish(request, response, pending, None)
 

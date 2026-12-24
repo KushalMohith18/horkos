@@ -43,9 +43,11 @@ def set_password(store, username: str, password_hash: str, version: int) -> bool
                    " AND version = ?", (password_hash, username, version))
 
 
-def save_mfa(store, username: str, record: str, old: str | None) -> bool:
-    """old=None is first enrolment. False if the stored record is no longer `old`: a code is never spent twice."""
-    return _update(store, username, "mfa = ?", " AND mfa IS ?", (record, username, old))
+def save_mfa(store, username: str, record: str, old: str | None, version: int | None = None) -> bool:
+    """old=None is first enrolment. False if the stored record is no longer `old` (a code is never spent twice),
+    or the account was reset since `version` was read."""
+    return _update(store, username, "mfa = ?", " AND mfa IS ? AND version = coalesce(?, version)",
+                   (record, username, old, version))
 
 
 def bump_version(store, username: str) -> None:

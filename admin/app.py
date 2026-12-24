@@ -58,6 +58,10 @@ def create_app(redis=None, db_path=None, users=None) -> FastAPI:
     async def invalid_request(request: Request, exc: RequestValidationError):
         return JSONResponse({"error": "invalid request"}, status_code=422)
 
+    @app.exception_handler(UnicodeEncodeError)  # JSON allows lone surrogates, which cannot be hashed
+    async def unencodable(request: Request, exc: UnicodeEncodeError):
+        return JSONResponse({"error": "invalid request"}, status_code=422)
+
     @app.middleware("http")
     async def security_headers(request: Request, call_next):
         # An extra CSRF layer on writes, never authorisation. Scripts send no Origin.

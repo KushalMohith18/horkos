@@ -429,6 +429,34 @@ async def test_losing_redis_does_not_reopen_enrolment(admin_client, clock, redis
     assert (await admin_client.post(P + "/auth/mfa/enroll")).status_code == 403
 
 
+async def test_reset_during_enrolment_discards_the_old_authenticator(admin_client, clock, monkeypatch):
+    await first_password(admin_client)
+    secret = (await admin_client.post(P + "/auth/mfa/enroll")).json()["secret"]
+    state = admin_client._transport.app.state
+
+    async def reset_meanwhile(*_):
+        reset_account.reset(state.store, state.users, "acme-admin")
+
+    monkeypatch.setattr(mfa, "attempt", reset_meanwhile)
+    r = await admin_client.post(P + "/auth/mfa/enroll/confirm", json={"code": _code(secret, clock)})
+    assert r.status_code == 401
+    assert accounts.get(state.store, "acme-admin")["mfa"] is None
+
+
+async def test_recovery_code_used_for_step_up_is_audited(admin_client, clock):
+    _, r = await enrol(admin_client, clock)
+    body = {"recovery_code": r.json()["recovery_codes"][0]}
+    headers = {"X-CSRF-Token": r.json()["csrf_token"]}
+    assert (await admin_client.post(P + "/auth/step-up", json=body, headers=headers)).status_code == 204
+    assert "auth.recovery_code_used" in actions(admin_client)
+
+
+@pytest.mark.parametrize("body", [rb'{"username":"\ud800","password":"x"}', rb'{"username":"acme-admin","password":"\ud800"}'])
+async def test_unencodable_text_is_refused_not_a_server_error(admin_client, body):
+    r = await admin_client.post(P + "/auth/login", content=body, headers={"Content-Type": "application/json"})
+    assert r.status_code in (401, 422)
+
+
 # Limits and audit of refusals
 
 def client_from(client, address):
