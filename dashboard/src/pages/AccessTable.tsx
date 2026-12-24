@@ -33,7 +33,6 @@ function statusOf(r: AccessItem) {
   return r.approved ? STATUS.approved : STATUS.needs;
 }
 
-// Only the fields a company may change (docs/contracts.md section 11). The rest comes from the API specification.
 function weakens(orig: AccessItem, d: Draft): boolean {
   return (
     (d.admin_any_object && !orig.admin_any_object) ||
@@ -201,6 +200,7 @@ export default function AccessTable({ me }: { me: Me }) {
     setDraftError(null);
     setNotice(null);
     try {
+      // The server accepts only these fields (docs/contracts.md section 11).
       await api<AccessItem>('PATCH', `/access-rules/${editId}`, {
         version: draft.version,
         roles: draft.roles,
@@ -418,14 +418,6 @@ function EditForm({
       <p className="muted">
         Flow: <span className="mono">{rule.flow ?? 'none'}</span> · Public: {rule.public ? 'Yes' : 'No'} (read-only)
       </p>
-      <p className="muted">
-        Sensitivity: {SENSITIVITY_LABEL[rule.sensitivity]} · ID fields:{' '}
-        {rule.object_refs.length
-          ? rule.object_refs.map((o) => `${o.name} (${o.type}, ${o.location})`).join('; ')
-          : 'none'}{' '}
-        · Creates: {rule.creates?.type ?? 'none'} · Previous step: <span className="mono">{rule.prev_step ?? 'none'}</span>{' '}
-        (set by the API specification, read-only)
-      </p>
 
       <fieldset className="form-group">
         <legend>Roles</legend>
@@ -444,6 +436,20 @@ function EditForm({
           </label>
         ))}
       </fieldset>
+
+      <dl className="facts">
+        <dt>Sensitivity</dt>
+        <dd>{SENSITIVITY_LABEL[rule.sensitivity]}</dd>
+        <dt>ID fields</dt>
+        <dd className="mono">
+          {rule.object_refs.length ? rule.object_refs.map((o) => `${o.name} (${o.type}, ${o.location})`).join('; ') : 'None'}
+        </dd>
+        <dt>Creates</dt>
+        <dd>{rule.creates?.type ?? 'None'}</dd>
+        <dt>Previous step</dt>
+        <dd className="mono">{rule.prev_step ?? 'None'}</dd>
+      </dl>
+      <p className="muted">These four fields are read-only here.</p>
 
       <div className="form-group">
         <label htmlFor={`${id}-rate`}>Limit per min</label>

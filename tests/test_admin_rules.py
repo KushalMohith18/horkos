@@ -258,6 +258,7 @@ async def test_route_changes_are_refused_and_the_gateway_is_not_touched(client, 
     b"paths: {}\n1: x\n",                 # non-string key
     b"paths: &p\n  /a:\n    get: *p\n",      # recursive reference
     b"paths: {}\nx: &a {y: 1}\nz: *a\n",    # shared node: a YAML alias
+    b"paths: {}\nx: &a long\ny: [*a, *a]\n",  # aliased scalar: expands when stored
 ])
 async def test_yaml_tricks_are_422_not_500(client, admin, data):
     assert (await upload(client, admin, data)).status_code == 422

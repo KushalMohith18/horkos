@@ -22,6 +22,15 @@ class SpecError(ValueError):
     pass
 
 
+class _Loader(yaml.SafeLoader):
+    """An alias repeats a node without repeating its bytes: a small file could expand to gigabytes when stored."""
+
+    def compose_node(self, parent, index):
+        if self.check_event(yaml.AliasEvent):
+            raise SpecError("YAML aliases are not allowed")
+        return super().compose_node(parent, index)
+
+
 def load_spec(data: bytes) -> dict:
     if len(data) > MAX_BYTES:
         raise SpecError("specification is larger than 1 MB")
@@ -29,7 +38,9 @@ def load_spec(data: bytes) -> dict:
         spec = json.loads(data)
     except (ValueError, RecursionError):
         try:
-            spec = yaml.safe_load(data)
+            spec = yaml.load(data, Loader=_Loader)  # a SafeLoader subclass
+        except SpecError:
+            raise
         except Exception as exc:  # bad tags raise KeyError, AttributeError and others, not only YAMLError
             raise SpecError("specification is neither valid JSON nor YAML") from exc
     if not isinstance(spec, dict) or not isinstance(spec.get("paths"), dict):
@@ -43,16 +54,12 @@ def load_spec(data: bytes) -> dict:
 
 
 def _check_refs(root) -> None:
-    """Only local refs and string keys. A node reached twice (a YAML alias, or a cycle) is refused: it would
-    expand without limit when the spec is walked or stored."""
-    seen, stack = set(), [root]
+    """Only local refs and string keys. The parsed spec is a tree (aliases are refused), so this walk ends."""
+    stack = [root]
     while stack:
         node = stack.pop()
         if not isinstance(node, (dict, list)):
             continue
-        if id(node) in seen:
-            raise SpecError("YAML aliases and recursive references are not allowed")
-        seen.add(id(node))
         if isinstance(node, list):
             stack.extend(node)
             continue
@@ -142,7 +149,7 @@ def _operations(spec: dict):
         names = re.findall(r"{([^}]+)}", path)
         if len(set(names)) != len(names):  # the gateway compiles each path with named groups, so a repeat cannot compile
             raise SpecError("a path may not repeat a parameter name")
-        shared =_typed(item.get("parameters"), list, "parameters")
+        shared = _typed(item.get("parameters"), list, "parameters")
         for method, op in item.items():
             if method in METHODS and isinstance(op, dict):
                 params = shared + _typed(op.get("parameters"), list, "parameters")
