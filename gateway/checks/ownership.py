@@ -58,6 +58,9 @@ async def _grant(ctx: Ctx, type_: str, id_: str) -> str | None:
     """
     if NEVER_GRANTED & {s.lower() for s in ctx.rule.path.split("/")}:
         return None
+    # The grant covers the record's own route only: "/orders/{order_id}", not "/orders/{order_id}/transfer".
+    if not ctx.rule.path.rsplit("/", 1)[-1].startswith("{"):
+        return None
     grant = await ctx.redis.hgetall(keys.grant(ctx.claims.company, type_, id_, ctx.claims.sub))
     if not grant or grant.get("company") != ctx.claims.company or grant.get("user") != ctx.claims.sub:
         return None
@@ -124,7 +127,7 @@ async def check(ctx: Ctx) -> Result:
             denied.append((type_, value, reason))
         elif grant_id and used is None:
             used = grant_id
-    ctx.snapshot.owner_match = not denied
+    ctx.snapshot.owner_match = not denied and used is None     # a grant is not ownership
     if denied:
         return await _deny(ctx, denied)
     if used:

@@ -29,6 +29,7 @@ ROUTES = [
     rule("PATCH", "/orders/{order_id}", [ORDER_REF]),
     rule("DELETE", "/orders/{order_id}", [ORDER_REF]),
     rule("PUT", "/orders/{order_id}/share", [ORDER_REF]),
+    rule("PUT", "/orders/{order_id}/cancel", [ORDER_REF]),
     rule("GET", "/orders/{order_id}/export", [ORDER_REF]),
     rule("GET", "/invoices/{invoice_id}", [ObjectRef(type="invoice", location="path", name="invoice_id"),
                                            ObjectRef(type="order", location="response", name="order_id")]),
@@ -206,3 +207,24 @@ async def test_linked_record_in_response_needs_its_own_grant(redis, order_grante
     result = await ownership.after(ctx, Upstream("response", 200, {"order_id": "ord-1001"}))
     assert (result is None) is order_granted
     assert ctx.snapshot.grant_id == "g-inv"
+
+
+@pytest.mark.parametrize("level", ["read", "update"])
+async def test_grant_refuses_sub_route_of_record(client, redis, token, shared, level):
+    await put_grant(redis, level=level)
+    response = await client.put("/orders/ord-1001/cancel", headers=auth(token))
+    assert response.status_code == 403
+    assert (await last_decision(redis))["reasons"] == ["NOT_OWNER"]
+
+
+async def test_grant_is_not_recorded_as_owner_match(client, redis, token, shared):
+    await put_grant(redis, level="read", gid="g-7")
+    await client.get("/orders/ord-1001", headers=auth(token))
+    snapshot = (await last_decision(redis))["snapshot"]
+    assert snapshot["owner_match"] is False
+    assert snapshot["grant_id"] == "g-7"
+
+
+async def test_owner_is_recorded_as_owner_match(client, redis, token, shared):
+    await client.get("/orders/ord-1001", headers=auth(token, user=OWNER))
+    assert (await last_decision(redis))["snapshot"]["owner_match"] is True
