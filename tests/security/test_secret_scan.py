@@ -79,6 +79,35 @@ def test_labelled_otp_and_password_in_logs_fail(repo, line):
     assert "493817" not in bad.stdout and "hunter2" not in bad.stdout
 
 
+@pytest.mark.parametrize("line,rule,secret", [
+    ("Authorization: Bearer " + "Qz7" * 12, "bearer-token", "Qz7Qz7"),
+    ("cookie: __Host-horkos_session=" + "Vk4" * 12, "session-cookie", "Vk4Vk4"),
+    ("set-cookie: __Host-horkos_pending=" + "Vk4" * 12 + "; Secure", "session-cookie", "Vk4Vk4"),
+    ('{"recovery_codes": ["0a1b2-c3d4e"]}', "recovery-code", "0a1b2"),
+])
+def test_opaque_tokens_and_recovery_codes_in_logs_fail(repo, line, rule, secret):
+    bad = scan(repo, "--logs", stdin=f"gateway ok\n{line}\n")
+    assert bad.returncode == 1 and f"<stdin>:2: {rule}" in bad.stdout
+    assert secret not in bad.stdout + bad.stderr
+
+
+@pytest.mark.parametrize("line,rule", [
+    ("login user c1@acme.test ok", "email-address"),
+    ("opaque " + "Ab3" * 11 + " logged", "opaque-token"),
+    ("code 0a1b2-c3d4e in output", "recovery-code-shape"),
+])
+def test_unlabelled_personal_data_and_tokens_in_logs_fail(repo, line, rule):
+    bad = scan(repo, "--logs", stdin=f"gateway ok\n{line}\n")
+    assert bad.returncode == 1 and f"<stdin>:2: {rule}" in bad.stdout
+    assert "c1@acme.test" not in bad.stdout and "Ab3Ab3" not in bad.stdout
+
+
+def test_ordinary_log_lines_are_not_flagged(repo):
+    plain = "GET /orders/ord-1001 200 3ms trace req-0123456789-abcdef-logged uuid-like"
+    plant_secret(repo)  # --logs exits 2 without known values, so the clean case needs them
+    assert scan(repo, "--logs", stdin=f"gateway ok\n{plain}\nid abcdefghijklmnopqrstuvwxyzabcdef\n").returncode == 0
+
+
 def test_labelled_patterns_stay_out_of_source_files(repo):
     track(repo, "src/app.py", 'password = os.environ["DB_PASSWORD"]\notp = 123456\n')
     assert scan(repo).returncode == 0
@@ -117,6 +146,49 @@ def test_checksum_manifest_passes_only_for_the_real_digest(repo):
     assert "set/SHA256:2: long-hex" in result.stdout and "SHA256:1:" not in result.stdout
     track(repo, "notes.txt", f"{digest} *run.py\n")
     assert "notes.txt:1: long-hex" in scan(repo).stdout
+
+
+def test_history_catches_a_secret_removed_in_a_later_commit(repo):
+    author = ["-c", "user.name=qa", "-c", "user.email=qa@example.invalid", "-c", "commit.gpgsign=false"]
+    track(repo, "config/app.txt", f"token {GITHUB_TOKEN}\n")
+    subprocess.run(["git", "-C", str(repo), *author, "commit", "-q", "-m", "add"], check=True)
+    subprocess.run(["git", "-C", str(repo), "rm", "-q", "config/app.txt"], check=True)
+    subprocess.run(["git", "-C", str(repo), *author, "commit", "-q", "-m", "remove"], check=True)
+    assert scan(repo).returncode == 0  # the tree is clean, so the default scan passes
+    result = scan(repo, "--history")
+    assert result.returncode == 1 and "config/app.txt:1: github-token" in result.stdout
+    assert GITHUB_TOKEN not in result.stdout
+
+
+def test_history_catches_secrets_added_by_a_merge_or_in_utf16(repo):
+    git = ["git", "-C", str(repo), "-c", "user.name=qa", "-c", "user.email=qa@example.invalid",
+           "-c", "commit.gpgsign=false"]
+
+    def run(*args):
+        subprocess.run([*git, *args], check=True, capture_output=True)
+
+    run("commit", "-q", "--allow-empty", "-m", "base")
+    run("checkout", "-q", "-b", "side")
+    run("commit", "-q", "--allow-empty", "-m", "side")
+    run("checkout", "-q", "-")
+    run("merge", "-q", "--no-ff", "--no-commit", "side")
+    track(repo, "merged.txt", f"token {GITHUB_TOKEN}\n")  # exists only in the merge commit
+    run("commit", "-q", "-m", "merge")
+    (repo / "wide.txt").write_bytes(f"token {GITHUB_TOKEN}\n".encode("utf-16"))
+    run("add", "wide.txt")
+    run("commit", "-q", "-m", "wide")
+    out = scan(repo, "--history").stdout
+    assert "merged.txt:1: github-token" in out and "wide.txt:1: github-token" in out
+    assert GITHUB_TOKEN not in out
+
+
+def test_history_passes_manifest_digests_and_clean_history(repo):
+    author = ["-c", "user.name=qa", "-c", "user.email=qa@example.invalid", "-c", "commit.gpgsign=false"]
+    track(repo, "set/run.py", "print(1)\n")
+    digest = hashlib.sha256((repo / "set" / "run.py").read_bytes()).hexdigest()
+    track(repo, "set/SHA256", f"{digest} *run.py\n")
+    subprocess.run(["git", "-C", str(repo), *author, "commit", "-q", "-m", "clean"], check=True)
+    assert scan(repo, "--history").returncode == 0
 
 
 def test_not_a_git_repository_exits_two(tmp_path):
