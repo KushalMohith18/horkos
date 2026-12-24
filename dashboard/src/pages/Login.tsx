@@ -11,7 +11,7 @@ interface Props {
 type Step =
   | { name: "credentials" }
   | { name: "password" }
-  | { name: "enroll"; secret: string }
+  | { name: "enroll"; secret: string | null } // null until the setup key is fetched, so a failed fetch can be retried
   | { name: "verify"; recovery: boolean }
   | { name: "recovery"; codes: string[]; session: LoginResponse };
 
@@ -44,8 +44,7 @@ export default function Login({ sessionEnded, onSignedIn }: Props) {
 
   async function goTo(next: NextStep) {
     if (next === "enroll") {
-      const { secret } = await api<{ secret: string }>("POST", "/auth/mfa/enroll");
-      setStep({ name: "enroll", secret });
+      setStep({ name: "enroll", secret: null });
     } else {
       setStep(next === "password" ? { name: "password" } : { name: "verify", recovery: false });
     }
@@ -60,6 +59,12 @@ export default function Login({ sessionEnded, onSignedIn }: Props) {
       const body = { new_password: value("new_password"), setup_code: value("setup_code").trim() };
       await goTo((await api<Next>("POST", "/auth/password", body)).next);
     } else if (step.name === "enroll") {
+      if (step.secret === null) {
+        // The password is already changed here, so a failed fetch leaves this step to retry.
+        const { secret } = await api<{ secret: string }>("POST", "/auth/mfa/enroll");
+        setStep({ name: "enroll", secret });
+        return;
+      }
       const { recovery_codes, ...session } = await api<LoginResponse & { recovery_codes: string[] }>(
         "POST", "/auth/mfa/enroll/confirm", { code: value("code") });
       setStep({ name: "recovery", codes: recovery_codes, session });
@@ -119,7 +124,10 @@ export default function Login({ sessionEnded, onSignedIn }: Props) {
             {field("New password again", { name: "repeat", type: "password", autoComplete: "new-password", maxLength: 256 })}
           </>
         )}
-        {step.name === "enroll" && (
+        {step.name === "enroll" && step.secret === null && (
+          <p>Press Continue to get your authenticator setup key.</p>
+        )}
+        {step.name === "enroll" && step.secret !== null && (
           <>
             <p>Add this setup key to your authenticator app, then enter the 6-digit code it shows.</p>
             <p><code className="secret">{step.secret}</code></p>

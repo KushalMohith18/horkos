@@ -67,6 +67,8 @@ test("first sign-in: new password with setup code, enrolment, recovery codes, th
   await fill({ setup_code: "s", new_password: "one-long-password", repeat: "different-password" });
   expect(host.querySelector("[role=alert]")!.textContent).toBe("The two passwords do not match.");
   await fill({ setup_code: "s", new_password: "one-long-password", repeat: "one-long-password" });
+  expect(host.textContent).not.toContain("ABC234");
+  await fill({});
   expect(host.textContent).toContain("ABC234");
   await fill({ code: "000000" });
   expect(host.querySelector("[role=alert]")!.textContent).toBe("That code is not valid.");
@@ -78,6 +80,23 @@ test("first sign-in: new password with setup code, enrolment, recovery codes, th
   expect(signedIn).toHaveBeenCalledWith({ username: "a", company: "demo", role: "admin" }, "t");
   expect(calls[1]).toEqual(["/auth/password", { new_password: "one-long-password", setup_code: "s" }]);
   expect(localStorage.length + sessionStorage.length).toBe(0);
+});
+
+test("enrolment fails right after the password change: the step stays, retry fetches the key, the password is not resent", async () => {
+  replies = {
+    "/auth/login": [{ next: "password" }],
+    "/auth/password": [{ next: "enroll" }],
+    "/auth/mfa/enroll": [refused(500, "boom"), { secret: "ABC234" }],
+  };
+  act(() => root.render(<Login sessionEnded={false} onSignedIn={vi.fn()} />));
+  await fill({ username: "a", password: "seeded" });
+  await fill({ setup_code: "s", new_password: "one-long-password", repeat: "one-long-password" });
+  await fill({});
+  expect(host.querySelector("[role=alert]")!.textContent).toBe("Sign-in is unavailable. Try again.");
+  expect(host.querySelector("input[name=new_password]")).toBeNull();
+  await fill({});
+  expect(host.textContent).toContain("ABC234");
+  expect(calls.filter(([p]) => p === "/auth/password")).toHaveLength(1);
 });
 
 test("later sign-in with a recovery code; an expired pending sign-in goes back to the password", async () => {
@@ -264,6 +283,24 @@ test("Enter pressed again while the code is being checked sends nothing more", a
   delete replies["/auth/step-up"]; // never answers
   await enterCode(2);
   expect(sent("/auth/step-up")).toBe(1);
+});
+
+test("Enter pressed again while Change password is saving sends the change once", async () => {
+  replies = { "/auth/me": [session, session, session] }; // /auth/password never answers
+  act(() => root.render(<App />));
+  await settle();
+  act(() => (host.querySelector('[title="Change password"]') as HTMLElement).click());
+  const fields = [...host.querySelectorAll<HTMLInputElement>("dialog input[type=password]")];
+  fields.forEach((field, i) => act(() => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!
+      .call(field, i ? "a-brand-new-password" : "the-current-password");
+    field.dispatchEvent(new Event("input", { bubbles: true }));
+  }));
+  const form = fields[0].form!;
+  await act(async () => form.requestSubmit());
+  await act(async () => form.requestSubmit()); // a second Enter, after the first has re-rendered as busy
+  await settle();
+  expect(sent("/auth/password")).toBe(1);
 });
 
 test("a change of identity drops the code prompt and the waiting write", async () => {
