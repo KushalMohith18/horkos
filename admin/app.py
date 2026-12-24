@@ -52,6 +52,8 @@ def create_app(redis=None, db_path=None, users=None) -> FastAPI:
     app.state.store = Store(db_path or config.env("HORKOS_DB", "/data/horkos.db"))
     accounts.init(app.state.store)
     app.state.users = auth.load_users(users)
+    app.state.rules_lock = asyncio.Lock()  # one writer at a time for the rule rows, the mode gate and their publishing
+    app.state.pending_publish = set()  # companies whose last publish to the gateway failed
 
     @app.exception_handler(HTTPException)
     async def http_error(request: Request, exc: HTTPException):

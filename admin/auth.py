@@ -212,8 +212,9 @@ async def require_user(request: Request) -> User:
     return User(record["username"], record["company"], record["role"])
 
 
-async def require_admin(user: User = Depends(require_user)) -> User:
+async def require_admin(request: Request, user: User = Depends(require_user)) -> User:
     if user.role != "admin":
+        request.app.state.store.audit(user.company, user.username, "auth.role_refused", f"path:{request.url.path}", "")
         raise HTTPException(403, "admin role required")
     return user
 
