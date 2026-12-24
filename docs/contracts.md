@@ -94,7 +94,10 @@ RS256 only. Claims, all required: `iss`="horkos-demo-api", `aud`="horkos-demo", 
 ## 6. Gateway to backend (`common/signing.py`)
 - `X-Horkos-Timestamp`: unix seconds. Window 30 s.
 - `X-Horkos-Signature`: hex HMAC-SHA256(gateway_hmac, join("\n", ts, METHOD, raw path, raw query,
-  Authorization value or "", hex sha256(body))).
+  Authorization value or "", hex sha256(body), X-Horkos-Grant value or "")).
+- `X-Horkos-Grant`: set by the gateway only, when an explicit grant allowed the record the route addresses: JSON
+  {grant_id, company, user, type, id, method, level, expires_at}. A client-sent value is never forwarded. The backend
+  applies it only to the named record, caller and method (record GET, order PATCH); otherwise 404.
 - `X-Request-Id`: for correlation only, not signed.
 
 Only `Authorization`, `Content-Type`, `Accept`, `X-Test-Key`, `X-Payment-*` are forwarded from the client.
