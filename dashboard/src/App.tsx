@@ -1,8 +1,9 @@
 import { useEffect, useRef, useState } from "react";
-import { api, ApiError, onStaleCsrf, onUnauthorized, setCsrfToken } from "./api";
+import { api, ApiError, onStaleCsrf, onStepUp, onUnauthorized, setCsrfToken } from "./api";
 import { usePoll } from "./usePoll";
 import type { LoginResponse, Me, Summary } from "./types";
 import Login from "./pages/Login";
+import { ChangePassword, StepUp } from "./pages/Account";
 import Timeline from "./pages/Timeline";
 import AccessTable from "./pages/AccessTable";
 import Audit from "./pages/Audit";
@@ -51,6 +52,9 @@ export default function App() {
   const [signOutFailed, setSignOutFailed] = useState(false);
   const [route, setRoute] = useState<Route>(currentRoute);
 
+  const [stepUp, setStepUp] = useState<((fresh: boolean) => void) | null>(null);
+  const [changingPassword, setChangingPassword] = useState(false);
+
   const meRef = useRef(me);
   meRef.current = me;
 
@@ -96,9 +100,19 @@ export default function App() {
   useEffect(() => {
     if (!me) {
       onUnauthorized(null);
+      setStepUp(null);
+      setChangingPassword(false);
       return;
     }
     onStaleCsrf(() => checkSession().catch(() => false));
+    let waiting: Promise<boolean> | null = null; // one dialog, however many writes are refused at once
+    onStepUp(() => (waiting ??= new Promise<boolean>((resolve) => {
+      setStepUp(() => (fresh: boolean) => {
+        waiting = null;
+        setStepUp(null);
+        resolve(fresh);
+      });
+    })));
     onUnauthorized(() => {
       setCsrfToken(null);
       setSessionEnded(true);
@@ -107,6 +121,7 @@ export default function App() {
     return () => {
       onUnauthorized(null);
       onStaleCsrf(null);
+      onStepUp(null);
     };
   }, [me]);
 
@@ -180,14 +195,25 @@ export default function App() {
         <div className="topbar-right">
           <LearningBadge me={me} />
           <ModeSwitch me={me} />
-          <span className="who">
+          <button type="button" className="link-btn who" title="Change password" onClick={() => setChangingPassword(true)}>
             {me.username} ({me.role})
-          </span>
+          </button>
           <button type="button" className="btn" onClick={() => void signOut()}>
             Sign out
           </button>
         </div>
       </header>
+      {changingPassword && (
+        <ChangePassword
+          onClose={() => setChangingPassword(false)}
+          onChanged={() => {
+            setCsrfToken(null);
+            setSessionEnded(true);
+            setMe(null);
+          }}
+        />
+      )}
+      {stepUp && <StepUp onDone={stepUp} />}
       <ModeBanner />
       {signOutFailed && (
         <p className="error" role="alert">

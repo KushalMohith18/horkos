@@ -15,6 +15,7 @@ from demo_api.app import create_app as demo_app
 from gateway import checks as gateway_checks
 from gateway.app import create_app as gateway_app
 from gateway.checks import risk
+from admin import mfa
 
 REPO = Path(__file__).resolve().parents[2]
 PRODUCTS = Rule(operation="GET /products", method="GET", path="/products", public=True,
@@ -139,12 +140,23 @@ def dashboard(monkeypatch, tmp_path, redis):
     from admin.app import create_app as admin_app
     users = json.loads((tmp_path / "client" / "dashboard_users.json").read_text(encoding="utf-8"))
     # https: the session cookie is Secure, so a plain http client would never send it back.
-    return TestClient(admin_app(), base_url="https://testserver"), {u["username"]: u["password"] for u in users}
+    client = TestClient(admin_app(), base_url="https://testserver")
+    client.secrets_dir = tmp_path / "admin"
+    return client, {u["username"]: u["password"] for u in users}
 
 
 def _login(dashboard, username: str):
     client, passwords = dashboard
     response = client.post("/admin/v1/auth/login", json={"username": username, "password": passwords[username]})
+    assert response.status_code == 202, f"dashboard login returned {response.status_code}"
+    assert client.get("/admin/v1/summary").status_code == 401  # password alone opens nothing
+    codes = json.loads((client.secrets_dir / "dashboard_setup_codes.json").read_text(encoding="utf-8"))
+    response = client.post("/admin/v1/auth/password",
+                           json={"new_password": "a-new-test-password", "setup_code": codes[username]})
+    assert response.status_code == 200, f"first password change returned {response.status_code}"
+    secret = client.post("/admin/v1/auth/mfa/enroll").json()["secret"]
+    code = mfa._code(secret, int(time.time()) // mfa.STEP)
+    response = client.post("/admin/v1/auth/mfa/enroll/confirm", json={"code": code})
     assert response.status_code == 200, f"dashboard login returned {response.status_code}"
     return client, response.json()["csrf_token"]
 

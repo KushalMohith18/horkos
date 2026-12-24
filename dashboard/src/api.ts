@@ -20,6 +20,13 @@ export function onStaleCsrf(handler: (() => Promise<boolean>) | null): void {
   staleCsrfHandler = handler;
 }
 
+let stepUpHandler: (() => Promise<boolean>) | null = null;
+
+// The handler asks for a fresh code; true means the server accepted one, so the refused write can be resent.
+export function onStepUp(handler: (() => Promise<boolean>) | null): void {
+  stepUpHandler = handler;
+}
+
 export function setCsrfToken(token: string | null): void {
   csrfToken = token;
 }
@@ -29,6 +36,13 @@ export function onUnauthorized(handler: (() => void) | null): void {
 }
 
 const WRITE_METHODS = new Set(["POST", "PUT", "PATCH", "DELETE"]);
+
+// Pages poll, so the server must be told when nobody is using them, or the idle expiry never fires.
+const IDLE_AFTER = 60_000;
+let lastInput = Date.now();
+for (const type of ["pointerdown", "pointermove", "keydown", "wheel"]) {
+  window.addEventListener(type, () => (lastInput = Date.now()), { capture: true, passive: true });
+}
 
 export async function api<T>(method: string, path: string, body?: unknown, retried = false): Promise<T> {
   if (import.meta.env.VITE_MOCK === "1") {
@@ -47,6 +61,7 @@ export async function api<T>(method: string, path: string, body?: unknown, retri
   if (WRITE_METHODS.has(method.toUpperCase()) && csrfToken) {
     headers["X-CSRF-Token"] = csrfToken;
   }
+  if (method === "GET" && Date.now() - lastInput > IDLE_AFTER) headers["X-Horkos-Idle"] = "1";
 
   const response = await fetch("/admin/v1" + path, {
     method,
@@ -65,6 +80,7 @@ export async function api<T>(method: string, path: string, body?: unknown, retri
     } catch {
       // no JSON body; keep the generic message
     }
+    // A wrong step-up code also ends the session on the server.
     if (response.status === 401 && path !== "/auth/login") {
       csrfToken = null;
       unauthorizedHandler?.();
@@ -73,6 +89,10 @@ export async function api<T>(method: string, path: string, body?: unknown, retri
     if (response.status === 403 && message === "csrf token missing or wrong" && !retried && staleCsrfHandler) {
       if (await staleCsrfHandler()) return api<T>(method, path, body, true);
       throw new ApiError(0, "Your session changed. Try again.");
+    }
+    if (response.status === 403 && message === "fresh code required" && !retried && stepUpHandler) {
+      if (await stepUpHandler()) return api<T>(method, path, body, true);
+      throw new ApiError(0, "a fresh code is needed.");
     }
     throw new ApiError(response.status, message);
   }

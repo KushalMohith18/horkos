@@ -278,6 +278,7 @@ textarea { min-height: 72px; }
 /* Login */
 .login-wrap { display: flex; justify-content: center; padding: 64px 16px; }
 .login { width: 360px; max-width: 100%; }
+.secret { overflow-wrap: anywhere; user-select: all; }
 
 /* Respect reduced motion */
 @media (prefers-reduced-motion: reduce) {
