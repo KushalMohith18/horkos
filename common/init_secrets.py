@@ -26,6 +26,10 @@ LAYOUT = {
     "dashboard_users.json": ["admin", "client"],
     "dashboard_setup_codes.json": ["admin", "client"],  # second secret needed at first sign-in
     "admin_mfa_key": ["admin"],  # encrypts TOTP secrets, kept outside the database
+    "postgres_password": ["postgres"],  # superuser, used only to create roles and schema
+    "pg_gateway_password": ["postgres", "gateway"],
+    "pg_writer_password": ["postgres", "record_writer"],
+    "pg_admin_password": ["postgres", "admin"],
 }
 
 
