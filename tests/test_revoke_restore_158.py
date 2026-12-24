@@ -1,5 +1,6 @@
 """#158: an admin session revoke survives Redis loss and is restored by the rebuild. Real admin app, real login and CSRF,
 fakeredis, in process. No Docker."""
+import asyncio
 import sqlite3
 import time
 from contextlib import asynccontextmanager
@@ -118,3 +119,60 @@ async def test_revoke_is_scoped_to_the_admin_company(app, redis):
         assert (await c.post(f"{API}/sessions/{REF}/revoke", json={"reason": "r"})).status_code == 404
     assert not await redis.exists(keys.revoked("acme", REF), keys.revoked("globex", REF))
     assert "session.revoke" not in audit_actions(app.state.store, "acme")
+
+
+async def test_manual_revoke_survives_loss_of_only_the_revoke_key(app, redis):
+    await routes_rules.on_startup(app)
+    app.state.store.ingest([ev()], "1-0")
+    async with admin_client(app, "acme-admin") as c:
+        assert (await c.post(f"{API}/sessions/{REF}/revoke", json={"reason": "stolen"})).status_code == 204
+    await redis.delete(keys.revoked("acme", REF))          # only the revoke key lost
+    assert await redis.exists(keys.routes(), keys.rules("acme"), keys.rules("globex"))
+    assert await redis.hexists(keys.settings("acme"), "mode")
+    await routes_rules.repair(app)
+    assert 0 < await redis.ttl(keys.revoked("acme", REF)) <= routes_timeline.SESSION_TTL
+
+
+def auto_revoke(store, sid: str, user: str, ts: float) -> None:
+    store._apply(Event(request_id=sid, company="acme", user_id=user, role="customer", session_ref=sid,
+                       operation="GET /orders/{order_id}", decision="revoke", ts=ts).model_dump_json())
+
+
+async def test_user_lock_survives_loss_of_only_the_lock_key(app, redis):
+    await routes_rules.on_startup(app)
+    now = time.time()
+    auto_revoke(app.state.store, "s-a", "u-acme-c1", now - 100)
+    auto_revoke(app.state.store, "s-b", "u-acme-c1", now - 50)   # second revocation within the hour: locked
+    await routes_rules.repair(app)
+    assert 0 < await redis.ttl(keys.lock("acme", "u-acme-c1")) <= keys.LOCK_TTL
+    await redis.delete(keys.lock("acme", "u-acme-c1"))     # only the lock key lost
+    assert await redis.exists(keys.routes(), keys.rules("acme"), keys.rules("globex"))
+    assert await redis.hexists(keys.settings("acme"), "mode")
+    await routes_rules.repair(app)
+    assert 0 < await redis.ttl(keys.lock("acme", "u-acme-c1")) <= keys.LOCK_TTL
+
+
+async def test_unblock_during_restore_is_not_undone(app, redis, monkeypatch):
+    await routes_rules.on_startup(app)
+    app.state.store.ingest([ev()], "1-0")
+    async with admin_client(app, "acme-admin") as c:
+        assert (await c.post(f"{API}/sessions/{REF}/revoke", json={"reason": "r"})).status_code == 204
+        await redis.delete(keys.revoked("acme", REF))      # lost, so the sweep restores it
+        entered, release = asyncio.Event(), asyncio.Event()
+        real_set = redis.set
+
+        async def slow_set(name, *a, **kw):
+            if ":rev:" in name and not entered.is_set():
+                entered.set()
+                await release.wait()                       # the sweep is mid-restore here
+            return await real_set(name, *a, **kw)
+        monkeypatch.setattr(redis, "set", slow_set)
+        sweep = asyncio.create_task(routes_rules.repair(app))
+        await entered.wait()
+        unblock = asyncio.create_task(c.post(f"{API}/sessions/{REF}/unblock", json={"reason": "r"}))
+        await asyncio.sleep(0.05)
+        release.set()
+        await sweep
+        assert (await unblock).status_code == 204
+    assert "session.unblock" in audit_actions(app.state.store, "acme")
+    assert not await redis.exists(keys.revoked("acme", REF))
