@@ -43,7 +43,8 @@ def _redraft(c, company: str) -> None:
         old = Rule.model_validate_json(draft_json)
         if operation in refs and refs[operation] != old.object_refs:
             new = old.model_copy(update={"object_refs": refs[operation]})
-            c.execute("UPDATE access_rows SET draft = ?, change = 'changed' WHERE id = ?",
+            c.execute("UPDATE access_rows SET draft = ?, change = CASE WHEN approved IS NULL THEN change ELSE 'changed' END "
+                      "WHERE id = ?",
                       (new.model_dump_json(), rule_id))
 
 
