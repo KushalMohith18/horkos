@@ -3,7 +3,7 @@
 Off unless the company's settings hash has device_signals = "1" (consent recorded). Then per user it keeps, hashed,
 the last user-agent digest and the coarse client network (IPv4 /16, IPv6 /48) under h:{company}:sig:{user},
 expiring after signals_retention_days (default 7, a Redis TTL).
-check: a change from the last seen device or network is a flag with no reason code. It never blocks: any internal
+check: a change from the last seen device or network is a flag with reason DEVICE_CHANGED. It never blocks: any internal
 error is logged by type only and the request continues, because a failing advisory must not refuse traffic.
 No raw IP, user-agent or token is stored or logged.
 """
