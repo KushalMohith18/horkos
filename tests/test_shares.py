@@ -337,8 +337,9 @@ async def test_sweep_removes_a_restored_grant_while_running_and_survives_errors(
     assert "share.reconcile.removed" in actions(app)
 
 
-async def test_type_without_grant_route_is_refused_and_writes_nothing(client, redis, admin):
+async def test_type_without_grant_route_is_refused_and_writes_nothing(app, client, redis, admin):
     for type_ in ("invoice", "payment", "user", "account"):
         response = await client.post(P, json=body(type=type_), headers=admin)
         assert response.status_code == 422, type_
     assert await redis.keys("h:acme:grant:*") == []
+    assert actions(app).count("share.create.refused") == 4
