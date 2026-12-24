@@ -1,10 +1,12 @@
 """Latency of GET /products at a fixed request rate (NFR-01). Prints measured numbers only.
 
-Through the running stack (direct-url is the demo API, which needs a gateway signature):
-    python traffic/latency.py --url http://127.0.0.1:18080 --direct-url http://127.0.0.1:19000 --hmac-file PATH
+Through the running stack, from inside its internal network (the demo API is not published):
+    docker compose -f docker-compose.yml -f docker-compose.measure.yml run --rm --no-deps latency
 
 In process (no Docker; the gateway and demo API run in this process with fakeredis):
     python traffic/latency.py
+Client, gateway, demo API and Redis then share one event loop. When that saturates, requests queue and p99 grows to
+seconds. Such a figure says nothing about the stack.
 
 Exits 1 if any request fails (transport error or non-2xx status).
 """
@@ -16,16 +18,12 @@ import sys
 import time
 from pathlib import Path
 
-import fakeredis
 import httpx
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from common import keys, signing  # noqa: E402
-from common.init_secrets import _keypair  # noqa: E402
 from common.rules import Rule  # noqa: E402
-from demo_api.app import create_app as demo_app  # noqa: E402
-from gateway.app import create_app as gateway_app  # noqa: E402
 
 PRODUCTS = Rule(operation="GET /products", method="GET", path="/products", public=True,
                 sensitivity="public_read", approved=True)
@@ -89,6 +87,12 @@ async def through_stack(args) -> int:
 
 
 async def in_process(args) -> int:
+    import fakeredis   # here: the latency container has neither fakeredis nor the demo API
+
+    from common.init_secrets import _keypair
+    from demo_api.app import create_app as demo_app
+    from gateway.app import create_app as gateway_app
+
     redis = fakeredis.FakeAsyncRedis(decode_responses=True)
     public_key = _keypair()[1]
     hmac_key = b"in-process-signing-key"
