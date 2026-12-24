@@ -20,6 +20,7 @@ Host ports can be overridden with `HORKOS_GATEWAY_PORT` and `HORKOS_DASHBOARD_PO
 | REDIS_HOST / REDIS_PORT | redis / 6379 | gateway, admin |
 | UPSTREAM_URL | http://demo_api:8000 | gateway |
 | HORKOS_CHECK_TIMEOUT_MS | 50 | gateway |
+| HORKOS_TRUSTED_PROXY_HOPS | 0 (proxies in front; each must append to X-Forwarded-For) | gateway |
 | HORKOS_DB | /data/horkos.db | admin |
 | DASHBOARD_DIR | dashboard/dist | admin |
 | PAYMENT_URL | http://payment_fake:8000 | demo_api |
@@ -114,7 +115,7 @@ SEQUENCE_UNUSUAL, SEQUENCE_LOOP, CHECK_FAILED.
 | h:api:demo:acct:{email digest} | hash company, user_id |
 | h:api:demo:chal:{challenge_id} | account digest, 10 min |
 | h:api:demo:pay_company:{payment_id} | company |
-| h:api:demo:otp:{account,challenge,ip,resend}:{digest} | counters |
+| h:api:demo:otp:{account,challenge,ip,resend,login}:{digest} | counters |
 | h:{company}:settings | hash mode (alert default, block), config_version |
 | h:{company}:rules, model | JSON |
 | h:{company}:rev:{sid or jti}, lock:{user} | revocations and locks, with expiry |

@@ -25,9 +25,11 @@ return 'OK'
 # KEYS[1] payment hash; ARGV[1] order_id, ARGV[2] user.
 CONFIRM_LUA = """
 local st = redis.call('HGET', KEYS[1], 'state')
-if st == false or st == 'created' then return 'MISSING' end
-if st ~= 'paid' then return 'INVALID' end
+if st == false then return 'MISSING' end
 if redis.call('HGET', KEYS[1], 'order_id') ~= ARGV[1] or redis.call('HGET', KEYS[1], 'user') ~= ARGV[2] then return 'INVALID' end
+if st == 'created' then return 'NOT_PAID' end
+if st == 'used' then return 'USED' end
+if st ~= 'paid' then return 'INVALID' end
 redis.call('HSET', KEYS[1], 'state', 'used')
 return 'OK'
 """
@@ -85,6 +87,9 @@ async def _confirm(ctx: Ctx) -> Result:
     if state == "OK":
         ctx.state["payment"] = key
         return Result.ok()
+    # the user's own payment, not paid yet or already used: refused, but not a sign of tampering, so it does not revoke (#72)
+    if state in ("NOT_PAID", "USED"):
+        return Result.block(Reason.PAYMENT_MISSING if state == "NOT_PAID" else Reason.PAYMENT_INVALID, always=True)
     reason = Reason.PAYMENT_MISSING if state == "MISSING" else Reason.PAYMENT_INVALID
     return Result.block(reason, always=True, severity="high")
 
