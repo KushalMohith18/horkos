@@ -16,7 +16,7 @@
 .toolbar {
   display: flex;
   flex-wrap: wrap;
-  align-items: center;
+  align-items: flex-end;
   gap: 12px;
   margin: 12px 0;
 }
@@ -28,18 +28,8 @@
   font-size: 13px;
 }
 
-.table-wrap {
-  overflow-x: auto;
-}
-
 .mono {
-  font-family: ui-monospace, Consolas, monospace;
-  font-size: 13px;
   overflow-wrap: anywhere;
-}
-
-.muted {
-  color: var(--muted, #52606d);
 }
 
 .check {
@@ -50,18 +40,9 @@
 }
 
 .btn-danger {
-  background: var(--block, #b3261e);
-  color: #ffffff;
-  border-color: var(--block, #b3261e);
-}
-
-.btn:focus-visible,
-.btn-primary:focus-visible,
-input:focus-visible,
-select:focus-visible,
-textarea:focus-visible {
-  outline: 2px solid var(--primary, #1f4fbf);
-  outline-offset: 2px;
+  background: var(--block);
+  color: var(--surface);
+  border-color: var(--block);
 }
 
 .status {
@@ -69,35 +50,35 @@ textarea:focus-visible {
   align-items: center;
   gap: 4px;
   padding: 2px 8px;
-  border-radius: 6px;
+  border-radius: 4px;
   font-size: 13px;
-  font-weight: 600;
+  font-weight: 500;
   white-space: nowrap;
 }
 
 .status-approved {
-  color: var(--allow, #1b6e3c);
-  background: #e6f4ea;
+  color: var(--allow);
+  background: var(--allow-bg);
 }
 
 .status-needs-approval {
-  color: var(--flag, #8a5300);
-  background: #fff2d6;
+  color: var(--flag);
+  background: var(--flag-bg);
 }
 
 .status-new {
-  color: var(--would, #5b3fa8);
-  background: #efeafb;
+  color: var(--would);
+  background: var(--would-bg);
 }
 
 .status-changed {
-  color: var(--text, #16202a);
-  background: #e4e9f0;
+  color: var(--text);
+  background: var(--changed-bg);
 }
 
 .status-removed {
-  color: var(--block, #b3261e);
-  background: #fce8e6;
+  color: var(--block);
+  background: var(--block-bg);
 }
 
 .edit-form {
@@ -123,7 +104,7 @@ textarea:focus-visible {
 
 .form-group legend,
 .mode-group legend {
-  font-weight: 600;
+  font-weight: 500;
   padding: 0;
   margin-bottom: 4px;
 }
@@ -146,6 +127,12 @@ textarea:focus-visible {
 .id-row select,
 .id-row input {
   min-height: 32px;
+}
+
+/* A floated legend joins the fieldset flex row, so the top bar stays one line high. */
+.mode-group legend {
+  float: left;
+  margin: 0;
 }
 
 .mode-switch {
@@ -192,20 +179,4 @@ textarea:focus-visible {
   flex-wrap: wrap;
   align-items: center;
   gap: 8px;
-}
-
-.visually-hidden {
-  position: absolute;
-  width: 1px;
-  height: 1px;
-  overflow: hidden;
-  clip: rect(0 0 0 0);
-  white-space: nowrap;
-}
-
-@media (prefers-reduced-motion: reduce) {
-  * {
-    transition: none !important;
-    animation: none !important;
-  }
 }
