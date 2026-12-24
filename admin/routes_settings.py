@@ -6,7 +6,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel
 
 from admin.auth import User, require_admin, require_step_up, require_user
-from admin.routes_rules import all_approved
+from admin.routes_rules import all_approved, save_mode
 from admin.routes_timeline import _change
 from common import keys
 
@@ -17,8 +17,9 @@ class ModeBody(BaseModel):
     mode: Literal["alert", "block"]
 
 
-async def _mode(redis, company: str) -> str:
-    return await redis.hget(keys.settings(company), "mode") or "alert"
+async def _mode(redis, company: str) -> str | None:
+    mode = await redis.hget(keys.settings(company), "mode")
+    return mode if mode in ("alert", "block") else None     # null, as in /summary: the gateway refuses here too
 
 
 async def _all_approved(app, company: str) -> bool:
@@ -40,11 +41,25 @@ async def put_mode(body: ModeBody, request: Request, user: User = Depends(requir
     redis, company = request.app.state.redis, user.company
 
     async def apply():
-        # shadow keys go first: if clearing fails the mode stays where it was
+        previous = await redis.hget(keys.settings(company), "mode")
+        # the stored mode is never weaker than the live one: block is stored before Redis, alert only after it
+        if body.mode == "block":
+            save_mode(request.app.state.store, company, body.mode)
+        # shadow keys next: if clearing fails the mode stays where it was
         if body.mode == "block":  # alert-mode consequences must not outlive alert mode
             async for key in redis.scan_iter(match=f"h:{company}:shadow:*", count=500):
                 await redis.delete(key)
         await redis.hset(keys.settings(company), "mode", body.mode)
+        if body.mode == "alert":
+            try:
+                save_mode(request.app.state.store, company, body.mode)
+            except Exception:
+                # the 503 must match the live mode: put the previous mode back in Redis (the stored one is never weaker)
+                if previous is None:
+                    await redis.hdel(keys.settings(company), "mode")
+                else:
+                    await redis.hset(keys.settings(company), "mode", previous)
+                raise
         await redis.hincrby(keys.settings(company), "config_version", 1)
 
     # the gate check and the write share one critical section, so no rule edit can land between them

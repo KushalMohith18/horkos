@@ -55,6 +55,7 @@ CREATE TABLE IF NOT EXISTS route_table (
     id INTEGER PRIMARY KEY CHECK (id = 1),
     routes TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS company_mode (company TEXT PRIMARY KEY, mode TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS id_names (
     company TEXT NOT NULL,
     name TEXT NOT NULL,
@@ -279,6 +280,26 @@ async def _seed_owners(redis) -> None:
             await _claim(redis, keys.account(account["email"]), company, "user_id", account["user_id"])
 
 
+def save_mode(store, company: str, mode: str) -> None:
+    store.conn.execute("INSERT INTO company_mode (company, mode) VALUES (?, ?) "
+                       "ON CONFLICT(company) DO UPDATE SET mode = excluded.mode", (company, mode))
+
+
+async def _publish_mode(app, company: str) -> None:
+    """Fills a missing mode with the last one an admin chose (alert if never chosen), so a restart after lost
+    Redis data cannot turn block into alert. Never overwrites."""
+    store, redis = app.state.store, app.state.redis
+    row = store.conn.execute("SELECT mode FROM company_mode WHERE company = ?", (company,)).fetchone()
+    live = await redis.hget(keys.settings(company), "mode")
+    if row is None and live in ("alert", "block"):
+        save_mode(store, company, live)   # a mode chosen before the DB record existed is kept for the next restart
+    mode = row[0] if row else "alert"
+    if not await redis.hexists(keys.settings(company), "mode"):
+        # audit first: if the publish fails the next start writes the row again, so a published mode is never unaudited
+        store.audit(company, "system", "settings.mode.published", "settings:mode", mode)
+        await redis.hsetnx(keys.settings(company), "mode", mode)
+
+
 async def on_startup(app) -> None:
     """Drafts the demo spec for a company that has no table yet, seeds demo owners, and publishes what is stored."""
     store = app.state.store
@@ -296,6 +317,7 @@ async def on_startup(app) -> None:
     await publish_routes(app)
     for company in seed.COMPANIES:
         await publish_company(app, company)
+        await _publish_mode(app, company)
 
 
 @router.get("/access-rules")

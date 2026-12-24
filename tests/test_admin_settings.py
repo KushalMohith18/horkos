@@ -52,17 +52,23 @@ def _audit(app, company="acme") -> list[str]:
     return [r["action"] for r in app.state.store.audit_list(company, None, 100)]
 
 
-async def test_settings_default_is_alert_and_not_approved_when_nothing_is_published(client):
+async def test_settings_reports_no_mode_and_not_approved_when_nothing_is_published(client):
     r = await client.get(P + "/settings")
     assert r.status_code == 200
-    assert r.json() == {"mode": "alert", "all_approved": False}
+    assert r.json() == {"mode": None, "all_approved": False}
+
+
+@pytest.mark.parametrize("stored", ["off", ""])
+async def test_settings_reports_no_mode_for_an_invalid_stored_mode(client, redis_store, stored):
+    await redis_store.hset(keys.settings("acme"), "mode", stored)
+    assert (await client.get(P + "/settings")).json()["mode"] is None
 
 
 async def test_block_is_refused_while_a_rule_is_unapproved(client, app, redis_store):
     await redis_store.set(keys.rules("acme"), _rules(approved=False))
     r = await client.put(P + "/settings/mode", json={"mode": "block"})
     assert r.status_code == 409
-    assert (await client.get(P + "/settings")).json()["mode"] == "alert"
+    assert (await client.get(P + "/settings")).json()["mode"] is None
     assert "settings.mode" not in _audit(app)
 
 
@@ -82,6 +88,8 @@ async def test_block_with_every_rule_approved_clears_shadow_keys_and_is_audited(
     assert await redis_store.exists(keys.shadow("h:acme:rl:u1:x")) == 0
     assert await redis_store.exists("h:globex:shadow:keep") == 1
     assert "settings.mode" in _audit(app)
+    stored = app.state.store.conn.execute("SELECT mode FROM company_mode WHERE company = 'acme'").fetchone()
+    assert stored == ("block",)     # what a restart republishes
 
 
 async def test_back_to_alert_needs_no_approval_and_keeps_shadow_keys(client, redis_store):
@@ -134,3 +142,48 @@ async def test_failed_audit_leaves_the_mode_unchanged(client, app, redis_store):
     r = await client.put(P + "/settings/mode", json={"mode": "block"})
     assert r.status_code == 503
     assert await redis_store.hget(keys.settings("acme"), "mode") is None
+
+
+async def test_failed_stored_block_write_leaves_redis_mode_unchanged(client, app, redis_store, monkeypatch):
+    from admin import routes_settings
+    await redis_store.hset(keys.settings("acme"), "mode", "alert")
+
+    async def approved(*_args):
+        return True
+
+    def fail(*_args):
+        raise RuntimeError("disk full")
+    monkeypatch.setattr(routes_settings, "_all_approved", approved)
+    monkeypatch.setattr(routes_settings, "save_mode", fail)
+    r = await client.put(P + "/settings/mode", json={"mode": "block"})
+    assert r.status_code == 503
+    assert await redis_store.hget(keys.settings("acme"), "mode") == "alert"
+    assert "settings.mode.failed" in _audit(app)
+
+
+async def test_failed_switch_to_alert_keeps_block_stored(client, app, redis_store, monkeypatch):
+    from admin import routes_settings
+    routes_settings.save_mode(app.state.store, "acme", "block")
+    await redis_store.hset(keys.settings("acme"), "mode", "block")
+
+    async def fail(*_args, **_kwargs):
+        raise RuntimeError("redis down")
+    monkeypatch.setattr(redis_store, "hset", fail)
+    r = await client.put(P + "/settings/mode", json={"mode": "alert"})
+    assert r.status_code == 503
+    stored = app.state.store.conn.execute("SELECT mode FROM company_mode WHERE company = 'acme'").fetchone()
+    assert stored == ("block",)   # a restore after lost Redis data must not weaken the live mode
+
+
+async def test_failed_stored_alert_write_puts_block_back_in_redis(client, app, redis_store, monkeypatch):
+    from admin import routes_settings
+    routes_settings.save_mode(app.state.store, "acme", "block")
+    await redis_store.hset(keys.settings("acme"), "mode", "block")
+
+    def fail(*_args):
+        raise RuntimeError("disk full")
+    monkeypatch.setattr(routes_settings, "save_mode", fail)
+    r = await client.put(P + "/settings/mode", json={"mode": "alert"})
+    assert r.status_code == 503
+    assert await redis_store.hget(keys.settings("acme"), "mode") == "block"   # the 503 matches the live mode
+    assert "settings.mode.failed" in _audit(app)
