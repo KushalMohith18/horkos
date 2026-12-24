@@ -5,6 +5,7 @@ It counts as stopped only when the gateway refused (or flagged) it for a reason 
 the admin API events. A refusal for any other reason (CHECK_FAILED, UNKNOWN_ROUTE, expired token) is not detection.
 Nothing here logs or stores tokens, OTPs, passwords, emails or bodies.
 """
+import atexit
 import json
 import os
 import sys
@@ -104,6 +105,13 @@ class Api:
 
     def stopped(self, mark: set[str], user_id: str, expected: set[str], refused: bool) -> bool:
         return refused and bool(self.reasons(COMPANY[user_id], user_id, mark, expected) & expected)
+
+
+@atexit.register
+def close_dashboards() -> None:
+    """Logs out the shared dashboard sessions when the process ends."""
+    while Api._dashboards:
+        Api._dashboards.popitem()[1].close()
 
 
 def login(email: str) -> str:

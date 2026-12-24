@@ -1,4 +1,5 @@
 import json
+import random
 
 import fakeredis
 import httpx
@@ -9,6 +10,8 @@ from fastapi.testclient import TestClient
 from admin import auth
 from admin.app import create_app
 from traffic import client as traffic_client
+from traffic import normal
+from traffic.attacks import _common
 from traffic.client import ApiError, check, session_cookie
 from traffic.normal import ID_LIKE
 
@@ -70,8 +73,8 @@ def admin_app(tmp_path, monkeypatch):
     secrets.mkdir()
     (secrets / "dashboard_users.json").write_text(json.dumps(USERS), encoding="utf-8")
     monkeypatch.setattr(traffic_client, "CLIENT_SECRETS", secrets)
-    real_client = httpx.Client
-    monkeypatch.setattr(traffic_client.httpx, "Client", lambda **kw: real_client(transport=AppTransport(app), **kw))
+    for owner, name in ((traffic_client.httpx, "Client"), (traffic_client, "DashboardClient")):
+        monkeypatch.setattr(owner, name, lambda cls=getattr(owner, name), **kw: cls(transport=AppTransport(app), **kw))
     return app
 
 
@@ -93,3 +96,41 @@ def test_dashboard_login_wrong_password_raises_without_a_session(admin_app, monk
     with pytest.raises(ApiError) as err:
         traffic_client.dashboard_login("acme-admin")
     assert str(err.value) == "POST /auth/login -> 401"
+
+
+def _session_status(dash) -> int:
+    """What the server says about this client's cookie, asked on a separate client."""
+    with traffic_client.httpx.Client(base_url=dash.base_url) as other:
+        return other.get("auth/me", headers={"Cookie": dash.headers["Cookie"]}).status_code
+
+
+def test_dashboard_session_is_ended_when_the_with_block_exits_even_on_error(admin_app):
+    with pytest.raises(RuntimeError, match="boom"):
+        with traffic_client.dashboard_login("acme-admin") as dash:
+            assert _session_status(dash) == 200
+            raise RuntimeError("boom")
+    assert _session_status(dash) == 401
+
+
+def test_shared_attack_dashboard_sessions_are_ended_at_exit(admin_app, monkeypatch):
+    monkeypatch.setattr(_common.Api, "_dashboards", {})
+    dash = _common.Api().dashboard("acme-viewer")
+    _common.close_dashboards()
+    assert _session_status(dash) == 401 and not _common.Api._dashboards
+
+
+def test_a_failed_logout_warns_without_hiding_the_run(capsys):
+    def down(request):
+        raise httpx.ConnectError("secret-detail", request=request)
+
+    with traffic_client.DashboardClient(transport=httpx.MockTransport(down), base_url="http://admin"):
+        pass
+    err = capsys.readouterr().err
+    assert "dashboard session not ended" in err and "secret-detail" not in err
+
+
+def test_normal_dashboard_session_succeeds_against_the_real_admin_app(admin_app):
+    st = normal.Stats()
+    with traffic_client.dashboard_login("acme-viewer") as dash:
+        normal.dashboard_session(random.Random(1), st, dash)
+    assert st.requests == 3 and not st.unexpected
