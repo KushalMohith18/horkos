@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { ADMIN_REQUIRED, ConfirmDialog, LoadError, isAdminRefusal } from "./ui";
+import { ADMIN_REQUIRED, ConfirmDialog, LoadError, UNKNOWN_OUTCOME, isAdminRefusal, unknownOutcome } from "./ui";
 import { Icon } from "./Icon";
 import { api, ApiError } from "../api";
 import { usePoll } from "../usePoll";
@@ -64,7 +64,8 @@ export default function Drawer({ id, me, onClose }: Props) {
       void detail.reload();
     } catch (err) {
       setPending(null);
-      setNotice({ ok: false, text: `Not saved: ${errorText(err)}` });
+      setNotice(failure(err));
+      if (unknownOutcome(err)) void detail.reload();
     } finally {
       setBusy(false);
     }
@@ -82,7 +83,8 @@ export default function Drawer({ id, me, onClose }: Props) {
       await api<void>("POST", `/events/${encodeURIComponent(id)}/feedback`, { verdict });
       setNotice({ ok: true, text: "Saved." });
     } catch (err) {
-      setNotice({ ok: false, text: `Not saved: ${errorText(err)}` });
+      setNotice(failure(err));
+      if (unknownOutcome(err)) void detail.reload();
     } finally {
       setBusy(false);
     }
@@ -320,6 +322,12 @@ export default function Drawer({ id, me, onClose }: Props) {
       </ConfirmDialog>
     </dialog>
   );
+}
+
+// No answer means the server may have applied the change: say so instead of "Not saved".
+function failure(err: unknown): { ok: false; text: string } {
+  if (unknownOutcome(err)) return { ok: false, text: UNKNOWN_OUTCOME };
+  return { ok: false, text: `Not saved: ${errorText(err)}` };
 }
 
 function errorText(err: unknown): string {
