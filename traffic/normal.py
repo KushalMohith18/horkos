@@ -17,7 +17,8 @@ import httpx
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from common.seed import COMPANIES, PRODUCTS  # noqa: E402
-from traffic.client import ApiError, check, dashboard_login, gateway_client, is_refusal, login  # noqa: E402
+from traffic.client import (  # noqa: E402
+    ApiError, check, dashboard_login, end_sessions_on_term, gateway_client, is_refusal, login)
 
 CUSTOMERS = [f"c1@{co}.test" for co in COMPANIES]   # the c2 customers are reserved for the attacks
 ADMINS = [f"a1@{co}.test" for co in COMPANIES]
@@ -166,6 +167,7 @@ def main() -> int:
     parser.add_argument("--sessions", type=int, default=2000)
     parser.add_argument("--seed", type=int, default=1)
     args = parser.parse_args()
+    end_sessions_on_term()
     st, _ = simulate(args.sessions, args.seed)
     print(f"sessions {st.sessions}, requests {st.requests}, aborted {st.aborted}")
     for key, count in st.unexpected.most_common():

@@ -5,6 +5,7 @@ It counts as stopped only when the gateway refused (or flagged) it for a reason 
 the admin API events. A refusal for any other reason (CHECK_FAILED, UNKNOWN_ROUTE, expired token) is not detection.
 Nothing here logs or stores tokens, OTPs, passwords, emails or bodies.
 """
+import atexit
 import json
 import os
 import sys
@@ -46,6 +47,7 @@ class Api:
 
     # Shared by every attack: the admin API allows only 5 logins per account and minute.
     _dashboards: dict[str, httpx.Client] = {}
+    _dashboard_lock = threading.Lock()
 
     def __init__(self, base_url: str | None = None):
         port = os.environ.get("HORKOS_GATEWAY_PORT", "8080")
@@ -74,9 +76,10 @@ class Api:
 
 
     def dashboard(self, username: str) -> httpx.Client:
-        if username not in self._dashboards:
-            self._dashboards[username] = client.dashboard_login(username)
-        return self._dashboards[username]
+        with Api._dashboard_lock:   # the cache is shared, so two first calls must not both log in and drop one session
+            if username not in self._dashboards:
+                self._dashboards[username] = client.dashboard_login(username)
+            return self._dashboards[username]
 
     def events(self, company: str) -> list[dict]:
         response = self.dashboard(f"{company}-viewer").get("/events", params={"limit": 200})
@@ -104,6 +107,13 @@ class Api:
 
     def stopped(self, mark: set[str], user_id: str, expected: set[str], refused: bool) -> bool:
         return refused and bool(self.reasons(COMPANY[user_id], user_id, mark, expected) & expected)
+
+
+@atexit.register
+def close_dashboards() -> None:
+    """Logs out the shared dashboard sessions when the process ends."""
+    while Api._dashboards:
+        Api._dashboards.popitem()[1].close()
 
 
 def login(email: str) -> str:
@@ -158,6 +168,7 @@ def failed(result: dict) -> bool:
 
 def cli(name: str, run) -> int:
     """`python -m traffic.attacks.<name>`: one JSON line, exit 1 on error or harm."""
+    client.end_sessions_on_term()
     try:
         result = run()
     except Exception as exc:  # type only: messages could carry request data
