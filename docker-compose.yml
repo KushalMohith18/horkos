@@ -70,11 +70,11 @@ services:
   admin:
     <<: *app
     build: { context: ., dockerfile: admin/Dockerfile }
-    environment: { REDIS_HOST: redis, HORKOS_DB: /data/horkos.db }
+    environment: { REDIS_HOST: redis, PGHOST: postgres, HORKOS_DB: /data/horkos.db }
     volumes: ["./secrets/admin:/run/horkos:ro", "admin_data:/data"]
     ports: ["127.0.0.1:${HORKOS_DASHBOARD_PORT:-8081}:8000"]
     networks: [internal, edge]
-    depends_on: [redis]
+    depends_on: { redis: { condition: service_started }, postgres: { condition: service_healthy } }
 
 networks:
   internal: { internal: true }

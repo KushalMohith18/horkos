@@ -264,7 +264,7 @@ test("7: skeletons on first load", async () => {
   expect(host.querySelector(".skeleton")).not.toBeNull();
 });
 
-test("7: signing out shows the session ended message", async () => {
+test("7: a deliberate sign out does not show the session ended message", async () => {
   handler = (_, path) => {
     if (path === "/auth/me") return { ...admin, csrf_token: "t" };
     if (path === "/auth/logout") return new Response(null, { status: 204 });
@@ -272,7 +272,15 @@ test("7: signing out shows the session ended message", async () => {
   };
   await show(<App />);
   await click(button("Sign out"));
-  expect(host.textContent).toContain("Your session ended. Sign in again.");
+  expect(host.textContent).not.toContain("Your session ended. Sign in again.");
+});
+
+test("drawer shows latency rounded to whole milliseconds", async () => {
+  handler = (_, path) =>
+    path === "/events/u1" ? { ...detail, latency_ms: 3.1671969991293736 } : { items: [event("u1")], next: null };
+  await show(<Drawer id="u1" me={admin} onClose={() => {}} />);
+  expect(host.textContent).toContain("3 ms");
+  expect(host.textContent).not.toContain("3.1671");
 });
 
 test("a failed sign-out message sits in the page column, not at the window edges", async () => {
@@ -344,7 +352,9 @@ test.each([
   await click(button("Sign out"));
   expect(sent).toHaveLength(posts);
   expect(host.textContent).not.toContain("Admin role required");
-  expect(host.textContent!.includes("Your session ended.")).toBe(posts === 2);
+  // A deliberate sign out never shows the session-ended text. Only the same user reaches the signed-out screen.
+  expect(host.textContent).not.toContain("Your session ended.");
+  expect(host.querySelector("#login-title")?.textContent ?? null).toBe(posts === 2 ? "Sign in to Horkos" : null);
 });
 
 const at = (id: string, ts: number) => ({ ...event(id), ts });

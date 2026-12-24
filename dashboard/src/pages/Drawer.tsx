@@ -203,7 +203,7 @@ export default function Drawer({ id, me, onClose }: Props) {
               <dt>Score</dt>
               <dd>{d.score === null ? "Not scored" : d.score.toFixed(2)}</dd>
               <dt>Latency</dt>
-              <dd>{d.latency_ms === null ? "Not measured" : `${d.latency_ms} ms`}</dd>
+              <dd>{d.latency_ms === null ? "Not measured" : `${Math.round(d.latency_ms)} ms`}</dd>
               <dt>Request ID</dt>
               <dd>{d.request_id}</dd>
             </dl>

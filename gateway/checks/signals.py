@@ -7,10 +7,12 @@ check: a change from the last seen device or network is a flag with reason DEVIC
 error is logged by type only and the request continues, because a failing advisory must not refuse traffic.
 No raw IP, user-agent or token is stored or logged.
 """
+import hashlib
+import hmac
 import ipaddress
 import logging
 
-from common import keys
+from common import config, keys
 from common.reasons import Reason
 from gateway.context import Ctx, Result
 
@@ -25,6 +27,11 @@ def _coarse_network(ip: str) -> str:
     return str(ipaddress.ip_network(f"{ip}/{prefix}", strict=False).network_address)
 
 
+def _keyed_digest(secret: bytes, value: str) -> str:
+    # keyed: a coarse network has only 2^16 IPv4 values, so an unkeyed hash could be reversed by enumeration
+    return hmac.new(secret, value.strip().lower().encode(), hashlib.sha256).hexdigest()[:32]
+
+
 async def check(ctx: Ctx) -> Result:
     c = ctx.claims
     if c is None:
@@ -32,14 +39,15 @@ async def check(ctx: Ctx) -> Result:
     try:
         settings_key = keys.settings(c.company)
         key = keys.signals(c.company, c.sub)
-        current = {"device": keys.digest(ctx.headers.get("user-agent", "")),
-                   "network": keys.digest(_coarse_network(ctx.client_ip))}
         # WATCH the settings: a consent withdrawal that lands after our read aborts this write (WatchError, skipped)
         async with ctx.redis.pipeline(transaction=True) as p:
             await p.watch(settings_key)
             settings = await p.hgetall(settings_key)
             if settings.get("device_signals") != "1":      # off by default; consent not recorded
                 return Result.ok()
+            secret = config.secret("signals_hmac")         # read only with consent; missing secret -> advisory skipped
+            current = {"device": _keyed_digest(secret, ctx.headers.get("user-agent", "")),
+                       "network": _keyed_digest(secret, _coarse_network(ctx.client_ip))}
             retention = int(settings.get("signals_retention_days") or DEFAULT_RETENTION_DAYS) * 86400
             previous = await p.hgetall(key)
             p.multi()
