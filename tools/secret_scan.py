@@ -26,6 +26,10 @@ PATTERNS = {
 LOG_PATTERNS = {
     "labelled-otp": re.compile(r"(?i)\b(?:otp|totp|one[_ -]?time[_ -]?(?:code|password)|verification[_ -]?code)"
                                r"[\"']?\s*[:=]\s*[\"']?\d{6}\b"),
+    # Opaque tokens have no shape of their own, so the header, cookie or field name is the label.
+    "bearer-token": re.compile(r"(?i)\bbearer\s+[A-Za-z0-9._~+/=-]{20,}"),
+    "session-cookie": re.compile(r"__Host-horkos_(?:session|pending)=[A-Za-z0-9._~+/=-]{16,}"),
+    "recovery-code": re.compile(r"(?i)recovery[_ -]?codes?[\"']?\s*[:=]\s*[\[\"' ]*[0-9a-f]{5}-[0-9a-f]{5}\b"),
     "labelled-password": re.compile(r"(?i)\b(?:password|passwd|(?:totp|otp)[_ -]?secret)[\"']?\s*[:=]\s*[\"']?\S{6,}"),
 }
 MIN_VALUE = 16          # generated secrets are at least 16 characters; shorter strings give false hits

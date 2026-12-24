@@ -79,6 +79,18 @@ def test_labelled_otp_and_password_in_logs_fail(repo, line):
     assert "493817" not in bad.stdout and "hunter2" not in bad.stdout
 
 
+@pytest.mark.parametrize("line,rule,secret", [
+    ("Authorization: Bearer " + "Qz7" * 12, "bearer-token", "Qz7Qz7"),
+    ("cookie: __Host-horkos_session=" + "Vk4" * 12, "session-cookie", "Vk4Vk4"),
+    ("set-cookie: __Host-horkos_pending=" + "Vk4" * 12 + "; Secure", "session-cookie", "Vk4Vk4"),
+    ('{"recovery_codes": ["0a1b2-c3d4e"]}', "recovery-code", "0a1b2"),
+])
+def test_opaque_tokens_and_recovery_codes_in_logs_fail(repo, line, rule, secret):
+    bad = scan(repo, "--logs", stdin=f"gateway ok\n{line}\n")
+    assert bad.returncode == 1 and f"<stdin>:2: {rule}" in bad.stdout
+    assert secret not in bad.stdout + bad.stderr
+
+
 def test_labelled_patterns_stay_out_of_source_files(repo):
     track(repo, "src/app.py", 'password = os.environ["DB_PASSWORD"]\notp = 123456\n')
     assert scan(repo).returncode == 0
