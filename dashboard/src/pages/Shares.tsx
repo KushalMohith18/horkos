@@ -20,6 +20,8 @@ interface ShareList {
 const RECORD_TYPES = ['order'];
 const LEVEL_LABEL: Record<ShareLevel, string> = { read: 'Read', update: 'Read and update' };
 const NOT_FOUND = 'No such record or user in your company.';
+// No response means the write may have gone through; the list is reloaded so the admin can see which.
+const UNKNOWN_OUTCOME = 'No answer from the server. The change may have gone through: check the list before you retry.';
 const MAX_REASON = 200;
 
 // A viewer gets 403 from GET /shares; that is shown as a refusal, not as a load error.
@@ -47,7 +49,9 @@ export default function Shares({ me }: { me: Me }) {
   const formId = useId();
 
   const forbidden = data === FORBIDDEN;
-  const items = data && data !== FORBIDDEN ? data.items : [];
+  // shortcut: expiry is checked on render only, so a row lapses on the next render, not at the exact second; add a timer if the page must update itself.
+  const now = Date.now() / 1000;
+  const items = data && data !== FORBIDDEN ? data.items.filter((s) => s.expires_at > now) : [];
 
   // A withdrawn row takes the focused button with it; give keyboard users a place to continue from.
   useEffect(() => {
@@ -88,7 +92,11 @@ export default function Shares({ me }: { me: Me }) {
       // The input stays so the admin can correct it.
       if (isAdminRefusal(e)) setFormError(ADMIN_REQUIRED);
       else if (e instanceof ApiError && e.status === 404) setFormError(NOT_FOUND);
-      else setFormError(`Not saved: ${messageOf(e)}`);
+      else if (e instanceof ApiError) setFormError(`Not saved: ${messageOf(e)}`);
+      else {
+        setFormError(UNKNOWN_OUTCOME);
+        reload();
+      }
     } finally {
       setBusy(false);
     }
@@ -109,7 +117,12 @@ export default function Shares({ me }: { me: Me }) {
       if (e instanceof ApiError && e.status === 404) {
         setActionError('This share no longer exists.');
         reload();
-      } else setActionError(isAdminRefusal(e) ? ADMIN_REQUIRED : `Not saved: ${messageOf(e)}`);
+      } else if (e instanceof ApiError) {
+        setActionError(isAdminRefusal(e) ? ADMIN_REQUIRED : `Not saved: ${messageOf(e)}`);
+      } else {
+        setActionError(UNKNOWN_OUTCOME);
+        reload();
+      }
     } finally {
       setBusy(false);
     }
@@ -137,7 +150,7 @@ export default function Shares({ me }: { me: Me }) {
             <thead>
               <tr>
                 <th scope="col">Record</th>
-                <th scope="col">User</th>
+                <th scope="col">User ID</th>
                 <th scope="col">Level</th>
                 <th scope="col">Expires</th>
                 <th scope="col">Withdraw</th>

@@ -31,6 +31,17 @@ async function render(me = admin) {
   await settle();
 }
 
+// Sets form fields by their label text, the way a user types into them.
+function fill(values: Record<string, string>) {
+  for (const [label, value] of Object.entries(values)) {
+    const el = [...host.querySelectorAll("label")].find((l) => l.textContent?.startsWith(label))!;
+    const input = el.querySelector("input, select") as HTMLInputElement;
+    const setter = Object.getOwnPropertyDescriptor(Object.getPrototypeOf(input), "value")!.set!;
+    setter.call(input, value);
+    input.dispatchEvent(new Event(input.tagName === "SELECT" ? "change" : "input", { bubbles: true }));
+  }
+}
+
 beforeEach(() => {
   (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
   // jsdom has no modal dialogs.
@@ -124,4 +135,47 @@ test("only order can be chosen: the server refuses every other record type", asy
   await render();
   const options = [...host.querySelector("form select")!.querySelectorAll("option")].map((o) => o.value);
   expect(options).toEqual(["order"]);
+});
+
+test("the user column is labelled as a user ID, since the list has no email", async () => {
+  handler = () => json({ items: [share()] });
+  await render();
+  expect(host.querySelectorAll("th")[1].textContent).toBe("User ID");
+});
+
+test("a share that has already expired is not listed", async () => {
+  handler = () => json({ items: [share({ expires_at: 1 })] });
+  await render();
+  expect(host.querySelector("table")).toBeNull();
+  expect(host.textContent).toContain("Nothing is shared.");
+});
+
+test("a create that got no answer does not claim it failed, and reloads the list", async () => {
+  handler = (method) => {
+    if (method === "POST") throw new TypeError("Failed to fetch");
+    return json({ items: [] });
+  };
+  await render();
+  fill({ "Record ID": "o-1", "Grantee email": "a@example.com", Expires: "2027-06-01T10:00", Reason: "support ticket" });
+  await act(async () => host.querySelector("form")!.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true })));
+  await settle();
+  expect(host.textContent).toContain("No answer from the server");
+  expect(host.textContent).not.toContain("Not saved");
+  expect(calls[calls.length - 1].method).toBe("GET");
+});
+
+test("a withdraw that got no answer does not claim it failed, and reloads the list", async () => {
+  handler = (method) => {
+    if (method === "DELETE") throw new TypeError("Failed to fetch");
+    return json({ items: [share()] });
+  };
+  await render();
+  await act(async () => host.querySelector<HTMLButtonElement>('button[aria-label^="Withdraw order o-42"]')!.click());
+  await settle();
+  const confirm = [...host.querySelectorAll("button")].find((b) => b.textContent === "Withdraw" && !b.getAttribute("aria-label"))!;
+  await act(async () => confirm.click());
+  await settle();
+  expect(host.textContent).toContain("No answer from the server");
+  expect(host.textContent).not.toContain("Not saved");
+  expect(calls[calls.length - 1].method).toBe("GET");
 });
