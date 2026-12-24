@@ -5,6 +5,7 @@ DELETE, export and share operations are never granted. Expired, withdrawn or cro
 import json
 import time
 
+import httpx
 import pytest
 
 from common import keys
@@ -236,5 +237,22 @@ async def test_grant_refuses_record_named_on_another_records_route(client, redis
     await redis.hset(keys.owner("cart", "cart-1"), mapping={"company": "acme", "owner": GRANTEE})
     await put_grant(redis, level="update")
     response = await client.put("/carts/cart-1", json={"order_id": "ord-1001"}, headers=auth(token))
+    assert response.status_code == 403
+    assert (await last_decision(redis))["reasons"] == ["NOT_OWNER"]
+
+
+async def test_grant_made_and_withdrawn_through_admin_api_is_honoured_then_refused(
+        client, redis, token, shared, tmp_path):
+    from admin.app import create_app
+    from tests.test_shares import P, USERS, body, session
+
+    admin_app = create_app(redis=redis, db_path=str(tmp_path / "e2e.db"), users=USERS)  # no on_startup: it republishes the demo rules
+    await redis.hset(keys.account("grantee@acme.test"), mapping={"company": "acme", "user_id": GRANTEE})
+    admin = await session(admin_app, "acme-admin", "acme", "admin")
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=admin_app), base_url="https://admin.test") as ac:
+        grant_id = (await ac.post(P, json=body(id="ord-1001", email="grantee@acme.test"), headers=admin)).json()["id"]
+        assert (await client.get("/orders/ord-1001", headers=auth(token))).status_code != 403
+        assert (await ac.delete(f"{P}/{grant_id}", headers=admin)).status_code == 204
+    response = await client.get("/orders/ord-1001", headers=auth(token))
     assert response.status_code == 403
     assert (await last_decision(redis))["reasons"] == ["NOT_OWNER"]
