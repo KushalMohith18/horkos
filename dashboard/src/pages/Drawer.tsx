@@ -192,6 +192,12 @@ export default function Drawer({ id, me, onClose }: Props) {
             <dl className="facts">
               <dt>Owner match</dt>
               <dd>{d.snapshot.owner_match === null ? "Unknown" : d.snapshot.owner_match ? "Yes" : "No"}</dd>
+              {d.snapshot.grant_id && (
+                <>
+                  <dt>Shared grant</dt>
+                  <dd>{d.snapshot.grant_id}</dd>
+                </>
+              )}
               <dt>Score</dt>
               <dd>{d.score === null ? "Not scored" : d.score.toFixed(2)}</dd>
               <dt>Latency</dt>

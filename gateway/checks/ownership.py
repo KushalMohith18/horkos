@@ -1,5 +1,11 @@
-"""Object ownership (FR-06, FR-07). Owners come only from successful creates; reads never teach ownership."""
+"""Object ownership (FR-06, FR-07). Owners come only from successful creates; reads never teach ownership.
+
+An explicit grant (D11) lets one user of the owner's company touch one record: "read" allows GET only,
+"update" also allows PUT and PATCH. DELETE, export and share operations are never granted.
+"""
 import logging
+import math
+import time
 
 from common import keys
 from common.reasons import Reason
@@ -11,6 +17,12 @@ log = logging.getLogger("horkos.ownership")
 # Distinct denied IDs per user before ID_ENUMERATION. Not above REVOKE_AFTER: a revoked session sends no more.
 ENUM_LIMIT = REVOKE_AFTER
 MISS_TTL = 600      # seconds
+GRANT_METHODS = {
+    "read": frozenset({"GET"}),
+    "update": frozenset({"GET", "PUT", "PATCH"}),
+}
+# Export and sharing are their own permissions (FR-08), not part of "read" or "update".
+NEVER_GRANTED = frozenset({"export", "share", "shares", "grant", "grants"})
 
 
 def applies(ctx: Ctx) -> bool:
@@ -38,6 +50,40 @@ def _verdict(ctx: Ctx, owner: dict) -> Reason | None:
     return Reason.NOT_OWNER
 
 
+async def _grant(ctx: Ctx, type_: str, id_: str) -> str | None:
+    """Grant ID when an explicit grant for this caller, record and method exists and is live; else None.
+
+    Only called for the owner's company (see _verdict). The grant record must name the caller's company and
+    user as well as sit under the company-scoped key, so a hand-written record cannot cross companies.
+    """
+    if NEVER_GRANTED & {s.lower() for s in ctx.rule.path.split("/")}:
+        return None
+    # The grant covers the record's own route only: "/orders/{order_id}", not "/orders/{order_id}/transfer".
+    if not ctx.rule.path.rsplit("/", 1)[-1].startswith("{"):
+        return None
+    grant = await ctx.redis.hgetall(keys.grant(ctx.claims.company, type_, id_, ctx.claims.sub))
+    if not grant or grant.get("company") != ctx.claims.company or grant.get("user") != ctx.claims.sub:
+        return None
+    methods = GRANT_METHODS.get(grant.get("level", ""))
+    if methods is None or ctx.method.upper() not in methods:
+        return None
+    try:
+        if not time.time() < float(grant.get("expires_at", "")) < math.inf:     # nan and inf are refused
+            return None
+    except ValueError:
+        return None
+    return grant.get("grant_id") or None
+
+
+async def _allowed(ctx: Ctx, type_: str, id_: str, owner: dict) -> tuple[Reason | None, str | None]:
+    """(reason to refuse or None, grant ID that allowed it or None)."""
+    reason = _verdict(ctx, owner)
+    if reason is not Reason.NOT_OWNER:
+        return reason, None
+    grant_id = await _grant(ctx, type_, id_)
+    return (None, grant_id) if grant_id else (reason, None)
+
+
 async def _deny(ctx: Ctx, denied: list[tuple[str, str, Reason]]) -> Result:
     key = keys.object_miss(ctx.claims.company, ctx.claims.sub)
     if ctx.mode == "alert":
@@ -55,6 +101,7 @@ async def check(ctx: Ctx) -> Result:
     if not applies(ctx) or not ctx.rule.object_refs:
         return Result.ok()
     pairs = []
+    shareable = set()       # a grant opens only the record the route itself addresses
     for ref in ctx.rule.object_refs:
         if ref.location == "path":
             value = ctx.path_params[ref.name]      # KeyError: table and route disagree, fail closed
@@ -71,15 +118,27 @@ async def check(ctx: Ctx) -> Result:
         except ValueError:
             return Result.block(Reason.BAD_REQUEST, always=True)
         pairs.append((ref.type, value))
+        if ref.location == "path" and ctx.rule.path.endswith(f"/{{{ref.name}}}"):
+            shareable.add((ref.type, value))
     if not pairs:
         return Result.ok()
     denied = []
+    used = None
     for (type_, value), owner in zip(pairs, await _owners(ctx, pairs)):
-        reason = _verdict(ctx, owner)
+        if (type_, value) in shareable:
+            reason, grant_id = await _allowed(ctx, type_, value, owner)
+        else:
+            reason, grant_id = _verdict(ctx, owner), None
         if reason is not None:
             denied.append((type_, value, reason))
-    ctx.snapshot.owner_match = not denied
-    return await _deny(ctx, denied) if denied else Result.ok()
+        elif grant_id and used is None:
+            used = grant_id
+    ctx.snapshot.owner_match = not denied and used is None     # a grant is not ownership
+    if denied:
+        return await _deny(ctx, denied)
+    if used:
+        ctx.snapshot.grant_id = used
+    return Result.ok()
 
 
 async def _record_owner(ctx: Ctx, creates: Creates, data) -> None:
@@ -117,8 +176,14 @@ async def _check_response(ctx: Ctx, data) -> Result | None:
         for value in _response_values(data, ref.name):
             if value is not None:               # e.g. invoice_id is null before payment
                 pairs.append((ref.type, value))
-    if any(_verdict(ctx, owner) is not None for owner in await _owners(ctx, pairs)):
-        return _leak()
+    used = None
+    for (type_, value), owner in zip(pairs, await _owners(ctx, pairs)):
+        reason, grant_id = await _allowed(ctx, type_, value, owner)
+        if reason is not None:
+            return _leak()
+        used = used or grant_id
+    if used:
+        ctx.snapshot.grant_id = ctx.snapshot.grant_id or used   # the grant on the requested record wins
     return None
 
 
