@@ -161,7 +161,9 @@ Never stored: tokens, OTPs, passwords, emails, bodies, raw paths.
   - Learning: a `would_block` event whose only reason is `RULE_NOT_APPROVED` passed every other check, so it counts as clean.
 
 ## 11. Admin API, `/admin/v1` (port 8081, same origin as dashboard, no CORS)
-Cookie `__Host-horkos_session` (HttpOnly, Secure, Path=/, SameSite=Strict; 8 h absolute, 30 min idle). A session is
+Cookie `__Host-horkos_session` (HttpOnly, Secure, Path=/, SameSite=Strict; 8 h absolute, 30 min idle). A request with
+`X-Horkos-Idle: 1` (the dashboard sends it on reads after a minute without input, so polling is not activity) does not
+restart the idle time. A session is
 void once the account's session version changes (password change, reset) or the account is removed or its company or
 role changes. Pending sign-in cookie `__Host-horkos_pending` (5 min, valid only on the sign-in endpoints).
 Password, setup code, TOTP secret (encrypted) and session version are kept in the admin database, never in Redis.
