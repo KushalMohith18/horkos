@@ -1,8 +1,8 @@
 -- Horkos records database (PostgreSQL). Run once by the table owner (migration role), never by a service.
 -- Roles are created without login. Login secrets come from secret files (common/init_secrets.py), not from this file.
--- Company logins (<role>_<company>) and the API owner login are created by common/pg_init.sh and mapped in db_logins.
--- Limit: the record writer (horkos_record_writer) reads every company's events and audit entries and may name any
--- company in an audit entry when it has no company login. Its compromise exposes all companies. Row-level security
+-- Gateway and admin logins (<role>_<company>) and the API owner login are created by common/pg_init.sh and mapped in db_logins.
+-- Limit: the record writer (horkos_record_writer) is one trusted login with no company. It reads every company's events
+-- and audit entries and may name any company in an audit entry. Its compromise exposes all companies. Row-level security
 -- protects against a bug or a mis-bound session in a service, not against a compromised service.
 -- Limit: database traffic is not encrypted yet; the internal network is the only protection for it.
 -- Re-runnable: IF NOT EXISTS, OR REPLACE and DROP ... IF EXISTS everywhere.
@@ -247,7 +247,7 @@ LANGUAGE sql STABLE SECURITY DEFINER SET search_path = public, pg_temp AS $$
   SELECT min(company) FROM admin_users WHERE lower(username) = lower(p_username) HAVING count(*) = 1
 $$;
 
--- Which company and role a login belongs to. Written by pg_init.sh (one login per company and service role).
+-- Which company a login belongs to. Written by pg_init.sh and migrate.provision_logins (gateway and admin per company, API owner).
 -- The database reads it from session_user, which a client cannot change; a SET of a company setting does nothing.
 CREATE TABLE IF NOT EXISTS db_logins (
   login text PRIMARY KEY,

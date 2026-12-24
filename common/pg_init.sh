@@ -4,7 +4,7 @@
 set -e
 # shortcut: the entrypoint runs this only on an empty data directory; later schema changes run via common/migrate.py (compose service "migrate").
 # Every password is read and checked before the database is touched, then all logins are set in one transaction.
-# Company logins are <service role>_<company>, members of the service role, and mapped in db_logins: the database
+# Gateway and admin logins are <service role>_<company>, members of the service role, and mapped in db_logins: the database
 # takes the company from the login, so a client cannot widen it. HORKOS_COMPANIES must match common/seed.py COMPANIES (default acme globex).
 secret_dir=${HORKOS_SECRET_DIR:-/run/horkos}
 stmts="SET log_statement = 'none';
@@ -28,7 +28,6 @@ ALTER ROLE $role LOGIN PASSWORD '$pw';"
 done
 for company in ${HORKOS_COMPANIES:-acme globex}; do
   add_login "horkos_gateway_$company" horkos_gateway "'$company'" false "pg_horkos_gateway_${company}_password"
-  add_login "horkos_record_writer_$company" horkos_record_writer "'$company'" false "pg_horkos_record_writer_${company}_password"
   add_login "horkos_admin_$company" horkos_admin "'$company'" false "pg_horkos_admin_${company}_password"
 done
 add_login horkos_admin_owner horkos_admin NULL true pg_horkos_admin_owner_password

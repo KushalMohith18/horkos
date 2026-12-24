@@ -35,9 +35,11 @@ def test_gateway_bound_to_acme_cannot_write_globex_rows_after_switching(server):
 
 
 @live
-def test_record_writer_bound_to_acme_cannot_name_globex_in_an_audit_entry(server):
-    result = server(WIDEN + AUDIT.replace("'acme'", "'globex'"), WRITER, "acme")
-    assert result.returncode != 0, result.stdout + result.stderr
+def test_record_writer_has_one_login_and_no_company_login(server):
+    # The writer is one trusted component. A per-company writer login would inherit its unscoped policies.
+    assert ok(server("SELECT count(*) FROM pg_roles WHERE rolcanlogin AND rolname LIKE 'horkos\\_record\\_writer\\_%';")) == ["0"]
+    assert ok(server("SELECT count(*) FROM db_logins WHERE login LIKE 'horkos\\_record\\_writer\\_%';")) == ["0"]
+    assert ok(server("SELECT count(*) FROM pg_roles WHERE rolcanlogin AND rolname LIKE 'horkos%';")) == ["8"]
 
 
 @live

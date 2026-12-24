@@ -33,10 +33,10 @@ LAYOUT = {
     "pg_admin_password": ["postgres", "admin"],
     "pg_horkos_admin_owner_password": ["postgres", "admin"],  # API owner login, no company
 }
-# One login per company and service role (common/pg_init.sh), so each session is bound to its company in the database.
+# One login per company for gateway and admin (common/pg_init.sh), so each session is bound to its company in the database.
+# The record writer has no per-company login: it is one trusted component (see common/schema.sql).
 for _company in COMPANIES:
     LAYOUT[f"pg_horkos_gateway_{_company}_password"] = ["postgres", "gateway"]
-    LAYOUT[f"pg_horkos_record_writer_{_company}_password"] = ["postgres", "record_writer"]
     LAYOUT[f"pg_horkos_admin_{_company}_password"] = ["postgres", "admin"]
 
 

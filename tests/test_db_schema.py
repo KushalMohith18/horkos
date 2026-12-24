@@ -158,11 +158,12 @@ def test_migration_files_are_numbered_and_have_no_transaction_control():
         assert "BEGIN;" not in path.read_text(encoding="utf-8") and "COMMIT;" not in path.read_text(encoding="utf-8")
 
 
-def test_compose_runs_migrations_once_after_postgres_is_healthy():
+def test_compose_runs_migrations_once_after_postgres_starts():
     compose = yaml.safe_load((migrate.MIGRATIONS.parents[1] / "docker-compose.yml").read_text(encoding="utf-8"))
     service = compose["services"]["migrate"]
     assert service["command"] == ["python", "-m", "common.migrate"] and service["restart"] == "no"
-    assert service["depends_on"] == {"postgres": {"condition": "service_healthy"}} and "ports" not in service
+    # Not healthy: the health check needs the service logins, which the migrate step creates on an existing database.
+    assert service["depends_on"] == {"postgres": {"condition": "service_started"}} and "ports" not in service
 
 
 def test_company_less_rows_need_an_api_owner_session():
@@ -176,4 +177,4 @@ def test_company_comes_from_the_login_not_a_session_setting():
 
 def test_compose_healthcheck_requires_all_service_logins():
     compose = (Path(__file__).resolve().parents[1] / "docker-compose.yml").read_text(encoding="utf-8")
-    assert "rolcanlogin" in compose and "= 10 ]" in compose
+    assert "rolcanlogin" in compose and "= 8 ]" in compose

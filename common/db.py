@@ -12,9 +12,12 @@ PASSWORD_FILES = {GATEWAY_ROLE: "pg_gateway_password", WRITER_ROLE: "pg_writer_p
                   ADMIN_ROLE: "pg_admin_password"}
 
 
+COMPANY_ROLES = (GATEWAY_ROLE, ADMIN_ROLE)  # the record writer is one trusted login, not one per company
+
+
 def login_name(role: str, company: str | None = None) -> str:
-    """The login for a service role. A company gets its own login, so the database scopes the session to it."""
-    return role if company is None else f"{role}_{company}"
+    """The login for a service role. Gateway and admin get one login per company, so the database scopes the session."""
+    return f"{role}_{company}" if company is not None and role in COMPANY_ROLES else role
 
 
 def password_file(login: str) -> str:
