@@ -149,6 +149,10 @@ Never stored: tokens, OTPs, passwords, emails, bodies, raw paths.
 - `flow`: login, otp, otp_resend, coupon, checkout, payment_webhook, confirm; drafted from the path, not editable.
 - `creates`: POST /orders -> order `id`; POST /checkout -> payment `payment_id`; confirm -> invoice `invoice_id`.
 - Object types: user, order, invoice, account, card, payment.
+- Field ownership when a company row is merged onto the route row (`gateway/app.py` `load_company`):
+  - From the company row: `roles`, `admin_any_object`, `approved`, and `rate_limit_per_min` (capped at the route value, never above it).
+  - From the route row, always: `public`, `flow`, `object_refs`, `creates`, `sensitivity`, `prev_step`, `operation`, `method`, `path`.
+  - A missing company row, or one with `approved: false`, makes a non-public operation unknown: 403 in block mode, `would_block` in alert mode, where the remaining checks still run on the route row (owners are checked and recorded). Public operations use the route row.
 
 ## 11. Admin API, `/admin/v1` (port 8081, same origin as dashboard, no CORS)
 Cookie `horkos_session` (HttpOnly, Secure, SameSite=Strict; browsers accept Secure on localhost). Writes need
