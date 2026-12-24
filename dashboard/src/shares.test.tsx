@@ -39,6 +39,8 @@ beforeEach(() => {
   };
   HTMLDialogElement.prototype.close = function (this: HTMLDialogElement) {
     this.open = false;
+    // A real dialog gives up focus on close.
+    (document.activeElement as HTMLElement | null)?.blur();
   };
   calls.length = 0;
   vi.stubGlobal("fetch", async (url: string, init: RequestInit) => {
@@ -114,4 +116,12 @@ test("withdraw asks first, then sends DELETE for that share", async () => {
   await settle();
   expect(calls.find((c) => c.method === "DELETE")?.path).toBe("/shares/s1");
   expect(host.textContent).toContain("Share withdrawn.");
+  expect(document.activeElement?.id).toBe("shares-title");
+});
+
+test("only order can be chosen: the server refuses every other record type", async () => {
+  handler = () => json({ items: [] });
+  await render();
+  const options = [...host.querySelector("form select")!.querySelectorAll("option")].map((o) => o.value);
+  expect(options).toEqual(["order"]);
 });

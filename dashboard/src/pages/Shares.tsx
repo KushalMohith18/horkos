@@ -1,4 +1,4 @@
-import { useId, useState, type FormEvent } from 'react';
+import { useEffect, useId, useState, type FormEvent } from 'react';
 import { api, ApiError } from '../api';
 import { ADMIN_REQUIRED, ConfirmDialog, ConnectionLost, LoadError, Skeleton, Time, isAdminRefusal, messageOf, useLoad, type Me } from './ui';
 
@@ -16,8 +16,8 @@ interface ShareList {
   items: Share[];
 }
 
-// Object types from docs/contracts.md section 3 (the company may add more; the server refuses unknown ones).
-const RECORD_TYPES = ['user', 'order', 'invoice', 'account', 'card', 'payment'];
+// The only type the server grants (docs/contracts.md section 11); any other is 422.
+const RECORD_TYPES = ['order'];
 const LEVEL_LABEL: Record<ShareLevel, string> = { read: 'Read', update: 'Read and update' };
 const NOT_FOUND = 'No such record or user in your company.';
 const MAX_REASON = 200;
@@ -38,7 +38,7 @@ export default function Shares({ me }: { me: Me }) {
   const [notice, setNotice] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
   const [formError, setFormError] = useState<string | null>(null);
-  const [recordType, setRecordType] = useState(RECORD_TYPES[1]);
+  const [recordType, setRecordType] = useState(RECORD_TYPES[0]);
   const [recordId, setRecordId] = useState('');
   const [email, setEmail] = useState('');
   const [level, setLevel] = useState<ShareLevel>('read');
@@ -48,6 +48,11 @@ export default function Shares({ me }: { me: Me }) {
 
   const forbidden = data === FORBIDDEN;
   const items = data && data !== FORBIDDEN ? data.items : [];
+
+  // A withdrawn row takes the focused button with it; give keyboard users a place to continue from.
+  useEffect(() => {
+    if (notice && document.activeElement === document.body) document.getElementById('shares-title')?.focus();
+  }, [notice, data]);
 
   async function create(ev: FormEvent) {
     ev.preventDefault();
