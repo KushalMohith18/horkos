@@ -617,6 +617,10 @@ async def test_refused_foreign_origin_is_audited(admin_client):
     assert r.status_code == 403
     rows = admin_client._transport.app.state.store.audit_list("unknown", None, 5)
     assert [(row["action"], row["target"]) for row in rows] == [("auth.origin_refused", f"path:{P}/auth/login")]
+    for _ in range(3):  # a flood adds nothing within the window
+        r = await admin_client.post(P + "/auth/logout", headers={"Origin": "https://evil.test"})
+        assert r.status_code == 403
+    assert len(admin_client._transport.app.state.store.audit_list("unknown", None, 5)) == 1
 
 
 def test_d13_writes_not_built_yet_are_still_absent(tmp_path, redis_store):
