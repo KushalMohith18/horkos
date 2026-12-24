@@ -202,6 +202,9 @@ textarea { min-height: 72px; }
 .seg-revoke { fill: var(--revoke-bg); }
 .chart .swatch { display: inline-block; width: 16px; height: 16px; background: none; border-radius: 2px; vertical-align: -1px; }
 .chart { margin: 0; }
+.chart-axis { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 8px; margin: 8px 0 0; font-variant-numeric: tabular-nums; }
+/* Full row, so the last time stays at the right end under the last bar. */
+.chart-axis span { flex-basis: 100%; }
 .chart svg { width: 100%; height: 200px; display: block; background: var(--bg); }
 .legend { list-style: none; padding: 0; display: flex; flex-wrap: wrap; gap: 16px; margin: 8px 0; }
 

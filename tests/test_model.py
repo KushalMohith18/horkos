@@ -80,8 +80,9 @@ def test_expected_next_and_unusual_step_are_reported():
     model = fit()
     score, unusual, expected = m.score(model, [LOGIN, LIST])
     assert expected == VIEW
-    score, unusual, expected = m.score(model, [LOGIN, LIST, BUY])
-    assert unusual == BUY
+    history = [LOGIN, LIST, BUY]
+    score, unusual, expected = m.score(model, history)
+    assert history[unusual] == BUY
 
 
 def test_empty_history_scores_nothing():

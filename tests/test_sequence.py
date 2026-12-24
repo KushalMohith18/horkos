@@ -60,13 +60,36 @@ async def test_no_model_allows_and_still_records_recent_ops(redis):
 
 async def test_unusual_above_low_flags(redis, monkeypatch):
     await store_model(redis)
-    monkeypatch.setattr(seq_model, "score", fake_score(2.0, unusual=OP, expected="GET /orders|2xx"))
+    monkeypatch.setattr(seq_model, "score", fake_score(2.0, unusual=0, expected="GET /orders|2xx"))
     ctx = make_ctx(redis)
     result = await sequence.check(ctx)
     assert (result.action, result.reasons) == ("flag", [Reason.SEQUENCE_UNUSUAL])
     assert ctx.score == 2.0
     assert ctx.snapshot.unusual_step == OP
+    assert ctx.snapshot.unusual_index == 0
     assert ctx.snapshot.expected_next == "GET /orders"
+
+
+async def test_unusual_step_is_not_named_when_the_score_is_below_low(redis, monkeypatch):
+    await store_model(redis)
+    monkeypatch.setattr(seq_model, "score", fake_score(0.5, unusual=0, expected="GET /orders|2xx"))
+    ctx = make_ctx(redis)
+    assert (await sequence.check(ctx)).action == "allow"
+    assert ctx.snapshot.unusual_step is None and ctx.snapshot.unusual_index is None
+
+
+async def test_unusual_index_points_into_recent_ops(redis, monkeypatch):
+    await store_model(redis)
+    await redis.lpush(keys.history("acme", "u-acme-c1"), "GET /a|2xx", "GET /b|2xx", "GET /a|2xx")
+    def _score(model, history):
+        return 2.0, 1, None   # the step at index 1 is the unusual one
+
+    monkeypatch.setattr(seq_model, "score", _score)
+    ctx = make_ctx(redis)
+    await sequence.check(ctx)
+    assert ctx.snapshot.recent_ops == ["GET /a", "GET /b", "GET /a", OP]
+    assert ctx.snapshot.recent_ops[ctx.snapshot.unusual_index] == "GET /b"
+    assert ctx.snapshot.unusual_step == "GET /b"
 
 
 async def test_above_high_blocks_sensitive_only(redis, monkeypatch):

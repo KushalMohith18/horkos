@@ -63,6 +63,7 @@ export interface EventSnapshot {
   recent_ops: string[];
   expected_next: string | null;
   unusual_step: string | null;
+  unusual_index?: number | null;
   owner_match: boolean | null;
 }
 
