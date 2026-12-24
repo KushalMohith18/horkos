@@ -3,7 +3,12 @@ import re
 
 from common.rules import Rule
 
-_PARAM = re.compile(r"\{([A-Za-z_][A-Za-z0-9_]*)\}")
+_PARAM = re.compile(r"\{([A-Za-z_][A-Za-z0-9_-]*)\}")
+
+
+def _group(name: str) -> str:
+    """Python group names are identifiers, so a name with '-' is stored hex-encoded (no two names can collide)."""
+    return "p" + name.encode().hex()
 
 
 def _pattern(template: str) -> re.Pattern:
@@ -11,7 +16,7 @@ def _pattern(template: str) -> re.Pattern:
     out, pos = [], 0
     for found in _PARAM.finditer(template):
         out.append(re.escape(template[pos:found.start()]))
-        out.append(f"(?P<{found.group(1)}>[A-Za-z0-9_-]{{1,64}})")
+        out.append(f"(?P<{_group(found.group(1))}>[A-Za-z0-9_-]{{1,64}})")
         pos = found.end()
     out.append(re.escape(template[pos:]))
     return re.compile("".join(out))
@@ -27,5 +32,5 @@ def compile_table(rules: list[Rule]) -> list[tuple[re.Pattern, Rule]]:
 def match(table, method: str, path: str):
     for pattern, rule in table:
         if rule.method == method and (found := pattern.fullmatch(path)):
-            return rule, found.groupdict()
+            return rule, {bytes.fromhex(key[1:]).decode(): value for key, value in found.groupdict().items()}
     return None, {}

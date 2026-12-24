@@ -148,12 +148,13 @@ Never stored: tokens, OTPs, passwords, emails, bodies, raw paths.
  "admin_any_object":false,"rate_limit_per_min":120,"approved":false}
 ```
 - `sensitivity`: public_read, normal, sensitive (default). `location`: path, query, body, response (`items[].id`).
-- `flow`: login, otp, otp_resend, coupon, checkout, payment_webhook, confirm; drafted from the path, not editable.
+- `flow`: login, otp, otp_resend, coupon, checkout, payment_webhook, confirm; drafted from the path, or from `x-horkos-flow` on the operation in the specification; not editable.
 - `creates`: POST /orders -> order `id`; POST /checkout -> payment `payment_id`; confirm -> invoice `invoice_id`.
-- Object types: user, order, invoice, account, card, payment.
+- Object types: user, order, invoice, account, card, payment. A company may add types for its own ID names (PUT /identifiers).
 - Field ownership when a company row is merged onto the route row (`gateway/app.py` `load_company`):
   - From the company row: `roles`, `admin_any_object`, `approved`, and `rate_limit_per_min` (capped at the route value, never above it).
-  - From the route row, always: `public`, `flow`, `object_refs`, `creates`, `sensitivity`, `prev_step`, `operation`, `method`, `path`.
+  - `object_refs`: every route row ref, plus refs only the company row has (its mapped types). A company row adds checks, never drops one.
+  - From the route row, always: `public`, `flow`, `creates`, `sensitivity`, `prev_step`, `operation`, `method`, `path`.
   - A missing company row, or one with `approved: false`, refuses a non-public operation with `RULE_NOT_APPROVED`: 403 in block mode, `would_block` in alert mode, where the remaining checks still run on the route row (owners are checked and recorded). A row whose `operation` differs counts as missing. Public operations use the route row.
   - The company-editable list is `common.rules.COMPANY_FIELDS`. A company row may widen `roles` and `admin_any_object` for its own company only, so every write to it is company admin only and audited.
   - Learning: a `would_block` event whose only reason is `RULE_NOT_APPROVED` passed every other check, so it counts as clean.
@@ -191,7 +192,9 @@ no session is 401. Times are unix seconds. Errors: {error}.
 | POST /specs | multipart `file` (max 1 MB, local $ref only, string keys, no YAML aliases) -> {added:[],changed:[],removed:[]} when it matches the published routes (admin). Any route change -> 403, audited as spec.upload.refused; the route table is shared, so only the API owner may change it (D6). A repeated path parameter -> 422 |
 | GET /access-rules | {version, items:[row + {id:int, change}]} |
 | PATCH /access-rules/{id} | {version, roles?, admin_any_object?, rate_limit_per_min?} -> row; company admin only, audited; 422 for any other field or a rate limit above the route value; 409 if stale |
-| POST /access-rules/approve | {version, ids:[int]} -> {applied:bool} |
+| POST /access-rules/approve | {version, ids:[int]} -> {applied:bool}; 422, audited, nothing applied, while a non-public row has a path ID with no ownership check and no unowned mark |
+| GET /identifiers | {path_ids:[{operation,name}], fields:[{operation,location,name}], names:[{name,type}]}: path IDs still unmapped, unmatched query and body `*_id` fields, the company's mappings (type null = unowned) |
+| PUT /identifiers/{name} | exactly one of {type} or {unowned:true} -> {name,type}; company admin with step-up until the API owner role exists, audited as identifier.map; built-in ID names are 422. Changed rows need approval again. Owners of an added type come only from the API owner import, so until then its records are refused (UNKNOWN_OWNER) |
 | POST /ownership/import | {objects:[{type,id,owner}], accounts:[{email,user_id}]}: company admins get 403, audited as ownership.import.refused, nothing written (D9: an unregistered ID cannot be claimed by a company). Demo owners are seeded at admin startup from common/seed. The API owner role will take this over |
 | GET /learning; POST /learning/train | {status:"not_trained"/"training"/"ready", trained_at, data_hash, counts} |
 | GET /settings; PUT /settings/mode | {mode, all_approved}; {mode} -> same; block with unapproved rows is 409 |
