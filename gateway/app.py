@@ -36,18 +36,22 @@ def client_address(peer: str, forwarded_for: str | None, hops: int) -> str:
 
 
 class Tables:
-    """Route and rule tables cached per version. A failed reload keeps the last good set."""
+    """Compiled route and rule tables, cached on the stored JSON itself: a restored Redis can reuse a version
+    number for different content. A failed reload keeps the last good set."""
 
     def __init__(self):
-        self.cache: dict[str, tuple[str, list]] = {}
+        self.cache: dict[str, tuple[str, list]] = {}      # key -> (stored JSON, compiled table)
 
-    async def load(self, redis, key: str, version: str | None):
-        cached = self.cache.get(key)
-        if cached and cached[0] == version:
-            return cached[1]
+    async def load(self, redis, key: str):
+        # shortcut: reads the whole table on each request, compare a stored content hash if tables grow large
         raw = await redis.get(key)
-        table = routing.compile_table([Rule.model_validate(r) for r in json.loads(raw)]) if raw else []
-        self.cache[key] = (version, table)
+        if raw is None:
+            raise LookupError(key)                  # missing is not an empty table: callers fail closed
+        cached = self.cache.get(key)
+        if cached and cached[0] == raw:
+            return cached[1]
+        table = routing.compile_table([Rule.model_validate(r) for r in json.loads(raw)])
+        self.cache[key] = (raw, table)
         return table
 
     def last(self, key: str) -> list:
@@ -86,34 +90,50 @@ def create_app(redis=None, upstream: httpx.AsyncClient | None = None,
     async def load_route(ctx: Ctx) -> bool:
         """Sets ctx.rule from the API route table. False if the tables could not be read."""
         try:
-            table = await tables.load(redis, keys.routes(), await redis.get(keys.routes_version()))
+            table = await tables.load(redis, keys.routes())
             healthy = True
-        except Exception:
+        except Exception as exc:
+            log.error("route table missing or unreadable: %s", type(exc).__name__)
             table, healthy = tables.last(keys.routes()), False
         ctx.rule, ctx.path_params = routing.match(table, ctx.method, ctx.path)
         return healthy
 
-    async def load_company(ctx: Ctx) -> None:
-        """Mode and the company's own approved table. Company is from claims or gateway records."""
+    async def load_company(ctx: Ctx) -> bool:
+        """Mode and the company's own approved table. Company is from claims or gateway records.
+        False when the mode or the company's table is missing: the caller refuses protected requests."""
         ctx.company = ctx.claims.company if ctx.claims else await identity.public_company(ctx)
         if ctx.company is None:
-            return                                  # unknown account: strictest mode
-        saved = await redis.hgetall(keys.settings(ctx.company))
-        ctx.mode = "block" if saved.get("mode") == "block" else "alert"
-        table = await tables.load(redis, keys.rules(ctx.company), saved.get("config_version"))
+            return True                             # unknown account: strictest mode (block by default)
+        # Login answers known and unknown accounts alike, or an outage would reveal which accounts exist.
+        # Without data it stays in block mode, as for an unknown account.
+        anonymous_login = ctx.claims is None and ctx.rule is not None and ctx.rule.flow == "login"
+        try:
+            saved = await redis.hgetall(keys.settings(ctx.company))
+            if saved.get("mode") not in ("alert", "block"):
+                log.error("mode missing or invalid for company %s", ctx.company)
+                return anonymous_login              # never fall back to alert
+            table = await tables.load(redis, keys.rules(ctx.company))
+        except LookupError:
+            log.error("rules missing for company %s", ctx.company)
+            return anonymous_login
+        except Exception as exc:                    # unreadable: same answer as missing, no body logged
+            log.error("mode or rules unreadable for company %s: %s", ctx.company, type(exc).__name__)
+            return anonymous_login
+        ctx.mode = saved["mode"]
         own, _ = routing.match(table, ctx.method, ctx.path)
         if ctx.rule is None or ctx.rule.public:     # public operations use the route table row
-            return
+            return True
         if own is None or own.operation != ctx.rule.operation or not own.approved:
             # Unknown to this company. The route row stays so alert mode still checks ownership and records owners.
             ctx.rule = ctx.rule.model_copy(update={"approved": False, "admin_any_object": False})
-            return
+            return True
         # Flow, sensitivity, public and prev_step stay from the route table. So do its object refs: the company's row
         # can only add checks (record types the company mapped), never drop one.
         merged = {name: getattr(own, name) for name in COMPANY_FIELDS}
         merged["rate_limit_per_min"] = min(own.rate_limit_per_min, ctx.rule.rate_limit_per_min)
         merged["object_refs"] = ctx.rule.object_refs + [r for r in own.object_refs if r not in ctx.rule.object_refs]
         ctx.rule = ctx.rule.model_copy(update={**merged, "approved": True})
+        return True
 
     def event(ctx: Ctx, **extra) -> Event:
         c = ctx.claims
@@ -170,8 +190,9 @@ def create_app(redis=None, upstream: httpx.AsyncClient | None = None,
                 reason = Reason.TOKEN_MISSING if str(exc) == "missing" else Reason.TOKEN_INVALID
                 return await deny(Result.block(reason, 401, always=True))
         try:
-            await load_company(ctx)
-        except Exception:
+            healthy = await load_company(ctx) and healthy
+        except Exception as exc:
+            log.error("company data unreadable: %s", type(exc).__name__)
             healthy = False
 
         if not healthy and pipeline.apply(ctx, pipeline.failed(ctx)):

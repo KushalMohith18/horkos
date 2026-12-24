@@ -89,8 +89,9 @@ async def summary(request: Request, minutes: int = Query(60, ge=1, le=1440), use
     totals = dict.fromkeys(TOTALS, 0)
     for _, decision, n in store.counts(user.company, time.time() - minutes * 60, minutes * 60):
         totals[decision] = totals.get(decision, 0) + n
+    mode = await redis.hget(keys.settings(user.company), "mode")
     return {
-        "mode": await redis.hget(keys.settings(user.company), "mode") or "alert",
+        "mode": mode if mode in ("alert", "block") else None,   # None: the gateway is refusing, not alerting
         "learning": "ready" if await redis.exists(keys.model(user.company)) else "not_trained",
         "totals": totals,
         "open_incidents": totals["block"] + totals["revoke"],

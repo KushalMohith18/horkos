@@ -25,7 +25,7 @@ export interface LearningInfo {
 }
 
 export interface Summary {
-  mode: Mode;
+  mode: Mode | null;
   learning: LearningStatus;
   totals: Record<Decision, number>;
   open_incidents: number;
@@ -107,7 +107,7 @@ export interface AuditList {
 }
 
 export interface Settings {
-  mode: Mode;
+  mode: Mode | null;
   all_approved: boolean;
 }
 
