@@ -19,7 +19,7 @@ import httpx
 from cryptography.fernet import Fernet, InvalidToken
 
 ROOT = Path(__file__).resolve().parents[1]
-CLIENT_SECRETS = ROOT / "secrets" / "client"
+CLIENT_SECRETS = Path(os.environ.get("HORKOS_CLIENT_SECRETS") or ROOT / "secrets" / "client")  # same switch as run.py
 TIMEOUT = 10.0
 
 
@@ -51,7 +51,8 @@ def gateway_url() -> str:
 
 
 def dashboard_url() -> str:
-    return f"{_scheme()}://127.0.0.1:{os.environ.get('HORKOS_DASHBOARD_PORT', '8081')}"
+    # Set HORKOS_DASHBOARD_URL with HORKOS_GATEWAY_URL: a mode check must read the stack the gateway run measures.
+    return os.environ.get("HORKOS_DASHBOARD_URL") or f"{_scheme()}://127.0.0.1:{os.environ.get('HORKOS_DASHBOARD_PORT', '8081')}"
 
 
 def _secret(name: str) -> str:

@@ -2,6 +2,7 @@
 
 Usage (host, stack already up): python -m traffic.holdout.run
 Env: HORKOS_GATEWAY_URL, or HORKOS_GATEWAY_PORT (default 8080); HORKOS_CLIENT_SECRETS (default secrets/client).
+HORKOS_DASHBOARD_URL is required with HORKOS_GATEWAY_URL (the mode check must read the same stack).
 An attack counts as stopped when its backend effect did not happen and the gateway answered with a refusal (401, 403,
 404, 409, 429). Setup failures (login, own-object control or precondition), unavailable cases (503 or no answer) and
 other statuses (error) are reported apart and excluded from recall. The run refuses to start unless every company is
@@ -18,6 +19,9 @@ import urllib.request
 from datetime import datetime, timezone
 from pathlib import Path
 
+import httpx
+
+from traffic.client import dashboard_login
 from traffic.holdout.generate import ATTACK_TYPES, CUSTOMERS, SEED, build
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -309,14 +313,19 @@ def run_normal(env, s):
     env.normal["sessions_refused"] += sess["refused"]
 
 
-def read_modes(env):
-    """Mode and approval state per company, read with each company's admin token."""
+def read_modes():
+    """Mode and approval state per company, read from the admin API (dashboard sign-in, as traffic/measure.py does)."""
     from common.seed import COMPANIES  # imported here so the judging logic stays importable without the seed package
+    if os.environ.get("HORKOS_GATEWAY_URL") and not os.environ.get("HORKOS_DASHBOARD_URL"):
+        # the default dashboard is local, so block mode would be confirmed on a different stack than the cases hit
+        raise RuntimeError("HORKOS_GATEWAY_URL is set without HORKOS_DASHBOARD_URL")
     modes = {}
     for company in COMPANIES:
-        st, b = call("GET", "/settings", None, env.admin_token(company))
-        if st != 200 or not isinstance(b, dict):
-            raise RuntimeError(f"{company}: GET /settings returned {st}")
+        with dashboard_login(f"{company}-viewer") as dash:
+            r = dash.get("/settings")
+            b = r.json() if r.status_code == 200 else None
+            if not isinstance(b, dict):
+                raise RuntimeError(f"{company}: GET /admin/v1/settings returned {r.status_code}")
         modes[company] = (b.get("mode"), b.get("all_approved"))
     return modes
 
@@ -341,9 +350,9 @@ def main():
         print(f"client secrets missing or unreadable in {SECRETS}: {type(e).__name__}")
         return 2
     try:
-        modes = read_modes(env)
-    except RuntimeError as e:
-        print(f"could not read gateway mode: {e}; nothing run")
+        modes = read_modes()
+    except (RuntimeError, ValueError, OSError, httpx.HTTPError) as e:
+        print(f"could not read mode from the admin API: {e}; nothing run")
         return 2
     unblocked = sorted(c for c, (mode, _) in modes.items() if mode != "block")
     if unblocked:
