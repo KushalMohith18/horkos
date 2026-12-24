@@ -1,6 +1,7 @@
 """Issue #11 admin API behaviour the dashboard relies on, checked in process with fakeredis (no Docker):
 event paging and filters, audit scope, mode gate, session idle and absolute limits, revoke, feedback, spec and
 access-row refusals. The live browser run stays with QA."""
+import json
 import time
 
 import fakeredis
@@ -103,16 +104,19 @@ async def test_alert_mode_change_is_audited(client, app):
     r = await client.put(f"{P}/settings/mode", headers=plain(admin), json={"mode": "alert"})
     assert r.status_code == 200
     audit = await client.get(f"{P}/audit", headers=plain(admin))
-    assert "settings.mode" in audit.text
+    rows = [row for row in audit.json()["items"] if row["action"] == "settings.mode"]
+    assert rows and all(row["actor"] == "acme-admin" for row in rows)
 
 
 async def test_polling_with_idle_header_does_not_extend_idle_session(client, app):
     admin = await session(app, "acme-admin", "acme", "admin")
-    stale = int(time.time()) - 31 * 60                      # idle past the 30 minute limit
+    stale = int(time.time()) - 10 * 60                      # idle 10 minutes: still inside the 30 minute limit
     await auth._update_session(app.state.redis, admin["token"], last_seen=stale)
     poll = {**plain(admin), "X-Horkos-Idle": "1"}
     r = await client.get(f"{P}/summary", headers=poll)
-    assert r.status_code == 401
+    assert r.status_code == 200
+    record = json.loads(await app.state.redis.get(auth._key(admin["token"])))
+    assert record["last_seen"] == stale
 
 
 async def test_session_refused_after_eight_hour_absolute_limit(client, app):

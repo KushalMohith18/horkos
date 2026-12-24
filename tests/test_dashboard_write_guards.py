@@ -60,22 +60,29 @@ SENSITIVE_WRITES = [
     ("POST", f"{P}/shares", {"type": "order", "id": "o1", "email": "a@acme.test", "level": "read",
                              "reason": "test", "expires_at": 4102444800}),
     ("DELETE", f"{P}/shares/s1", None),
+    ("PATCH", f"{P}/access-rules/1", {"version": 0, "roles": ["admin"]}),
+    ("PUT", f"{P}/settings/mode", {"mode": "alert"}),
 ]
 
 
-async def test_viewer_refused_on_every_remaining_sensitive_write(client, viewer):
+def request_args(path: str, body: dict | None) -> dict:
+    if path.endswith("/specs"):
+        return {"files": {"file": ("spec.yaml", b"openapi: 3.0.0", "application/yaml")}}
+    return {"json": body}
+
+
+async def test_viewer_refused_on_every_sensitive_write(client, viewer):
     for method, path, body in SENSITIVE_WRITES:
-        files = {"file": ("spec.yaml", b"openapi: 3.0.0", "application/yaml")} if path.endswith("/specs") else None
-        r = await client.request(method, path, headers=viewer, json=None if files else body, files=files)
+        r = await client.request(method, path, headers=viewer, **request_args(path, body))
         assert r.status_code == 403, (method, path, r.status_code)
 
 
-async def test_company_admin_without_step_up_is_refused_on_sensitive_writes(client, acme_admin):
-    # Fail closed: a company admin session without a fresh second-factor step-up cannot share, map or import.
-    for method, path, body in SENSITIVE_WRITES[2:]:
-        r = await client.request(method, path, headers=acme_admin, json=body)
-        assert r.status_code in (403, 422), (method, path, r.status_code)
-        assert r.status_code != 500
+async def test_company_admin_without_step_up_is_refused_on_every_sensitive_write(client, acme_admin):
+    # Fail closed: a company admin session without a fresh second-factor step-up cannot change any sensitive write.
+    for method, path, body in SENSITIVE_WRITES:
+        r = await client.request(method, path, headers=acme_admin, **request_args(path, body))
+        assert r.status_code == 403, (method, path, r.status_code)
+        assert r.json() == {"error": "fresh code required"}, (method, path, r.json())
 
 
 async def test_write_without_csrf_token_is_refused(client, app):
