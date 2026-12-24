@@ -44,6 +44,8 @@ async def check(ctx: Ctx) -> Result:
             await p.watch(settings_key)
             settings = await p.hgetall(settings_key)
             if settings.get("device_signals") != "1":      # off by default; consent not recorded
+                await p.unwatch()
+                await ctx.redis.delete(key)                # consent withdrawn: remove what was stored
                 return Result.ok()
             secret = config.secret("signals_hmac")         # read only with consent; missing secret -> advisory skipped
             current = {"device": _keyed_digest(secret, ctx.headers.get("user-agent", "")),
