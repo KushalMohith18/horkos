@@ -393,6 +393,12 @@ test.each([
   expect(host.textContent).toContain("Rule saved.");
 });
 
+test("a public operation cannot be edited, as the server refuses it", async () => {
+  handler = () => ({ version: 1, items: [rule({ public: true })] });
+  await show(<AccessTable me={admin} />);
+  expect(button("Edit").disabled).toBe(true);
+});
+
 test("a rejected upload keeps the old table", async () => {
   handler = (method) =>
     method === "POST" ? refused(422, "not an OpenAPI document") : { version: 1, items: [rule()] };
@@ -647,6 +653,18 @@ test("the mode group's legend is its first child, so it names the group for scre
   const group = host.querySelector("fieldset.mode-group")!;
   expect(group.firstElementChild!.tagName).toBe("LEGEND");
   expect(group.querySelector("legend")!.textContent).toBe("Mode: alert");
+});
+
+test.each([
+  ["origin not allowed", "origin not allowed"],
+  ["admin role required", "Admin role required"],
+])("mode switch: a 403 shows the server's own reason (%s)", async (serverText, shown) => {
+  handler = (method) => (method === "PUT" ? refused(403, serverText) : { mode: "alert", all_approved: true });
+  await show(<ModeSwitch me={admin} />);
+  await click(host.querySelector<HTMLInputElement>('input[value="block"]')!);
+  await click(button("Switch to Block"));
+  expect(host.textContent).toContain(shown);
+  expect(host.textContent!.includes("Admin role required")).toBe(shown === "Admin role required");
 });
 
 test("the connection-lost live region is mounted before there is anything to announce", async () => {

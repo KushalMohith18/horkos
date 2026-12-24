@@ -1,7 +1,7 @@
 import { useEffect, useId, useRef, useState, type ChangeEvent } from 'react';
 import { api, ApiError } from '../api';
 import type { AccessItem, AccessList, IconName, Sensitivity, SpecResult } from '../types';
-import { ADMIN_REQUIRED, ConfirmDialog, ConnectionLost, LoadError, Skeleton, messageOf, useLoad, type Me } from './ui';
+import { ADMIN_REQUIRED, ConfirmDialog, ConnectionLost, LoadError, Skeleton, isAdminRefusal, messageOf, useLoad, type Me } from './ui';
 import { Icon } from './Icon';
 
 // Role names follow docs/contracts.md section 10.
@@ -180,7 +180,7 @@ export default function AccessTable({ me }: { me: Me }) {
       setDraftError('Rate limit must be a whole number of at least 1.');
       return;
     }
-    if (draft.roles.length === 0 && !items.find((r) => r.id === editId)?.public) {
+    if (draft.roles.length === 0) {
       setDraftError('Choose at least one role.');
       return;
     }
@@ -217,7 +217,7 @@ export default function AccessTable({ me }: { me: Me }) {
         setDraftError(CONFLICT);
         reload(); // the effect above keeps the typed input unless this rule itself changed
       }
-      else if (e instanceof ApiError && e.status === 403) setDraftError(ADMIN_REQUIRED);
+      else if (isAdminRefusal(e)) setDraftError(ADMIN_REQUIRED);
       else setDraftError(`Not saved: ${messageOf(e)}`);
     } finally {
       setBusy(false);
@@ -332,12 +332,13 @@ export default function AccessTable({ me }: { me: Me }) {
                       </span>
                     </td>
                     <td>
+                      {/* The server refuses edits to public operations (422). */}
                       <button
                         type="button"
                         id={`edit-${r.id}`}
                         className="btn"
                         onClick={() => startEdit(r)}
-                        disabled={!admin || busy || editId !== null}
+                        disabled={!admin || busy || editId !== null || r.public}
                         aria-label={`Edit ${r.operation}`}
                       >
                         Edit
