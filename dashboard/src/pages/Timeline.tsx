@@ -16,6 +16,7 @@ import {
 } from "../types";
 import Drawer, { DecisionTag } from "./Drawer";
 import { LoadError, Skeleton } from "./ui";
+import { Icon } from "./Icon";
 
 const ORDER: Decision[] = ["allow", "flag", "would_block", "block", "revoke"];
 const POLL_MS = 2000;
@@ -93,7 +94,7 @@ function StackedChart({ buckets }: { buckets: TimelineBucket[] }) {
             <svg className="swatch" aria-hidden="true">
               <rect className={`seg-${key}`} width="100%" height="100%" />
               <rect fill={patternFill(key)} width="100%" height="100%" />
-            </svg> <span aria-hidden="true">{DECISION_INFO[key].icon}</span>{" "}
+            </svg> <Icon name={DECISION_INFO[key].icon} />{" "}
             {DECISION_INFO[key].label}
           </li>
         ))}
@@ -144,8 +145,8 @@ function CountCards({ summary, loading }: { summary: Summary | null; loading: bo
         </div>
       ))}
       <div className="card count">
-        <span className="tag d-flag">
-          <span aria-hidden="true">{"\u26A0"}</span> Open incidents
+        <span className="tag d-neutral">
+          <Icon name="warning" /> Open incidents
         </span>
         <p className="count-value">{value(summary?.open_incidents)}</p>
       </div>

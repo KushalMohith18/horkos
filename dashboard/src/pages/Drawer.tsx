@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { ConfirmDialog, LoadError } from "./ui";
+import { Icon } from "./Icon";
 import { api, ApiError } from "../api";
 import { usePoll } from "../usePoll";
 import {
@@ -16,7 +17,7 @@ export function DecisionTag({ decision }: { decision: Decision }) {
   const info = DECISION_INFO[decision];
   return (
     <span className={`tag ${info.cls}`}>
-      <span aria-hidden="true">{info.icon}</span> {info.label}
+      <Icon name={info.icon} /> {info.label}
     </span>
   );
 }
@@ -158,7 +159,7 @@ export default function Drawer({ id, me, onClose }: Props) {
             {d.session_revoked && (
               <p>
                 <span className="tag d-revoke">
-                  <span aria-hidden="true">{DECISION_INFO.revoke.icon}</span> Session revoked
+                  <Icon name={DECISION_INFO.revoke.icon} /> Session revoked
                 </span>
               </p>
             )}
@@ -180,7 +181,7 @@ export default function Drawer({ id, me, onClose }: Props) {
             </ol>
             {d.snapshot.unusual_step && (
               <p className="warn">
-                <span aria-hidden="true">{"\u26A0"}</span> Unusual step: {d.snapshot.unusual_step}
+                <Icon name="warning" /> Unusual step: {d.snapshot.unusual_step}
               </p>
             )}
             {d.snapshot.expected_next && <p>Expected next: {d.snapshot.expected_next}</p>}

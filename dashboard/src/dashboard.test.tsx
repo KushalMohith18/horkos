@@ -568,3 +568,48 @@ test("failed loads show the shared error banner with Retry", async () => {
   expect(alerts.length).toBeGreaterThan(0);
   for (const a of alerts) expect(a.textContent).toBe("Could not load events. Retry");
 });
+
+test("status icons are inline SVG hidden from assistive tech, and the open incidents count has no decision colour", async () => {
+  handler = (_, path) =>
+    path.startsWith("/timeline") ? { buckets: [] } : path.startsWith("/summary") ? never() : { items: [], next: null };
+  await show(<Timeline me={admin} />);
+  const cards = host.querySelector(".cards")!;
+  expect(cards.querySelectorAll("svg.icon[aria-hidden='true'][focusable='false']").length).toBe(6);
+  expect(cards.textContent).not.toMatch(/[\u2691\u2713\u25C9\u2298\u2715\u26A0]/);
+  const incidents = [...cards.querySelectorAll(".tag")].find((t) => t.textContent!.includes("Open incidents"))!;
+  expect(incidents.classList.contains("d-neutral")).toBe(true);
+  expect(incidents.classList.contains("d-flag")).toBe(false);
+});
+
+test("access table shows sensitivity as words, not stored values", async () => {
+  handler = () => ({ version: 1, items: [rule({ sensitivity: "public_read" })] });
+  await show(<AccessTable me={admin} />);
+  expect(host.querySelector("tbody")!.textContent).toContain("Public read");
+  expect(host.querySelector("tbody")!.textContent).not.toContain("public_read");
+});
+
+test("a failed refresh keeps the table and reports 'Connection lost' as a status, not an alert", async () => {
+  let down = false;
+  handler = (method) => {
+    if (method === "POST") {
+      down = true;
+      return { applied: true };
+    }
+    return down ? new Response("{}", { status: 500 }) : { version: 1, items: [rule({ approved: false })] };
+  };
+  await show(<AccessTable me={admin} />);
+  await click(host.querySelector('tbody input[type="checkbox"]')!);
+  await click(button("Approve selected (1)"));
+  const banner = [...host.querySelectorAll(".banner")].find((b) => b.textContent!.startsWith("Connection lost"))!;
+  expect(banner).toBeDefined();
+  expect(banner.getAttribute("role")).toBe("status");
+  expect(host.querySelector("tbody")!.textContent).toContain("GET /x");
+});
+
+test("the mode group's legend is its first child, so it names the group for screen readers", async () => {
+  handler = () => ({ mode: "alert", all_approved: true });
+  await show(<ModeSwitch me={admin} />);
+  const group = host.querySelector("fieldset.mode-group")!;
+  expect(group.firstElementChild!.tagName).toBe("LEGEND");
+  expect(group.querySelector("legend")!.textContent).toBe("Mode: alert");
+});

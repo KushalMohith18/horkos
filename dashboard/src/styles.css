@@ -194,6 +194,20 @@ textarea { min-height: 72px; }
 .d-would { color: var(--would); background: var(--would-bg); }
 .d-block { color: var(--block); background: var(--block-bg); }
 .d-revoke { color: var(--revoke); background: var(--revoke-bg); }
+/* Counts that are not a decision or rule status (open incidents): no decision colour. */
+.d-neutral { color: var(--text); background: var(--changed-bg); }
+
+.icon {
+  flex: none;
+  width: 1em;
+  height: 1em;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 2;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  vertical-align: -0.125em;
+}
 
 /* Chart segments: text colour of each decision; revoke uses its background colour */
 .seg { stroke: var(--surface); stroke-width: 1; }

@@ -1,11 +1,13 @@
 import { useEffect, useId, useRef, useState, type ChangeEvent } from 'react';
 import { api, ApiError } from '../api';
-import type { AccessItem, AccessList, ObjectRef, Sensitivity, SpecResult } from '../types';
+import type { AccessItem, AccessList, IconName, ObjectRef, Sensitivity, SpecResult } from '../types';
 import { ADMIN_REQUIRED, ConfirmDialog, LoadError, Skeleton, messageOf, useLoad, type Me } from './ui';
+import { Icon } from './Icon';
 
 // Role names follow docs/contracts.md section 10.
 const ROLES: string[] = ['customer', 'admin'];
 const SENSITIVITIES: Sensitivity[] = ['public_read', 'normal', 'sensitive'];
+const SENSITIVITY_LABEL: Record<Sensitivity, string> = { public_read: 'Public read', normal: 'Normal', sensitive: 'Sensitive' };
 const RANK: Record<string, number> = { public_read: 0, normal: 1, sensitive: 2 };
 const OBJECT_TYPES: string[] = ['user', 'order', 'invoice', 'account', 'card', 'payment'];
 const LOCATIONS: ObjectRef['location'][] = ['path', 'query', 'body', 'response'];
@@ -26,12 +28,12 @@ type Draft = {
   rate_limit_per_min: string;
 };
 
-const STATUS: Record<string, { icon: string; word: string }> = {
-  approved: { icon: '\u2713', word: 'Approved' },
-  needs: { icon: '!', word: 'Needs approval' },
-  new: { icon: '+', word: 'New' },
-  changed: { icon: '~', word: 'Changed' },
-  removed: { icon: '\u2212', word: 'Removed' },
+const STATUS: Record<string, { icon: IconName; word: string }> = {
+  approved: { icon: 'check', word: 'Approved' },
+  needs: { icon: 'bang', word: 'Needs approval' },
+  new: { icon: 'plus', word: 'New' },
+  changed: { icon: 'tilde', word: 'Changed' },
+  removed: { icon: 'minus', word: 'Removed' },
 };
 
 function statusOf(r: AccessItem) {
@@ -352,7 +354,7 @@ export default function AccessTable({ me }: { me: Me }) {
                       </div>
                     </td>
                     <td>{r.roles.join(', ')}</td>
-                    <td>{r.sensitivity}</td>
+                    <td>{SENSITIVITY_LABEL[r.sensitivity]}</td>
                     <td className="mono">
                       {r.object_refs.length
                         ? r.object_refs.map((o) => `${o.name} (${o.type}, ${o.location})`).join('; ')
@@ -362,7 +364,7 @@ export default function AccessTable({ me }: { me: Me }) {
                     <td>{r.rate_limit_per_min}</td>
                     <td>
                       <span className={`status status-${st.word.toLowerCase().replace(/\s+/g, '-')}`}>
-                        <span aria-hidden="true">{st.icon}</span> {st.word}
+                        <Icon name={st.icon} /> {st.word}
                       </span>
                     </td>
                     <td>
@@ -484,7 +486,7 @@ function EditForm({
         >
           {SENSITIVITIES.map((s) => (
             <option key={s} value={s}>
-              {s}
+              {SENSITIVITY_LABEL[s]}
             </option>
           ))}
         </select>
