@@ -189,7 +189,7 @@ The bar may wrap to two lines at 1024px.
 
 ### Sign-in steps (#45)
 Same 360px card, one step at a time, server decides the next step:
-1. Forced password change (first sign-in or reset): new password twice; show the server's rule on refusal.
+1. Forced password change (first sign-in or reset): setup code and new password twice; show the server's rule on refusal.
 2. Enrolment: setup key as selectable monospace text to type into an authenticator app (no third-party QR service),
    then a 6-digit code (`inputmode="numeric"`, `autocomplete="one-time-code"`).
 3. Recovery codes: shown once, with "I have saved these codes" before **Continue**.
@@ -207,10 +207,14 @@ confirmation naming the target). Empty: "Nothing is blocked." Payment or coupon 
 drawer, with a reason.
 
 ### Sharing (#46)
-Table: Record (type and ID), User, Level, Reason, Expires, Created by, **Withdraw** (confirmation naming record and
-user). **New share** form: record type, record ID, user ID, level (Read, or Read and update), expiry date and time,
-reason; all required. There is no delete level. A 404 reads "No such record or user in your company."
-Empty: "Nothing is shared."
+Company admin only: every `/shares` call, the list included, is refused for other roles. A viewer sees the page title
+and "Admin role required", with no table and no request.
+Table: Record (type and ID), User ID, Level, Expires, **Withdraw** (confirmation naming record and user). The list
+has no reason or creator; those are in Audit. **New share** form: record type, record ID, user's email, level (Read,
+or Read and update), expiry date and time (future, at most one year; sent as unix seconds), reason (200 characters);
+all required. There is no delete level. Create and withdraw use the step-up dialog. A 404 on create reads "No such
+record or user in your company." A 409 or 503 shows "Not saved: {error}" and reloads the list. Empty: "Nothing is
+shared."
 
 ### Specification and access table (#47)
 - Specification (API owner): upload creates a draft, "Draft only. Nothing changes until you publish." Show added,
