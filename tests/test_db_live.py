@@ -295,7 +295,9 @@ def test_waiting_audit_append_gives_up_on_a_lock(server):
         assert time.monotonic() - started < 6
         denied(waited, "lock timeout")
     finally:
-        holder.communicate(timeout=60)
+        # Not communicate(): it flushes the stdin closed above, which raises outside Windows.
+        holder.wait(timeout=60)
+        holder.stderr.close()
 
 
 def test_admin_reads_company_less_audit_and_events_only_as_api_owner(server):

@@ -2,7 +2,7 @@
 # Gives the service roles their logins. Runs once, on an empty data directory, after schema.sql.
 # May be sourced by the image entrypoint, so no shell options beyond -e.
 set -e
-# shortcut: the entrypoint runs this only on an empty data directory; later schema changes run via common/migrate.py, which compose does not call yet, wire it before the first post-launch schema change.
+# shortcut: the entrypoint runs this only on an empty data directory; later schema changes run via common/migrate.py (compose service "migrate").
 # Every password is checked before the database is touched, then all three logins are set in one transaction.
 stmts="SET log_statement = 'none';
 SET log_min_error_statement = 'panic';"

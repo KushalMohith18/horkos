@@ -8,8 +8,9 @@ import types
 from pathlib import Path
 
 import pytest
+import yaml
 
-from common import db
+from common import db, migrate
 
 SQL = db.schema_sql()
 COMPANY_TABLES = ["access_rules", "object_owners", "share_grants", "claims", "events", "app_users", "revocations", "locks"]
@@ -165,12 +166,17 @@ def test_login_identifiers_are_unique_across_companies_ignoring_case():
 
 
 def test_migration_files_are_numbered_and_have_no_transaction_control():
-    from common import migrate
-
     names = sorted(p.name for p in migrate.MIGRATIONS.glob("*.sql"))
     assert names and all(n[:4].isdigit() and n[4] == "_" for n in names)
     for path in migrate.MIGRATIONS.glob("*.sql"):
         assert "BEGIN;" not in path.read_text(encoding="utf-8") and "COMMIT;" not in path.read_text(encoding="utf-8")
+
+
+def test_compose_runs_migrations_once_after_postgres_is_healthy():
+    compose = yaml.safe_load((migrate.MIGRATIONS.parents[1] / "docker-compose.yml").read_text(encoding="utf-8"))
+    service = compose["services"]["migrate"]
+    assert service["command"] == ["python", "-m", "common.migrate"] and service["restart"] == "no"
+    assert service["depends_on"] == {"postgres": {"condition": "service_healthy"}} and "ports" not in service
 
 
 def test_company_less_rows_need_an_api_owner_session():

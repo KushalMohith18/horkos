@@ -24,6 +24,16 @@ services:
     networks: [internal]
     depends_on: { init: { condition: service_completed_successfully } }
 
+  # Applies common/migrations to a database that already exists, then exits. schema.sql covers a new one.
+  migrate:
+    <<: *app
+    restart: "no"
+    build: { context: ., dockerfile: admin/Dockerfile }
+    command: ["python", "-m", "common.migrate"]
+    volumes: ["./secrets/postgres:/run/horkos:ro"]
+    networks: [internal]
+    depends_on: { postgres: { condition: service_healthy } }
+
   redis:
     <<: *app
     image: redis:7-alpine
