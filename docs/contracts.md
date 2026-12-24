@@ -125,12 +125,9 @@ SEQUENCE_UNUSUAL, SEQUENCE_LOOP, CHECK_FAILED.
 | h:{company}:pay:{payment_id} | hash order_id, amount, user, state (created, paid, used) |
 | h:{company}:coupon:{code digest}:{user} | reserved or committed |
 | h:{company}:shadow:... | alert-mode consequences (`keys.shadow`) |
-| h:admin:sess:{token hash} | dashboard session, 8 h, void after an admin restart |
+| h:admin:sess:{token hash} | dashboard session, 8 h absolute, 30 min idle |
 | h:admin:login:{user, ip or mfa}:{digest} | login attempts per minute; `mfa` counts wrong codes for 15 min |
 | h:admin:pending:{token hash} | sign-in waiting for its second factor, 5 min |
-| h:admin:mfa:{digest of username} | TOTP secret (Fernet, key file `admin_mfa_key`), last used step, recovery code hashes |
-| h:admin:mfa_used:{user digest}:{code digest} | spent TOTP step (2 min) or recovery code (kept) |
-| h:admin:acct_ver:{digest of username} | session version; a session stores the value it was created with |
 | h:events | stream, field `e` = event JSON; the admin writer trims what it has stored |
 
 ## 9. Event record (`common/events.py`)
