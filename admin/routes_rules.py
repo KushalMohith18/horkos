@@ -9,6 +9,7 @@ import asyncio
 import json
 import logging
 import re
+import time
 from pathlib import Path
 from typing import Literal, Optional
 
@@ -18,6 +19,7 @@ from starlette.datastructures import UploadFile  # what request.form() returns
 
 from admin import drafting
 from admin.auth import User, require_step_up, require_user
+from admin.routes_timeline import SESSION_TTL
 from common import keys, seed
 from common.rules import COMPANY_FIELDS, Rule
 
@@ -285,7 +287,18 @@ async def repair(app) -> None:
         for company in sorted(set(seed.COMPANIES) | app.state.pending_publish):
             await publish_company(app, company)
             await _publish_mode(app, company)
+            await _restore_revocations(app, company)
         app.state.pending_publish.clear()
+
+
+async def _restore_revocations(app, company: str) -> None:
+    """Re-sets session revocations from the audit log so a revoked session is not accepted again after Redis loss.
+    Each keeps the TTL it would have had. Locks are not restored: shortcut: lock state lives only in Redis, durable-state work must persist it."""
+    redis, now = app.state.redis, time.time()
+    for ref, revoked_at in app.state.store.revoked_sessions(company).items():
+        ttl = int(revoked_at + SESSION_TTL - now)
+        if ttl > 0:
+            await redis.set(keys.revoked(company, ref), "1", ex=ttl)
 
 
 async def sweep(app) -> None:

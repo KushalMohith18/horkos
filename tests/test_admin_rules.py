@@ -1,12 +1,13 @@
 """Access table, spec upload, approval and ownership import (admin/routes_rules.py). In process, fakeredis."""
 import json
+import time
 from pathlib import Path
 
 import fakeredis
 import httpx
 import pytest
 
-from admin import auth, mfa, routes_rules
+from admin import auth, mfa, routes_rules, routes_timeline
 from admin.app import create_app
 from common import keys, seed
 from gateway.app import create_app as gateway_app
@@ -421,6 +422,22 @@ async def test_repair_restores_gateway_keys_lost_while_admin_runs(app, redis):
     assert await redis.exists(keys.routes())
     assert await redis.exists(keys.rules("acme"))
     assert await redis.hget(keys.settings("acme"), "mode") == "block"  # lost data never weakens the mode
+
+
+async def test_repair_restores_only_unexpired_unrevoked_session_revocations(app, redis):
+    store, now = app.state.store, time.time()
+    with store.transaction():
+        store.audit("acme", "admin", "session.revoke", "session:s-live", "reason", ts=now)
+        store.audit("acme", "admin", "session.revoke", "session:s-unblocked", "reason", ts=now)
+        store.audit("acme", "admin", "session.unblock", "session:s-unblocked", "reason", ts=now)
+        store.audit("acme", "admin", "session.revoke", "session:s-expired", "reason",
+                    ts=now - routes_timeline.SESSION_TTL - 10)
+    await redis.delete(keys.routes())
+    await routes_rules.repair(app)
+    assert await redis.exists(keys.revoked("acme", "s-live"))
+    assert await redis.ttl(keys.revoked("acme", "s-live")) > 0
+    assert not await redis.exists(keys.revoked("acme", "s-unblocked"))
+    assert not await redis.exists(keys.revoked("acme", "s-expired"))
 
 
 async def test_repair_leaves_healthy_redis_and_config_version_alone(app, redis):

@@ -170,6 +170,16 @@ class Store:
         cur = self.conn.execute(sql, args)
         return [_row(cur, r) for r in cur.fetchall()]
 
+    def revoked_sessions(self, company: str) -> dict[str, float]:
+        """Session ref -> time of its latest revoke, for sessions not unblocked since. Rebuilds Redis revocations."""
+        cur = self.conn.execute("SELECT target, action, ts FROM audit WHERE company = ? "
+                                "AND action IN ('session.revoke', 'session.unblock') ORDER BY id", (company,))
+        latest: dict[str, tuple[str, float]] = {}
+        for target, action, ts in cur.fetchall():
+            latest[target] = (action, ts)
+        return {target[len("session:"):]: ts for target, (action, ts) in latest.items()
+                if action == "session.revoke" and target.startswith("session:")}
+
     # writes: each is atomic on its own; use transaction() to commit several together
     def audit(self, company: str, actor: str, action: str, target: str, detail: str,
               ts: float | None = None) -> None:
