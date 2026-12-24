@@ -1,6 +1,7 @@
 """Normal journeys, measure, setup and reset, in process."""
 import argparse
 import base64
+import contextlib
 import json
 import subprocess
 import sys
@@ -78,7 +79,7 @@ def test_measure_writes_the_table_and_results(measured, capsys):
     saved = json.loads(measured.read_text())
     assert saved["false_block_rate"] == 0 and saved["latency_source"] == "stack"
     assert saved["sequence_model"]["pass"] is True
-    assert "p99 overhead (stack)" in capsys.readouterr().out
+    assert "p99 overhead (stack, public GET /products only)" in capsys.readouterr().out
 
 
 def test_in_process_latency_never_passes_the_gate(measured):
@@ -198,8 +199,31 @@ def test_log_scan_reads_both_streams_for_known_values_and_labels(monkeypatch):
     assert hits == ["stack-logs:2: labelled-otp", "stack-logs:3: known-secret-value"]
 
 
+def test_log_scan_catches_script_chosen_passwords_and_totp_secrets(monkeypatch):
+    # Only in the encrypted state file, so the plain secrets/ scan cannot see them: they must still be checked.
+    chosen = {"a1@acme.test": {"password": "Chosen-Pass-2026-x", "secret": "JBSWY3DPEHPK3PXP", "last_step": 5}}
+    monkeypatch.setattr(measure.client, "_state", lambda: chosen)
+    monkeypatch.delenv(measure.client.RESET_PASSWORD_ENV, raising=False)
+    monkeypatch.delenv(measure.client.RESET_SETUP_ENV, raising=False)
+    monkeypatch.setattr(measure.secret_scan, "secret_values", lambda root: ["known-value-0123456789"])
+    monkeypatch.setattr(measure.subprocess, "run", lambda command, **kw: subprocess.CompletedProcess(
+        command, 0, stdout=b"pw Chosen-Pass-2026-x\n", stderr=b"totp JBSWY3DPEHPK3PXP\nok\n"))
+    assert measure.log_scan(argparse.Namespace()) == ["stack-logs:1: known-secret-value",
+                                                      "stack-logs:2: known-secret-value"]
+
+
+def test_log_scan_fails_when_the_state_cannot_be_read(monkeypatch):
+    def unreadable():
+        raise RuntimeError("cannot be read")
+    monkeypatch.setattr(measure.client, "_state", unreadable)
+    monkeypatch.setattr(measure.secret_scan, "secret_values", lambda root: ["known-value-0123456789"])
+    with pytest.raises(RuntimeError):
+        measure.log_scan(argparse.Namespace())
+
+
 def test_log_scan_without_secret_values_is_not_a_clean_result(monkeypatch):
     monkeypatch.setattr(measure.secret_scan, "secret_values", lambda root: [])
+    monkeypatch.setattr(measure, "chosen_values", lambda: ["Chosen-Pass-2026-x"])   # does not replace secrets/
     with pytest.raises(RuntimeError):
         measure.log_scan(argparse.Namespace())
 
@@ -308,3 +332,44 @@ def test_login_with_resend_uses_the_second_challenge(monkeypatch):
     monkeypatch.setattr(client.httpx, "Client", lambda **kw: real(transport=httpx.MockTransport(handle), **kw))
     assert client.login("c1@acme.test", resend=True) == "tok"
     assert seen[-1] == ("POST", "/auth/otp") and ("POST", "/auth/otp/resend") in seen
+
+
+REAL_NORMAL_RUN = normal.run
+REAL_PACER = normal.Pacer
+
+
+def test_the_default_normal_set_is_large_enough_for_the_false_block_line(measured, monkeypatch):
+    monkeypatch.setattr(normal, "run", REAL_NORMAL_RUN)   # dashboard sessions carry no flag
+    monkeypatch.setattr(normal, "dashboard_login", lambda name: contextlib.nullcontext())
+    for name in ("customer_session", "admin_session", "dashboard_session"):
+        monkeypatch.setattr(normal, name, lambda *args: None)
+    clock = [0.0]   # the pacer sleeps 60 s per window: run it on a fake clock, not wall time
+    monkeypatch.setattr(normal, "Pacer", lambda: REAL_PACER(clock=lambda: clock[0],
+                                                            sleep=lambda s: clock.__setitem__(0, clock[0] + s)))
+    assert measure.main(STACK) == 0
+    assert json.loads(measured.read_text())["gateway_sessions_judged"] >= measure.MIN_NORMAL_SESSIONS
+
+
+def test_normal_pacer_keeps_each_account_under_the_per_minute_limit():
+    now, starts = [0.0], []
+
+    def sleep(seconds):
+        now[0] += seconds
+
+    pacer = normal.Pacer(clock=lambda: now[0], sleep=sleep)
+    for _ in range(normal.SESSIONS_PER_MINUTE):
+        pacer.wait("c1@acme.test")
+        starts.append(now[0])
+    assert now[0] == 0.0                         # the first window is free
+    for _ in range(200):
+        pacer.wait("c1@acme.test")
+        starts.append(now[0])
+    assert all(sum(1 for s in starts if t - 60 < s <= t) <= normal.SESSIONS_PER_MINUTE for t in starts)
+    pacer.wait("c2@acme.test")                   # another account has its own window
+    assert now[0] == starts[-1]
+
+
+def test_measure_records_the_limits_the_override_raises():
+    limits = measure.raised_limits()
+    assert limits["gateway"]["HORKOS_OTP_IP_REQUESTS"] == "100000"
+    assert "HORKOS_RATE_SCALE" not in limits["gateway"]     # measurement never raises the per-user rate limits
