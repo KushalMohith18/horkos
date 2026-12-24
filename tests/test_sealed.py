@@ -16,6 +16,20 @@ async def test_clears_limits_and_locks_and_nothing_else(redis):
     assert sorted([k for k in await redis.keys("*")]) == sorted(kept)
 
 
+def test_the_holdout_uses_the_shared_scheme_switch(monkeypatch):
+    monkeypatch.delenv("HORKOS_GATEWAY_URL", raising=False)
+    monkeypatch.setenv("HORKOS_SCHEME", "https")
+    monkeypatch.setenv("HORKOS_GATEWAY_PORT", "8443")
+    monkeypatch.setattr(sealed.run, "BASE", "http://127.0.0.1:8080")
+    monkeypatch.setattr(sealed.run, "run_normal", lambda env, s: None)
+    monkeypatch.setattr(sealed.run, "run_attack", lambda env, a: None)
+    seen = []
+    monkeypatch.setattr(sealed.run, "main", lambda: seen.append(sealed.run.BASE) or 0)
+    monkeypatch.setattr(sealed, "clear", lambda patterns: None)
+    assert sealed.main() == 0
+    assert seen == ["https://127.0.0.1:8443"]
+
+
 def test_every_case_is_cleared_first(monkeypatch):
     order = []
     monkeypatch.setattr(sealed, "clear", lambda patterns: order.append(patterns))
