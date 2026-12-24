@@ -155,7 +155,7 @@ async def test_refusal_logs_which_data_is_missing(gw, redis, token, caplog, lost
     assert sent not in caplog.text
 
 
-@pytest.mark.parametrize("lost", ["settings", "rules", "rules_unreadable"])
+@pytest.mark.parametrize("lost", ["settings", "rules", "rules_unreadable", "settings_unreadable"])
 async def test_login_does_not_reveal_which_accounts_exist_when_company_data_is_missing(gw, redis, hits, lost):
     await seed(redis)
     login = Rule(operation="POST /auth/login", method="POST", path="/auth/login", public=True, flow="login",
@@ -164,6 +164,8 @@ async def test_login_does_not_reveal_which_accounts_exist_when_company_data_is_m
     await redis.hset(keys.account("known@acme.test"), "company", "acme")
     if lost == "rules_unreadable":
         await redis.set(keys.rules("acme"), "{not json")
+    elif lost == "settings_unreadable":             # wrong Redis type: hgetall raises
+        await redis.set(keys.settings("acme"), "not a hash")
     else:
         await redis.delete(keys.settings("acme") if lost == "settings" else keys.rules("acme"))
 

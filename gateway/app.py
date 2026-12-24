@@ -98,17 +98,17 @@ def create_app(redis=None, upstream: httpx.AsyncClient | None = None,
         # Login answers known and unknown accounts alike, or an outage would reveal which accounts exist.
         # Without data it stays in block mode, as for an unknown account.
         anonymous_login = ctx.claims is None and ctx.rule is not None and ctx.rule.flow == "login"
-        saved = await redis.hgetall(keys.settings(ctx.company))
-        if saved.get("mode") not in ("alert", "block"):
-            log.error("mode missing or invalid for company %s", ctx.company)
-            return anonymous_login                  # never fall back to alert
         try:
+            saved = await redis.hgetall(keys.settings(ctx.company))
+            if saved.get("mode") not in ("alert", "block"):
+                log.error("mode missing or invalid for company %s", ctx.company)
+                return anonymous_login              # never fall back to alert
             table = await tables.load(redis, keys.rules(ctx.company))
         except LookupError:
             log.error("rules missing for company %s", ctx.company)
             return anonymous_login
-        except Exception as exc:                    # invalid JSON or schema: same answer as missing, no body logged
-            log.error("rules unreadable for company %s: %s", ctx.company, type(exc).__name__)
+        except Exception as exc:                    # unreadable: same answer as missing, no body logged
+            log.error("mode or rules unreadable for company %s: %s", ctx.company, type(exc).__name__)
             return anonymous_login
         ctx.mode = saved["mode"]
         own, _ = routing.match(table, ctx.method, ctx.path)
