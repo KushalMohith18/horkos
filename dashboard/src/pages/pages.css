@@ -109,24 +109,9 @@
   margin-bottom: 4px;
 }
 
-.form-group input[type='number'],
-.edit-form select,
-.edit-form input[type='text'] {
+.form-group input[type='number'] {
   min-height: 32px;
   max-width: 320px;
-}
-
-.id-row {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 8px;
-  margin-bottom: 8px;
-}
-
-.id-row select,
-.id-row input {
-  min-height: 32px;
 }
 
 /* A floated legend joins the fieldset flex row, so the top bar stays one line high. */
