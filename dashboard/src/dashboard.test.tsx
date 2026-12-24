@@ -633,3 +633,43 @@ test("the chart sizing rule does not stretch the legend icons", async () => {
   expect(host.querySelectorAll(selector).length).toBe(1);
   expect(host.querySelector(".legend svg.icon")!.matches(selector)).toBe(false);
 });
+
+test("sign-in: a wrong password shows one message and clears the password field", async () => {
+  handler = (_, path) => {
+    if (path === "/auth/me") return refused(401, "no session");
+    if (path === "/auth/login") return refused(401, "username or password is wrong");
+    return never();
+  };
+  await show(<App />);
+  const form = host.querySelector("form")!;
+  await type(form.querySelector<HTMLInputElement>("input[name=username]")!, "a");
+  await type(form.querySelector<HTMLInputElement>("input[name=password]")!, "wrong");
+  await click(button("Sign in"));
+  expect(host.querySelector("[role=alert]")?.textContent).toBe("Username or password is wrong.");
+  expect(form.querySelector<HTMLInputElement>("input[name=password]")!.value).toBe("");
+});
+
+test("sign-in: a rate-limited attempt says to wait, not that the password is wrong", async () => {
+  handler = (_, path) => {
+    if (path === "/auth/me") return refused(401, "no session");
+    if (path === "/auth/login") return refused(429, "too many attempts");
+    return never();
+  };
+  await show(<App />);
+  const form = host.querySelector("form")!;
+  await type(form.querySelector<HTMLInputElement>("input[name=username]")!, "a");
+  await type(form.querySelector<HTMLInputElement>("input[name=password]")!, "x");
+  await click(button("Sign in"));
+  expect(host.querySelector("[role=alert]")?.textContent).toContain("Too many attempts");
+});
+
+test("a 401 on a poll ends the session and returns to sign-in", async () => {
+  handler = (_, path) => {
+    if (path === "/auth/me") return { ...admin, csrf_token: "t" };
+    if (path.startsWith("/summary")) return refused(401, "no session");
+    return never();
+  };
+  await show(<App />);
+  await tick(2000);
+  expect(host.textContent).toContain("Your session ended. Sign in again.");
+});
