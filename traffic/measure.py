@@ -25,6 +25,8 @@ import subprocess
 import sys
 from pathlib import Path
 
+import yaml
+
 from common.seed import COMPANIES
 from traffic import normal
 from traffic.attacks import abuse_sequence, run_all
@@ -121,6 +123,14 @@ def model_pair(api: Api | None = None) -> dict:
     return {"model_off": off, "model_on": on, "pass": ok}
 
 
+def raised_limits() -> dict:
+    """Settings docker-compose.measure.yml raises, per service. They stay raised on the running stack until it is
+    restarted from docker-compose.yml alone (traffic/reset.py --yes), so a demo after a measurement needs that first."""
+    spec = yaml.safe_load((ROOT / "docker-compose.measure.yml").read_text(encoding="utf-8"))
+    return {name: dict(svc.get("environment") or {}) for name, svc in (spec.get("services") or {}).items()
+            if svc.get("environment")}
+
+
 def attempt(step, *args):
     """A step that cannot run is reported by exception type; the other numbers are still measured."""
     try:
@@ -163,6 +173,7 @@ def main(argv=None) -> int:
     # last, so the logs of everything above are scanned
     leaks, leak_error = attempt(log_scan, args) if args.compose_latency else (None, "not in compose mode")
     source = "stack" if args.compose_latency else "in_process"
+    limits, limits_error = attempt(raised_limits)
 
     lines = [f"{'attack':<16}{'variants':>9}{'recall':>9}{'target':>8}{'harmful':>9}  result"]
     for r in rows:
@@ -194,6 +205,8 @@ def main(argv=None) -> int:
     leak_ok = leaks == []
     shown_leaks = f"{len(leaks)} hit(s)" if leaks is not None else f"not measured ({leak_error})"
     lines.append(f"log scan: {shown_leaks} (need 0)  {'PASS' if leak_ok else 'FAIL'}")
+    lines.append(f"limits raised for this run: {f'not read ({limits_error})' if limits is None else sorted(limits)} "
+                 f"(restore with traffic/reset.py --yes before a demo)")
     print("\n".join(lines))
 
     RESULTS.write_text(json.dumps({"attacks": results, "sequence_model": pair or {"error": pair_error},
@@ -201,7 +214,8 @@ def main(argv=None) -> int:
                                    "false_block_rate": fb, "normal_sessions_failed": broken,
                                    "p99_overhead_ms": p99, "latency_source": source,
                                    "normal_sessions": args.normal_sessions, "gateway_sessions_judged": judged,
-                                   "log_scan_hits": leaks, "seed": args.seed},
+                                   "log_scan_hits": leaks, "limits_raised": limits or {"error": limits_error},
+                                   "seed": args.seed},
                                   indent=2), encoding="utf-8")
     return 0 if all(r.get("pass") for r in rows) and pair_ok and fb_ok and lat_ok and leak_ok else 1
 

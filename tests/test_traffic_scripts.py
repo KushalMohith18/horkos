@@ -344,3 +344,42 @@ def test_the_default_normal_set_is_large_enough_for_the_false_block_line(measure
         monkeypatch.setattr(normal, name, lambda *args: None)
     assert measure.main(STACK) == 0
     assert json.loads(measured.read_text())["gateway_sessions_judged"] >= measure.MIN_NORMAL_SESSIONS
+
+
+def test_holdout_runner_follows_the_one_scheme_setting(monkeypatch):
+    import importlib
+
+    from traffic.holdout import run as holdout
+    monkeypatch.delenv("HORKOS_GATEWAY_URL", raising=False)
+    monkeypatch.setenv("HORKOS_SCHEME", "https")
+    try:
+        importlib.reload(holdout)
+        assert holdout.BASE.startswith("https://127.0.0.1:")
+    finally:
+        monkeypatch.delenv("HORKOS_SCHEME")
+        importlib.reload(holdout)
+
+
+def test_normal_pacer_keeps_each_account_under_the_per_minute_limit():
+    now, starts = [0.0], []
+
+    def sleep(seconds):
+        now[0] += seconds
+
+    pacer = normal.Pacer(clock=lambda: now[0], sleep=sleep)
+    for _ in range(normal.SESSIONS_PER_MINUTE):
+        pacer.wait("c1@acme.test")
+        starts.append(now[0])
+    assert now[0] == 0.0                         # the first window is free
+    for _ in range(200):
+        pacer.wait("c1@acme.test")
+        starts.append(now[0])
+    assert all(sum(1 for s in starts if t - 60 < s <= t) <= normal.SESSIONS_PER_MINUTE for t in starts)
+    pacer.wait("c2@acme.test")                   # another account has its own window
+    assert now[0] == starts[-1]
+
+
+def test_measure_records_the_limits_the_override_raises():
+    limits = measure.raised_limits()
+    assert limits["gateway"]["HORKOS_OTP_IP_REQUESTS"] == "100000"
+    assert "HORKOS_RATE_SCALE" not in limits["gateway"]     # measurement never raises the per-user rate limits
