@@ -115,7 +115,7 @@ SEQUENCE_UNUSUAL, SEQUENCE_LOOP, CHECK_FAILED.
 | h:api:demo:chal:{challenge_id} | account digest, 10 min |
 | h:api:demo:pay_company:{payment_id} | company |
 | h:api:demo:otp:{account,challenge,ip,resend}:{digest} | counters |
-| h:{company}:settings | hash mode (alert or block; the publisher starts it at alert), config_version |
+| h:{company}:settings | hash mode (alert or block; the publisher fills a missing mode with the last one an admin chose, else alert, and never overwrites), config_version |
 | h:{company}:rules, model | JSON |
 | h:{company}:rev:{sid or jti}, lock:{user} | revocations and locks, with expiry |
 | h:{company}:rev:{session_ref} | written by risk and admin; the revocation check matches it, so it must match `session_ref(sid)` |
