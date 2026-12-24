@@ -19,7 +19,7 @@ import { ConnectionLost, LoadError, Skeleton } from "./ui";
 import { Icon } from "./Icon";
 
 const ORDER: Decision[] = ["allow", "flag", "would_block", "block", "revoke"];
-const POLL_MS = 2000;
+const POLL_MS = 1000; // worst case shows an event 1 s after it is stored, plus the request
 
 function filterQuery(decision: string, user: string): string {
   const params = new URLSearchParams();
