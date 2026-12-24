@@ -170,6 +170,32 @@ def test_latency_script_loads_without_test_only_packages():
     subprocess.run([sys.executable, "-c", code], cwd=measure.ROOT, check=True)
 
 
+def test_stack_latency_signs_the_direct_baseline_the_demo_api_verifies(tmp_path, monkeypatch, capsys):
+    from common import signing
+    secret = b"gateway-test-secret"
+    hmac_file = tmp_path / "gateway_hmac"
+    hmac_file.write_bytes(secret + b"\n")
+    real = httpx.AsyncClient
+    verified = []
+
+    def demo_api(request):           # only the demo API checks the HMAC; the gateway serves the public route unsigned
+        ok = signing.verify_gateway(secret, request.headers.get(signing.SIG_HEADER, ""),
+                                    request.headers.get(signing.TS_HEADER, ""), request.method,
+                                    request.url.path, request.url.query.decode(), "", b"")
+        verified.append(ok)
+        return httpx.Response(200 if ok else 401)
+
+    def client(*args, base_url, **kwargs):
+        handler = (lambda request: httpx.Response(200)) if base_url == "http://gateway" else demo_api
+        return real(transport=httpx.MockTransport(handler), base_url=base_url, **kwargs)
+
+    monkeypatch.setattr(latency.httpx, "AsyncClient", client)
+    assert latency.main(["--url", "http://gateway", "--direct-url", "http://direct", "--hmac-file", str(hmac_file),
+                         "--n", "3", "--rate", "1000"]) == 0
+    assert verified == [True, True, True]
+    assert "direct to demo API: sent=3 ok=3" in capsys.readouterr().out
+
+
 def test_dashboard_sessions_do_not_count_toward_the_normal_set(measured, monkeypatch, capsys):
     flags = [None] * 60 + [False] * 1940                        # 2000 sessions, 60 with no gateway flag
     monkeypatch.setattr(normal, "run", lambda sessions, seed: flags)

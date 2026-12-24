@@ -17,10 +17,10 @@ STATE = __name__
 DEFAULT_LIMIT = 120
 RISK_WINDOW = 600
 REVOKE_AFTER = 3          # high denials in the window
-REVOKE_TTL = 1800
-LOCK_AFTER = 2            # revocations in the hour
-LOCK_TTL = 900
-REVOCATION_COUNT_TTL = 3600
+REVOKE_TTL = keys.REVOKE_TTL
+LOCK_AFTER = keys.LOCK_AFTER            # revocations in the hour
+LOCK_TTL = keys.LOCK_TTL
+REVOCATION_COUNT_TTL = keys.REVOCATION_COUNT_TTL
 
 # KEYS[1] bucket hash, KEYS[2] risk counter. ARGV[1] base limit per minute, ARGV[2] now in ms.
 BUCKET = """

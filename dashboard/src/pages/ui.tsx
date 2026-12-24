@@ -19,6 +19,10 @@ export function messageOf(e: unknown): string {
   return e instanceof Error && e.message ? e.message : 'Request failed.';
 }
 
+// A write that got no answer must not be reported as not saved.
+export const writeError = (e: unknown, refused = 'Not saved') =>
+  unknownOutcome(e) ? UNKNOWN_OUTCOME : `${refused}: ${messageOf(e)}`;
+
 export function Time({ ts }: { ts: number | null | undefined }) {
   if (ts == null || !Number.isFinite(ts)) return <span>Unknown time</span>;
   const d = new Date(ts * 1000);
