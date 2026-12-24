@@ -60,7 +60,7 @@ def test_only_gateway_refusals_count_as_blocked(world, monkeypatch, status, body
 def measured(world, tmp_path, monkeypatch):
     good = {"variants": [{"name": "a", "stopped": True, "harmful": False}]}
     side = {"flagged": False, "rule_reasons": [], "twin_blocked": False, "harmful": True}
-    monkeypatch.setattr(measure, "run_all", lambda: {"bola": good})
+    monkeypatch.setattr(measure, "run_all", lambda: {name: good for name in measure.NAMES})
     monkeypatch.setattr(measure, "model_pair",
                         lambda: {"model_off": side, "model_on": {**side, "flagged": True}, "pass": True})
     monkeypatch.setattr(measure, "latency", lambda args: 5.0)
