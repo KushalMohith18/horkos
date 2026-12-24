@@ -230,7 +230,7 @@ LANGUAGE sql STABLE SECURITY DEFINER SET search_path = public, pg_temp AS $$
   SELECT min(company) FROM app_users WHERE email = p_email HAVING count(*) = 1
 $$;
 
--- Admin sign-in maps a username to its company before any company is set. NULL for the API owner and for unknown names.
+-- Admin sign-in maps a username to its company before any company is set.
 -- NULL for the API owner, for unknown names, and for a name that more than one account has.
 CREATE OR REPLACE FUNCTION company_for_username(p_username text) RETURNS text
 LANGUAGE sql STABLE SECURITY DEFINER SET search_path = public, pg_temp AS $$

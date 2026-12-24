@@ -46,6 +46,11 @@ def test_gateway_cannot_overwrite_owners_or_grants():
     assert grant_privs == "SELECT"
 
 
+def test_writer_cannot_change_rules_owners_or_grants():
+    objects = {obj for _, obj in grants_for("horkos_record_writer")}
+    assert not objects & {"access_rules", "object_owners", "share_grants", "admin_users", "api_specs"}
+
+
 def test_writer_has_no_direct_audit_write():
     privs = " ".join(p for p, o in grants_for("horkos_record_writer") if o == "audit_log")
     assert privs == "SELECT"
