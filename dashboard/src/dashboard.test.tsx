@@ -352,7 +352,9 @@ test.each([
   await click(button("Sign out"));
   expect(sent).toHaveLength(posts);
   expect(host.textContent).not.toContain("Admin role required");
-  expect(host.textContent!.includes("Your session ended.")).toBe(posts === 2);
+  // A deliberate sign out never shows the session-ended text. Only the same user reaches the signed-out screen.
+  expect(host.textContent).not.toContain("Your session ended.");
+  expect(host.querySelector("#login-title")?.textContent ?? null).toBe(posts === 2 ? "Sign in to Horkos" : null);
 });
 
 const at = (id: string, ts: number) => ({ ...event(id), ts });
