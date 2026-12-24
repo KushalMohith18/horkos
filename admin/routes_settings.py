@@ -84,8 +84,10 @@ async def put_signals(body: SignalsBody, request: Request, user: User = Depends(
     async def apply():
         await redis.hset(keys.settings(company), mapping={"device_signals": flag,
                                                           "signals_retention_days": body.signals_retention_days})
-        if not body.device_signals:       # consent withdrawn: stored device and network data goes now
-            async for key in redis.scan_iter(match=f"h:{company}:sig:*", count=500):
+        async for key in redis.scan_iter(match=f"h:{company}:sig:*", count=500):
+            if body.device_signals:       # shorter retention applies to keys already stored (LT: never lengthens)
+                await redis.expire(key, body.signals_retention_days * 86400, lt=True)
+            else:                         # consent withdrawn: stored device and network data goes now
                 await redis.delete(key)
         await redis.hincrby(keys.settings(company), "config_version", 1)
 

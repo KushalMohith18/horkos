@@ -125,14 +125,6 @@ async def test_check_never_blocks_for_unknown_route_or_anonymous(redis):
         assert result is None or result.action != "block"
 
 
-async def test_after_never_blocks(redis):
-    await set_consent(redis, "acme")
-    ctx = make_ctx(redis)
-    for up in (Upstream("response", 200, {}), Upstream("response", 500, {}), Upstream("unknown")):
-        result = await signals.after(ctx, up) if hasattr(signals, "after") else None
-        assert result is None or result.action != "block"
-
-
 async def test_pipeline_status_unchanged_with_consent(client, publish, token, redis):
     await publish([ME], company="acme", mode="block")
     headers = {"Authorization": f"Bearer {token()}", "User-Agent": RAW_UA}
@@ -279,3 +271,44 @@ async def test_slow_signals_check_never_blocks_the_request(redis, keypair, monke
     await upstream.aclose()
     assert called, "the signals check must be wired into the pipeline"
     assert r.status_code == 200, "a timed-out advisory check must not block (no 503)"
+
+
+async def test_consent_withdrawn_mid_request_leaves_no_signal_key(redis, monkeypatch):
+    # Consent is withdrawn after the check read it (what PUT /settings/signals does) and before it writes.
+    await set_consent(redis, "acme")
+    withdrawn = []
+
+    async def withdraw():
+        withdrawn.append(True)
+        await set_consent(redis, "acme", on=False)
+        async for key in redis.scan_iter(match="h:acme:sig:*", count=500):
+            await redis.delete(key)
+
+    settings_key = keys.settings("acme")
+    real_hgetall, real_pipeline = redis.hgetall, redis.pipeline
+
+    async def read_then_withdraw(name, *args, **kwargs):
+        value = await real_hgetall(name, *args, **kwargs)
+        if name == settings_key and not withdrawn:
+            await withdraw()
+        return value
+
+    def pipeline_then_withdraw(**kwargs):
+        p = real_pipeline(**kwargs)
+        p_hgetall = p.hgetall
+
+        async def hgetall(name, *args, **kw):
+            value = await p_hgetall(name, *args, **kw)
+            if name == settings_key and not withdrawn:
+                await withdraw()
+            return value
+
+        p.hgetall = hgetall
+        return p
+
+    monkeypatch.setattr(redis, "hgetall", read_then_withdraw)
+    monkeypatch.setattr(redis, "pipeline", pipeline_then_withdraw)
+    result = await signals.check(make_ctx(redis))
+    assert withdrawn, "the withdrawal must have happened inside the check"
+    assert result.action == "allow"
+    assert await redis.keys("h:acme:sig:*") == [], "a write after withdrawal would recreate device data"

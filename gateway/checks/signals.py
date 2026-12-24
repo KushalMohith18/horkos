@@ -30,16 +30,19 @@ async def check(ctx: Ctx) -> Result:
     if c is None:
         return Result.ok()
     try:
-        settings = await ctx.redis.hgetall(keys.settings(c.company))
-        if settings.get("device_signals") != "1":          # off by default; consent not recorded
-            return Result.ok()
-        retention = int(settings.get("signals_retention_days") or DEFAULT_RETENTION_DAYS) * 86400
-
+        settings_key = keys.settings(c.company)
         key = keys.signals(c.company, c.sub)
         current = {"device": keys.digest(ctx.headers.get("user-agent", "")),
                    "network": keys.digest(_coarse_network(ctx.client_ip))}
-        previous = await ctx.redis.hgetall(key)
+        # WATCH the settings: a consent withdrawal that lands after our read aborts this write (WatchError, skipped)
         async with ctx.redis.pipeline(transaction=True) as p:
+            await p.watch(settings_key)
+            settings = await p.hgetall(settings_key)
+            if settings.get("device_signals") != "1":      # off by default; consent not recorded
+                return Result.ok()
+            retention = int(settings.get("signals_retention_days") or DEFAULT_RETENTION_DAYS) * 86400
+            previous = await p.hgetall(key)
+            p.multi()
             p.hset(key, mapping=current)
             p.expire(key, retention)
             await p.execute()

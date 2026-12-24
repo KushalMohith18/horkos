@@ -187,3 +187,84 @@ async def test_failed_stored_alert_write_puts_block_back_in_redis(client, app, r
     assert r.status_code == 503
     assert await redis_store.hget(keys.settings("acme"), "mode") == "block"   # the 503 matches the live mode
     assert "settings.mode.failed" in _audit(app)
+
+
+SIGNALS = P + "/settings/signals"
+
+
+async def test_signals_viewer_cannot_change(app, client, redis_store):
+    app.dependency_overrides[auth.require_user] = _as(auth.User("v1", "acme", "viewer"))
+    r = await client.put(SIGNALS, json={"device_signals": True, "signals_retention_days": 7})
+    assert r.status_code == 403
+    assert await redis_store.hget(keys.settings("acme"), "device_signals") is None
+    assert "auth.role_refused" in _audit(app)
+
+
+async def test_signals_change_without_fresh_code_is_refused(app, client, redis_store):
+    app.dependency_overrides[auth.require_user] = _as(ADMIN, mfa_at=0)
+    r = await client.put(SIGNALS, json={"device_signals": True, "signals_retention_days": 7})
+    assert r.status_code == 403
+    assert r.json() == {"error": "fresh code required"}
+    assert await redis_store.hget(keys.settings("acme"), "device_signals") is None
+
+
+@pytest.mark.parametrize("body", [
+    {"device_signals": True, "signals_retention_days": 0},
+    {"device_signals": True, "signals_retention_days": 91},
+    {"device_signals": True},
+    {"device_signals": "maybe", "signals_retention_days": 7},
+])
+async def test_signals_invalid_body_is_422(client, redis_store, body):
+    assert (await client.put(SIGNALS, json=body)).status_code == 422
+    assert await redis_store.hget(keys.settings("acme"), "device_signals") is None
+
+
+async def test_signals_enable_stores_consent_and_is_audited(client, app, redis_store):
+    r = await client.put(SIGNALS, json={"device_signals": True, "signals_retention_days": 14})
+    assert r.status_code == 200
+    assert r.json() == {"device_signals": True, "signals_retention_days": 14}
+    assert await redis_store.hget(keys.settings("acme"), "device_signals") == "1"
+    assert await redis_store.hget(keys.settings("acme"), "signals_retention_days") == "14"
+    assert await redis_store.hget(keys.settings("acme"), "config_version") == "1"
+    assert "settings.signals" in _audit(app)
+
+
+async def test_signals_withdraw_deletes_only_this_companys_keys(client, app, redis_store):
+    await redis_store.hset(keys.settings("acme"), "device_signals", "1")
+    await redis_store.hset(keys.signals("acme", "u1"), "device", "x")
+    await redis_store.hset(keys.signals("acme", "u2"), "device", "x")
+    await redis_store.hset(keys.signals("globex", "u1"), "device", "x")
+    r = await client.put(SIGNALS, json={"device_signals": False, "signals_retention_days": 7})
+    assert r.status_code == 200
+    assert await redis_store.keys("h:acme:sig:*") == []
+    assert await redis_store.exists(keys.signals("globex", "u1")) == 1
+    assert await redis_store.hget(keys.settings("acme"), "device_signals") == "0"
+
+
+async def test_signals_shorter_retention_expires_stored_keys(client, redis_store):
+    await redis_store.hset(keys.signals("acme", "u1"), "device", "x")
+    await redis_store.expire(keys.signals("acme", "u1"), 90 * 86400)
+    r = await client.put(SIGNALS, json={"device_signals": True, "signals_retention_days": 1})
+    assert r.status_code == 200
+    ttl = await redis_store.ttl(keys.signals("acme", "u1"))
+    assert 0 < ttl <= 86400, "existing keys must follow the new retention, not keep their old TTL"
+
+
+async def test_signals_failed_store_write_is_503_and_audited(client, app, redis_store, monkeypatch):
+    async def broken(*args, **kwargs):
+        raise ConnectionError("redis down")
+
+    monkeypatch.setattr(redis_store, "hset", broken)
+    r = await client.put(SIGNALS, json={"device_signals": True, "signals_retention_days": 7})
+    assert r.status_code == 503
+    assert "settings.signals.failed" in _audit(app)
+
+
+async def test_signals_failed_audit_is_503_and_changes_nothing(client, app, redis_store, monkeypatch):
+    def broken(*args, **kwargs):
+        raise RuntimeError("audit down")
+
+    monkeypatch.setattr(app.state.store, "audit", broken)
+    r = await client.put(SIGNALS, json={"device_signals": True, "signals_retention_days": 7})
+    assert r.status_code == 503
+    assert await redis_store.hget(keys.settings("acme"), "device_signals") is None
