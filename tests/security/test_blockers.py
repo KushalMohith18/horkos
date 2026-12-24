@@ -175,6 +175,8 @@ async def test_redis_down_gives_503_for_reads_and_sensitive_writes(store, keypai
         for method, path, body, role in [
                 ("GET", "/orders", None, "customer"), ("GET", "/orders/ord-1001", None, "customer"),
                 ("GET", "/accounts/acc-3001", None, "customer"),
+                ("POST", "/auth/login", {"email": "c1@acme.test", "password": "x"}, "customer"),
+                ("POST", "/auth/otp", {"challenge_id": "abc123", "code": "000000"}, "customer"),
                 ("POST", "/checkout", {"order_id": "ord-1001"}, "customer"),
                 ("POST", "/payments/pay-1/pay", {}, "customer"),
                 ("POST", "/orders/ord-1001/confirm", {"payment_id": "pay-1"}, "customer"),
