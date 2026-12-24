@@ -29,7 +29,7 @@ import yaml
 
 from common.seed import COMPANIES
 from traffic import normal
-from traffic.attacks import abuse_sequence, run_all
+from traffic.attacks import NAMES, abuse_sequence, run_all
 from traffic.attacks._common import ATTACKER, Api
 from tools import secret_scan
 from traffic import client
@@ -67,6 +67,9 @@ def attack_rows(results: dict) -> list[dict]:
         harmful = sum(v["harmful"] for v in result["variants"])
         rows.append({"attack": name, "variants": len(result["variants"]), "recall": got, "target": target,
                      "harmful": harmful, "pass": got is not None and got >= target and not harmful})
+    for name in NAMES:
+        if name not in results:                  # a type left out of the run is not a pass
+            rows.append({"attack": name, "error": "not in the run", "pass": False})
     return rows
 
 
