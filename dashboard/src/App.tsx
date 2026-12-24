@@ -225,12 +225,12 @@ export default function App() {
       )}
       {stepUp && <StepUp onDone={stepUp} />}
       <ModeBanner />
-      {signOutFailed && (
-        <p className="error" role="alert">
-          Sign-out failed. You are still signed in. Try again.
-        </p>
-      )}
       <main id="content" className="content" tabIndex={-1}>
+        {signOutFailed && (
+          <p className="error" role="alert">
+            Sign-out failed. You are still signed in. Try again.
+          </p>
+        )}
         {route === "timeline" && <Timeline me={me} />}
         {route === "access" && <AccessTable me={me} />}
         {route === "sharing" && <Shares me={me} />}

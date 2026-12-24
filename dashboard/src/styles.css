@@ -230,7 +230,8 @@ textarea { min-height: 72px; }
 .legend { list-style: none; padding: 0; display: flex; flex-wrap: wrap; gap: 16px; margin: 8px 0; }
 
 /* Tables */
-.table-wrap { overflow-x: auto; }
+/* position: relative keeps the absolutely positioned .sr-only labels inside the scroll box instead of widening the page. */
+.table-wrap { overflow-x: auto; position: relative; }
 .table { width: 100%; border-collapse: collapse; font-size: 13px; font-variant-numeric: tabular-nums; }
 .table th, .table td {
   text-align: left;
