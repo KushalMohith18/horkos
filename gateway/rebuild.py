@@ -21,6 +21,9 @@ _conn = None
 _conn_lock = threading.Lock()
 _inflight: set[str] = set()
 _tasks: set[asyncio.Task] = set()
+# Seconds a coupon or payment claim may wait for PostgreSQL. The checks declare it as BUDGET, so the pipeline's
+# 50 ms check timeout does not cut a claim that is still committing.
+CLAIM_BUDGET = 1.0
 
 
 def ready_key(company: str) -> str:
@@ -48,8 +51,21 @@ async def _db(company: str, fn):
     return await asyncio.wait_for(asyncio.to_thread(_query, company, fn), timeout=5)
 
 
+def _release_abandoned(task: asyncio.Task, company: str, kind: str, reference: str) -> None:
+    """The request was refused before its claim finished. A claim that lands later is released, never left burned."""
+    if task.cancelled() or task.exception() is not None or not task.result():
+        return
+    release_task = asyncio.ensure_future(release(company, kind, reference))
+    _tasks.add(release_task)
+    release_task.add_done_callback(_tasks.discard)
+
+
 async def claim(company: str, kind: str, reference: str) -> bool:
-    """True when this request may use the coupon or payment. A settled or in-flight claim refuses (one success)."""
+    """True when this request may use the coupon or payment. A settled or in-flight claim refuses (one success).
+
+    Times out after CLAIM_BUDGET. The database work keeps running in its thread; if the caller gives up first,
+    _release_abandoned releases the claim when it lands.
+    """
     def run(cur):
         cur.execute("UPDATE claims SET state = 'claimed' WHERE company = %s AND kind = %s AND reference = %s "
                     "AND state = 'released' RETURNING id", (company, kind, reference))
@@ -58,7 +74,12 @@ async def claim(company: str, kind: str, reference: str) -> bool:
         cur.execute("INSERT INTO claims (company, kind, reference, state) VALUES (%s, %s, %s, 'claimed') "
                     "ON CONFLICT (company, kind, reference) DO NOTHING RETURNING id", (company, kind, reference))
         return cur.fetchone() is not None
-    return await _db(company, run)
+    task = asyncio.ensure_future(_db(company, run))
+    try:
+        return await asyncio.wait_for(asyncio.shield(task), CLAIM_BUDGET)
+    except BaseException:
+        task.add_done_callback(lambda t: _release_abandoned(t, company, kind, reference))
+        raise
 
 
 async def settle(company: str, kind: str, reference: str) -> None:
@@ -106,8 +127,13 @@ def _read_all(cur):
 
 
 async def ready(redis, company: str) -> bool:
-    """True when the company's marker exists. Otherwise starts one background rebuild and returns False (503)."""
-    if await redis.exists(ready_key(company)):
+    """True when the marker holds this run's id. Otherwise (missing, or written by another run) starts one background
+    rebuild and returns False (503).
+
+    shortcut: one gateway process per Redis; a second process would rebuild for its own run id. Add a shared run key
+    when several gateway processes are deployed.
+    """
+    if await redis.get(ready_key(company)) == RUN_ID:
         return True
     if company not in _inflight:
         _inflight.add(company)

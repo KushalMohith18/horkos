@@ -9,6 +9,7 @@ from gateway import rebuild
 from gateway.context import Ctx, Result, Upstream
 
 KIND = "coupon"
+BUDGET = rebuild.CLAIM_BUDGET
 
 
 async def check(ctx: Ctx) -> Result:

@@ -91,12 +91,16 @@ async def after(ctx: Ctx, up: Upstream) -> Result | None:
         ctx.decision = "revoke"
     if not newly:                               # parallel denials from one session are one revocation
         return None
-    if ctx.mode == "block":                     # durable: a Redis loss must not revive the session (rebuild.py)
-        await rebuild.record_revocation(c.company, ref, c.sub, REVOKE_TTL)
     revocations = await r.eval(INCR_WINDOW, 1, _scoped(ctx, keys.revocations(c.company, c.sub)),
                                REVOCATION_COUNT_TTL)
-    if int(revocations) >= LOCK_AFTER:
+    locked = int(revocations) >= LOCK_AFTER
+    if locked:
         await r.set(_scoped(ctx, keys.lock(c.company, c.sub)), "1", ex=LOCK_TTL)
-        if ctx.mode == "block":
-            await rebuild.record_lock(c.company, c.sub, LOCK_TTL)
+    # Redis is enforced first, so a PostgreSQL failure cannot skip the lock. The durable copy follows (rebuild.py).
+    if ctx.mode == "block":
+        try:
+            await rebuild.record_revocation(c.company, ref, c.sub, REVOKE_TTL)
+        finally:
+            if locked:
+                await rebuild.record_lock(c.company, c.sub, LOCK_TTL)
     return None

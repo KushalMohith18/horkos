@@ -13,6 +13,7 @@ from gateway.context import Ctx, Result, Upstream
 
 FLOWS = {"checkout", "payment_webhook", "confirm"}
 KIND = "payment"
+BUDGET = rebuild.CLAIM_BUDGET
 
 # KEYS[1] payment hash; ARGV[1] order_id, ARGV[2] amount. A mismatch is never marked paid.
 WEBHOOK_LUA = """
@@ -88,7 +89,14 @@ async def _confirm(ctx: Ctx) -> Result:
     state = await ctx.redis.eval(CONFIRM_LUA, 1, key, oid, ctx.claims.sub)
     if state == "OK":
         # PostgreSQL decides the single use. A claim held by another request or already settled refuses here.
-        if not await rebuild.claim(ctx.claims.company, KIND, pid):
+        # Redis already says used: a refused or failed claim puts it back to paid, so the payment is not lost.
+        try:
+            owned = await rebuild.claim(ctx.claims.company, KIND, pid)
+        except BaseException:
+            await ctx.redis.hset(key, "state", "paid")
+            raise
+        if not owned:
+            await ctx.redis.hset(key, "state", "paid")
             return Result.block(Reason.PAYMENT_INVALID, always=True)
         ctx.state["payment"], ctx.state["payment_id"] = key, pid
         return Result.ok()

@@ -8,7 +8,6 @@ live database tests (tests/test_db_live.py), which are not run here.
 """
 import asyncio
 import json
-import threading
 from pathlib import Path
 
 import httpx
@@ -16,7 +15,7 @@ import pytest
 
 from common import keys
 from common.events import session_ref
-from common.rules import Rule
+from common.rules import Creates, ObjectRef, Rule
 from gateway import rebuild
 from gateway.app import create_app
 
@@ -26,87 +25,14 @@ PRODUCTS = Rule(operation="GET /products", method="GET", path="/products", publi
                 sensitivity="public_read", approved=True)
 COUPON = Rule(operation="POST /coupons/apply", method="POST", path="/coupons/apply", roles=["customer"],
               flow="coupon", approved=True)
-ROUTES = [CART, PRODUCTS, COUPON]
+ORDER = Rule(operation="GET /orders/{order_id}", method="GET", path="/orders/{order_id}", roles=["customer"],
+             object_refs=[ObjectRef(type="order", location="path", name="order_id")], approved=True)
+CREATE = Rule(operation="POST /orders", method="POST", path="/orders", roles=["customer"],
+              creates=Creates(type="order"), approved=True)
+CONFIRM = Rule(operation="POST /orders/{order_id}/confirm", method="POST", path="/orders/{order_id}/confirm",
+               roles=["customer"], flow="confirm", approved=True)
+ROUTES = [CART, PRODUCTS, COUPON, ORDER, CREATE, CONFIRM]
 ROOT = Path(__file__).resolve().parents[1]
-
-
-class FakePG:
-    """Rows the rebuild reads and writes, keyed by company. Claims follow the rules in gateway/rebuild.py:
-    one claim per (company, kind, reference); a settled or claimed reference cannot be claimed again."""
-
-    def __init__(self):
-        self.claims = {}          # (company, kind, reference) -> state
-        self.revocations = []     # (company, session_ref, user, ttl)
-        self.locks = []           # (company, user, ttl)
-        self.owners = {}          # (company, type, id) -> owner
-        self.gate = threading.Event()
-        self.gate.set()           # clear it to hold the rebuild, as a slow PostgreSQL would
-        self.down = False
-        self.mutex = threading.Lock()
-
-
-class FakeCursor:
-    def __init__(self, pg: FakePG, company: str):
-        self.pg, self.company, self.rows = pg, company, []
-
-    def execute(self, sql, params=()):
-        pg, s = self.pg, " ".join(sql.split())
-        self.rows = []
-        if s.startswith("UPDATE claims SET state = 'claimed'"):
-            k = tuple(params)
-            if pg.claims.get(k) == "released":
-                pg.claims[k] = "claimed"
-                self.rows = [(1,)]
-        elif s.startswith("INSERT INTO claims"):
-            k = tuple(params[:3])
-            if k not in pg.claims:
-                pg.claims[k] = "claimed"
-                self.rows = [(1,)]
-        elif s.startswith("UPDATE claims SET state = 'settled'"):
-            k = tuple(params)
-            if pg.claims.get(k) == "claimed":
-                pg.claims[k] = "settled"
-        elif s.startswith("UPDATE claims SET state = 'released'"):
-            k = tuple(params)
-            if pg.claims.get(k) == "claimed":
-                pg.claims[k] = "released"
-        elif s.startswith("INSERT INTO object_owners"):
-            _, _, type_, id_, owner = params
-            pg.owners.setdefault((self.company, type_, id_), owner)
-        elif s.startswith("INSERT INTO revocations"):
-            _, ref, user, ttl = params
-            pg.revocations.append((self.company, ref, user, ttl))
-        elif s.startswith("INSERT INTO locks"):
-            _, user, ttl = params
-            pg.locks.append((self.company, user, ttl))
-        elif s.startswith("SELECT session_ref"):
-            self.rows = [(r, t) for c, r, _, t in pg.revocations if c == self.company]
-        elif s.startswith("SELECT user_id"):
-            self.rows = [(u, t) for c, u, t in pg.locks if c == self.company]
-        elif s.startswith("SELECT type, id, owner"):
-            self.rows = [(t, i, o) for (c, t, i), o in pg.owners.items() if c == self.company]
-
-    def fetchone(self):
-        return self.rows[0] if self.rows else None
-
-    def fetchall(self):
-        return self.rows
-
-
-@pytest.fixture
-def pg(monkeypatch):
-    fake = FakePG()
-
-    def fake_query(company, fn):
-        if fake.down:
-            raise ConnectionError("postgres down")
-        fake.gate.wait()
-        with fake.mutex:
-            return fn(FakeCursor(fake, company))
-
-    monkeypatch.setattr(rebuild, "_query", fake_query)
-    rebuild._inflight.clear()
-    return fake
 
 
 @pytest.fixture
@@ -141,12 +67,12 @@ async def publish(redis):
 async def seed(redis):
     """Publishes the access table and marks acme ready, as a completed rebuild would."""
     await publish(redis)
-    await redis.set(rebuild.ready_key("acme"), "run-before-flush")
+    await redis.set(rebuild.ready_key("acme"), rebuild.RUN_ID)
 
 
 async def wait_ready(redis, company="acme"):
     for _ in range(200):
-        if await redis.exists(rebuild.ready_key(company)):
+        if await redis.get(rebuild.ready_key(company)) == rebuild.RUN_ID:
             return
         await asyncio.sleep(0.01)
     raise AssertionError("rebuild did not set the ready marker")
@@ -251,3 +177,111 @@ def test_lost_counters_are_stated_as_a_limit_in_readme():
     # Proves: the README states that lost Redis counters (attempts, rate, risk) restart from zero.
     lines = (ROOT / "README.md").read_text(encoding="utf-8").splitlines()
     assert any("zero" in line and "counter" in line and "attempts" in line for line in lines)
+
+
+async def test_marker_written_by_another_run_is_rebuilt(gw, redis, token, hits):
+    # Proves: a marker from another run (failover, restored snapshot) is not trusted; the company is rebuilt first.
+    await seed(redis)
+    await redis.set(rebuild.ready_key("acme"), "run-of-a-restored-snapshot")
+    r = await gw.get("/cart", headers={"Authorization": f"Bearer {token()}"})
+    assert r.status_code == 503
+    assert hits == []
+    await wait_ready(redis)
+    assert (await gw.get("/cart", headers={"Authorization": f"Bearer {token()}"})).status_code == 200
+
+
+async def test_unknown_route_with_revoked_session_waits_for_rebuild_in_alert_mode(gw, redis, token, hits, pg):
+    # Proves: alert mode does not forward an unknown route with a verified token before the rebuild; the revocation
+    # held in PostgreSQL applies once the company is rebuilt.
+    await seed(redis)
+    await redis.hset(keys.settings("acme"), mapping={"mode": "alert"})
+    await rebuild.record_revocation("acme", session_ref("sid-unknown"), "u-acme-c1", 600)
+    await redis.flushall()
+    await publish(redis)
+    await redis.hset(keys.settings("acme"), mapping={"mode": "alert"})
+    headers = {"Authorization": f"Bearer {token(sid='sid-unknown')}"}
+    r = await gw.get("/no-such-route", headers=headers)
+    assert r.status_code == 503
+    assert hits == []
+    await wait_ready(redis)
+    assert (await gw.get("/no-such-route", headers=headers)).status_code == 401
+    assert hits == []
+
+
+async def test_refused_or_failed_payment_claim_puts_payment_back_to_paid(gw, redis, token, hits, pg):
+    # Proves: a payment whose PostgreSQL claim fails or is refused is paid again in Redis, so it is not lost.
+    await seed(redis)
+    key = keys.payment("acme", "pay-1")
+    await redis.hset(key, mapping={"state": "paid", "order_id": "o-1", "user": "u-acme-c1", "amount": "100"})
+    auth = {"Authorization": f"Bearer {token()}"}
+
+    pg.down = True
+    assert (await gw.post("/orders/o-1/confirm", json={"payment_id": "pay-1"}, headers=auth)).status_code == 503
+    assert await redis.hget(key, "state") == "paid"
+
+    pg.down = False
+    pg.claims[("acme", "payment", "pay-1")] = "settled"
+    assert (await gw.post("/orders/o-1/confirm", json={"payment_id": "pay-1"}, headers=auth)).status_code == 403
+    assert await redis.hget(key, "state") == "paid"
+    assert hits == []
+
+    del pg.claims[("acme", "payment", "pay-1")]
+    assert (await gw.post("/orders/o-1/confirm", json={"payment_id": "pay-1"}, headers=auth)).status_code == 200
+    assert await redis.hget(key, "state") == "used"
+    assert hits == ["/orders/o-1/confirm"]
+
+
+async def test_abandoned_claim_is_released_when_postgres_is_slow(pg, monkeypatch):
+    # Proves: a claim that outlives its budget is released when it lands, so the refused request does not burn it.
+    monkeypatch.setattr(rebuild, "CLAIM_BUDGET", 0.05)
+    ref = ("acme", "payment", "pay-slow")
+    pg.gate.clear()                             # PostgreSQL answers only after the budget is spent
+    with pytest.raises(asyncio.TimeoutError):
+        await rebuild.claim("acme", "payment", "pay-slow")
+    pg.gate.set()
+    for _ in range(200):
+        if pg.claims.get(ref) == "released":
+            break
+        await asyncio.sleep(0.01)
+    assert pg.claims.get(ref) == "released"
+    assert await rebuild.claim("acme", "payment", "pay-slow") is True
+
+
+async def test_third_denial_revokes_and_counts_while_postgres_is_down(gw, redis, token, hits, pg):
+    # Proves: Redis takes the revocation and its counter first, so a PostgreSQL failure cannot skip them.
+    await seed(redis)
+    await redis.hset(keys.owner("order", "o-other"), mapping={"company": "acme", "owner": "u-acme-other"})
+    pg.down = True
+    headers = {"Authorization": f"Bearer {token(sid='sid-probe')}"}
+    for _ in range(3):
+        await gw.get("/orders/o-other", headers=headers)
+    assert hits == []
+    assert await redis.exists(keys.revoked("acme", session_ref("sid-probe")))
+    assert await redis.get(keys.revocations("acme", "u-acme-c1")) == "1"
+
+
+async def test_creator_keeps_access_to_own_object_while_postgres_is_down(redis, keypair, token, pg, monkeypatch):
+    # Proves: the owner is written to Redis before PostgreSQL, so the creator can still read the object.
+    monkeypatch.setenv("HORKOS_CHECK_TIMEOUT_MS", "2000")
+    await publish(redis)
+
+    def backend(request: httpx.Request) -> httpx.Response:
+        if request.method == "POST":
+            return httpx.Response(201, json={"id": "o-new"})
+        return httpx.Response(200, json={"ok": True})
+
+    upstream = httpx.AsyncClient(transport=httpx.MockTransport(backend), base_url="http://demo_api")
+    app = create_app(redis=redis, upstream=upstream, public_key=keypair[1], hmac_key=HMAC)
+    await seed(redis)
+    pg.down = True
+    auth = {"Authorization": f"Bearer {token()}"}
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://gateway") as c:
+        assert (await c.post("/orders", json={}, headers=auth)).status_code == 201
+        assert (await c.get("/orders/o-new", headers=auth)).status_code == 200
+    await upstream.aclose()
+
+
+def test_revocations_and_locks_read_by_rebuild_are_listed_in_readme_as_not_lifted():
+    # Proves: the README states that an admin unblock does not yet set lifted_at, so the rebuild can revive it.
+    text = (ROOT / "README.md").read_text(encoding="utf-8")
+    assert "lifted_at" in text and "unblock" in text
