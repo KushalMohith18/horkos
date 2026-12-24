@@ -236,3 +236,23 @@ def test_gateway_matches_a_dash_path_parameter_by_its_spec_name():
     table = routing.compile_table([rule])
     assert routing.match(table, "GET", "/orders/o-1") == (rule, {"order-id": "o-1"})
     assert routing.match(table, "GET", "/orders/o.1")[0] is None
+
+
+@pytest.mark.parametrize("ids, status", [(["p1"], 200), (["p1", "p2"], 403), (["p1", ["p1"]], 403)])
+async def test_gateway_checks_every_item_of_a_top_level_array_body(redis, keypair, token, monkeypatch, ids, status):
+    from common.rules import Rule
+    rule = Rule(operation="POST /bulk", method="POST", path="/bulk", roles=["customer"], approved=True,
+                object_refs=[ObjectRef(type="project", location="body", name="[].project_id")])
+    await redis.set(keys.routes(), json.dumps([rule.model_dump()]))
+    await redis.set(keys.rules("acme"), json.dumps([rule.model_dump()]))
+    await redis.hset(keys.settings("acme"), "mode", "block")
+    for id_, owner in (("p1", "u1"), ("p2", "u2")):
+        await redis.hset(keys.owner("project", id_), mapping={"company": "acme", "owner": owner})
+    monkeypatch.setenv("HORKOS_CHECK_TIMEOUT_MS", "2000")
+    upstream = httpx.AsyncClient(transport=httpx.MockTransport(lambda request: httpx.Response(200, json={})),
+                                 base_url="http://backend")
+    gw = gateway_app(redis=redis, upstream=upstream, public_key=keypair[1], hmac_key=b"k" * 32)
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=gw), base_url="http://gateway") as c:
+        r = await c.post("/bulk", json=[{"project_id": i} for i in ids],
+                         headers={"Authorization": f"Bearer {token(user='u1')}"})
+    assert r.status_code == status
