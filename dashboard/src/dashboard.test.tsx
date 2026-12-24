@@ -275,6 +275,25 @@ test("7: signing out shows the session ended message", async () => {
   expect(host.textContent).toContain("Your session ended. Sign in again.");
 });
 
+test("a failed sign-out message sits in the page column, not at the window edges", async () => {
+  handler = (_, path) => {
+    if (path === "/auth/me") return { ...admin, csrf_token: "t" };
+    if (path === "/auth/logout") return refused(500, "down");
+    return never();
+  };
+  await show(<App />);
+  await click(button("Sign out"));
+  const message = [...host.querySelectorAll('[role="alert"]')].find((a) => a.textContent!.startsWith("Sign-out failed"))!;
+  expect(message).toBeDefined();
+  expect(message.closest("main.content")).not.toBeNull();
+});
+
+test("the table wrapper contains its absolutely positioned screen-reader labels", async () => {
+  // @ts-expect-error node types are not part of the dashboard build
+  const css: string = (await import("node:fs")).readFileSync("src/styles.css", "utf8");
+  expect(css).toMatch(/\.table-wrap \{ overflow-x: auto; position: relative; \}/);
+});
+
 const session = (who = admin, csrf_token = "t1") => ({ ...who, csrf_token });
 const refused = (status: number, error: string) => new Response(JSON.stringify({ error }), { status });
 
