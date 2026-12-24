@@ -11,6 +11,7 @@ from admin import auth, mfa, routes_rules, routes_timeline
 from admin.app import create_app
 from common import keys, seed
 from common.events import Event
+from gateway import rebuild
 from gateway.app import create_app as gateway_app
 
 USERS = [
@@ -346,6 +347,7 @@ async def test_startup_publishes_a_mode_so_the_gateway_serves_signed_in_requests
     for company in ("acme", "globex"):
         assert await redis.hget(keys.settings(company), "mode") == "alert"
         assert "settings.mode.published" in actions(app, company)
+        await redis.set(rebuild.ready_key(company), await rebuild.run_id(redis))   # as a completed rebuild leaves it (#32)
     upstream = httpx.AsyncClient(transport=httpx.MockTransport(lambda request: httpx.Response(200, json=[])),
                                  base_url="http://demo_api")
     gateway = gateway_app(redis=redis, upstream=upstream, public_key=keypair[1], hmac_key=b"k" * 32)

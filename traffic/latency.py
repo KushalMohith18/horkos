@@ -100,6 +100,7 @@ async def in_process(args) -> int:
     from common import config
     from common.init_secrets import _keypair
     from demo_api.app import create_app as demo_app
+    from gateway import rebuild
     from gateway.app import create_app as gateway_app
 
     redis = fakeredis.FakeAsyncRedis(decode_responses=True)
@@ -111,6 +112,7 @@ async def in_process(args) -> int:
     await redis.set(keys.rules("acme"), json.dumps([ME.model_dump()]))
     await redis.hset(keys.settings("acme"), mapping={"mode": "block"})
     await redis.hincrby(keys.settings("acme"), "config_version", 1)
+    await redis.set(rebuild.ready_key("acme"), await rebuild.run_id(redis))   # the durable-state rebuild marker (#32)
 
     backend = demo_app(public_key=public_key, hmac_key=hmac_key, private_key=private_key)
     upstream = httpx.AsyncClient(transport=httpx.ASGITransport(app=backend), base_url="http://demo_api")
