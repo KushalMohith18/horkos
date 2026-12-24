@@ -649,6 +649,13 @@ test("the mode group's legend is its first child, so it names the group for scre
   expect(group.querySelector("legend")!.textContent).toBe("Mode: alert");
 });
 
+test("a missing mode reads as not published and neither option is selected", async () => {
+  handler = () => ({ mode: null, all_approved: true });
+  await show(<ModeSwitch me={admin} />);
+  expect(host.querySelector("legend")!.textContent).toBe("Mode: not published");
+  expect(host.querySelector("input:checked")).toBeNull();
+});
+
 test("the connection-lost live region is mounted before there is anything to announce", async () => {
   handler = () => ({ items: [], next: null });
   await show(<Audit me={admin} />);
