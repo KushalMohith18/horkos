@@ -4,6 +4,7 @@ Company comes only from the verified session. Every ID is looked up inside that 
 The audit row is committed before Redis is touched, so no change can exist without one. If Redis then fails, a
 "<action>.failed" row is added.
 """
+import logging
 import math
 import time
 from typing import Literal, Optional
@@ -16,6 +17,7 @@ from common import keys
 from common.reasons import MESSAGES
 
 router = APIRouter()
+log = logging.getLogger(__name__)
 
 TOTALS = ("allow", "flag", "would_block", "block", "revoke")
 SESSION_TTL = 86400
@@ -57,8 +59,17 @@ async def _change(request: Request, user: User, action: str, target: str, detail
         raise HTTPException(503, "change failed; retry")
 
 
+def _storage_503(read, *args):
+    """A storage error on a read must answer 503, not escape as a 500 with a stack trace."""
+    try:
+        return read(*args)
+    except Exception as exc:
+        log.error("admin storage read failed: %s", type(exc).__name__)  # class only: no message, args or bodies
+        raise HTTPException(503, "storage unavailable; retry")
+
+
 def _session_known(store, company: str, ref: str) -> bool:
-    return any(e["session_ref"] == ref for e in store.session_events(company))
+    return any(e["session_ref"] == ref for e in _storage_503(store.session_events, company))
 
 
 def _user_known(store, company: str, user_id: str) -> bool:
@@ -66,7 +77,7 @@ def _user_known(store, company: str, user_id: str) -> bool:
         keys.safe(user_id)
     except ValueError:
         return False
-    return store.user_known(company, user_id)
+    return _storage_503(store.user_known, company, user_id)
 
 
 def _cursor(before: Optional[str]) -> Optional[tuple[float, str]]:
@@ -87,7 +98,7 @@ def _cursor(before: Optional[str]) -> Optional[tuple[float, str]]:
 async def summary(request: Request, minutes: int = Query(60, ge=1, le=1440), user: User = Depends(require_user)):
     store, redis = request.app.state.store, request.app.state.redis
     totals = dict.fromkeys(TOTALS, 0)
-    for _, decision, n in store.counts(user.company, time.time() - minutes * 60, minutes * 60):
+    for _, decision, n in _storage_503(store.counts, user.company, time.time() - minutes * 60, minutes * 60):
         totals[decision] = totals.get(decision, 0) + n
     mode = await redis.hget(keys.settings(user.company), "mode")
     return {
@@ -105,7 +116,7 @@ async def timeline(request: Request, minutes: int = Query(60, ge=1, le=1440),
     now, size = time.time(), bucket * 60
     since = now - minutes * 60
     found: dict[int, dict] = {}
-    for start, decision, n in store.counts(user.company, since, size):
+    for start, decision, n in _storage_503(store.counts, user.company, since, size):
         found.setdefault(int(start), {})[decision] = n
     first = int(since // size * size)
     buckets = []
@@ -122,13 +133,13 @@ async def list_events(request: Request,
                       before: Optional[str] = Query(None, max_length=200),
                       limit: int = Query(50, ge=1, le=200),
                       current: User = Depends(require_user)):
-    rows = request.app.state.store.events(current.company, decision, user, _cursor(before), limit)
+    rows = _storage_503(request.app.state.store.events, current.company, decision, user, _cursor(before), limit)
     return {"items": rows, "next": f"{rows[-1]['ts']!r}:{rows[-1]['id']}" if len(rows) == limit else None}
 
 
 @router.get("/events/{event_id}")
 async def event_detail(event_id: str, request: Request, current: User = Depends(require_user)):
-    event = request.app.state.store.get_event(current.company, event_id)
+    event = _storage_503(request.app.state.store.get_event, current.company, event_id)
     if event is None:
         raise HTTPException(404, "not found")
     revoked = bool(event["session_ref"]) and await request.app.state.redis.exists(
@@ -145,7 +156,7 @@ async def event_detail(event_id: str, request: Request, current: User = Depends(
 @router.post("/events/{event_id}/feedback", status_code=204)
 async def event_feedback(event_id: str, body: FeedbackBody, request: Request,
                          admin: User = Depends(require_admin)):
-    if request.app.state.store.get_event(admin.company, event_id) is None:
+    if _storage_503(request.app.state.store.get_event, admin.company, event_id) is None:
         raise HTTPException(404, "not found")
     await _change(request, admin, "event.feedback", f"event:{event_id}", body.verdict, event_id=event_id)
     return Response(status_code=204)
@@ -188,5 +199,5 @@ async def unblock_user(user_id: str, body: ReasonBody, request: Request, admin: 
 @router.get("/audit")
 async def audit_log(request: Request, before: Optional[int] = Query(None, ge=1, le=2**63 - 1), limit: int = Query(50, ge=1, le=200),
                     user: User = Depends(require_user)):
-    rows = request.app.state.store.audit_list(user.company, before, limit)
+    rows = _storage_503(request.app.state.store.audit_list, user.company, before, limit)
     return {"items": rows, "next": rows[-1]["id"] if len(rows) == limit else None}

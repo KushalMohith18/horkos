@@ -24,7 +24,7 @@ PATTERNS = {
 }
 # Logs only: a labelled OTP or password is a secret even though it has no fixed shape. Too loose for source files.
 LOG_PATTERNS = {
-    "labelled-otp": re.compile(r"(?i)\b(?:otp|totp|one[_ -]?time[_ -]?(?:code|password)|verification[_ -]?code)"
+    "labelled-otp": re.compile(r"(?i)\b(?:(?:totp|otp)(?:[_ -]?code)?|one[_ -]?time[_ -]?(?:code|password)|verification[_ -]?code)"
                                r"[\"']?\s*[:=]\s*[\"']?\d{6}\b"),
     # Opaque tokens have no shape of their own, so the header, cookie or field name is the label.
     "bearer-token": re.compile(r"(?i)\bbearer\s+[A-Za-z0-9._~+/=-]{20,}"),

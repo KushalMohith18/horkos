@@ -28,6 +28,7 @@ class Reason(str, Enum):
     SEQUENCE_UNUSUAL = "SEQUENCE_UNUSUAL"
     SEQUENCE_LOOP = "SEQUENCE_LOOP"
     CHECK_FAILED = "CHECK_FAILED"
+    DEVICE_CHANGED = "DEVICE_CHANGED"
 
 
 MESSAGES = {
@@ -56,4 +57,5 @@ MESSAGES = {
     Reason.SEQUENCE_UNUSUAL: "The order of calls is unusual for this role.",
     Reason.SEQUENCE_LOOP: "One operation was repeated far more than normal.",
     Reason.CHECK_FAILED: "A safety check could not run, so the request was refused.",
+    Reason.DEVICE_CHANGED: "The device or network differs from the last one seen for this user.",
 }
