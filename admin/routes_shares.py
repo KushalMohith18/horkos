@@ -3,8 +3,7 @@
 A grant is the Redis key the gateway reads (section 8). The SQLite `grants` table is the durable record: a live grant
 and a withdrawn one are both kept there, and reconcile() at admin start and every SWEEP_SECONDS makes the Redis keys
 match it, so a restored or failed-over Redis does not keep a withdrawn grant. Every write is a company admin action
-with a fresh second
-factor. Its audit line commits before the grant takes effect, and a refused or failed attempt is audited too.
+with a fresh second factor. Its audit line commits before the grant takes effect, and a refused or failed attempt is audited too.
 """
 import asyncio
 import logging
