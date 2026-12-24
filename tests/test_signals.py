@@ -29,6 +29,13 @@ RAW_UA = "Mozilla/5.0 (X11; Linux x86_64) TestAgent/9.9"
 ME = Rule(operation="GET /me", method="GET", path="/me", roles=["customer"], sensitivity="normal", approved=True)
 
 
+@pytest.fixture(autouse=True)
+def signals_secret(tmp_path, monkeypatch):
+    # The check reads its per-deployment signals_hmac secret; without it the advisory is skipped and nothing is stored.
+    (tmp_path / "signals_hmac").write_bytes(uuid.uuid4().hex.encode())
+    monkeypatch.setenv("HORKOS_SECRETS_DIR", str(tmp_path))
+
+
 async def set_consent(redis, company, on=True):
     await redis.hset(keys.settings(company), mapping={"device_signals": "1" if on else "0"})
 

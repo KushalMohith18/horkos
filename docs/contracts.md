@@ -5,7 +5,7 @@ Frozen interfaces. Change only by agreement, in its own commit. Python sources o
 ## 1. Ports and services
 | Service | In compose | Published | Holds |
 |---|---|---|---|
-| gateway | gateway:8000 | 127.0.0.1:8080 | JWT public key, gateway HMAC, webhook HMAC |
+| gateway | gateway:8000 | 127.0.0.1:8080 | JWT public key, gateway HMAC, webhook HMAC, signals HMAC |
 | admin + dashboard | admin:8000 | 127.0.0.1:8081 | dashboard users, SQLite |
 | demo_api | demo_api:8000 | none | JWT private key, gateway HMAC |
 | payment_fake | payment_fake:8000 | none | webhook HMAC |
@@ -120,7 +120,7 @@ SEQUENCE_UNUSUAL, SEQUENCE_LOOP, CHECK_FAILED, DEVICE_CHANGED.
 | h:api:demo:pay_company:{payment_id} | company |
 | h:api:demo:otp:{account,challenge,ip,resend,login}:{digest} | counters |
 | h:{company}:settings | hash mode (alert or block; the publisher fills a missing mode with the last one an admin chose, else alert, and never overwrites), config_version, device_signals ("1" only when consent is recorded, else off), signals_retention_days (1 to 90, default 7) |
-| h:{company}:sig:{user} | hashed last user-agent and coarse network (IPv4 /16, IPv6 /48), TTL = signals_retention_days; advisory only, reason DEVICE_CHANGED |
+| h:{company}:sig:{user} | HMAC-SHA256 (signals_hmac secret, 32 hex) of last user-agent and coarse network (IPv4 /16, IPv6 /48), TTL = signals_retention_days; advisory only, reason DEVICE_CHANGED |
 | h:{company}:rules, model | JSON |
 | h:{company}:rev:{sid or jti}, lock:{user} | revocations and locks, with expiry |
 | h:{company}:rev:{session_ref} | written by risk and admin; the revocation check matches it, so it must match `session_ref(sid)` |
