@@ -1,0 +1,121 @@
+"""Static checks on common/schema.sql (rights, RLS, append-only audit) and the common/db.py helpers.
+
+The live test against a throwaway server is in tests/test_db_live.py.
+"""
+import re
+import sys
+import types
+
+import pytest
+
+from common import db
+
+SQL = db.schema_sql()
+COMPANY_TABLES = ["access_rules", "object_owners", "share_grants", "claims", "events", "app_users", "revocations", "locks"]
+TABLES = ["api_specs", "access_rules", "object_owners", "share_grants", "claims", "events", "audit_log", "admin_users",
+          "app_users", "revocations", "locks"]
+
+
+def grants_for(role):
+    """Each GRANT statement for one role, as (privileges, object)."""
+    found = re.findall(rf"^GRANT (.+?) ON (?:FUNCTION )?(.+?) TO {role};$", SQL, re.M)
+    return [(privs, obj) for privs, obj in found]
+
+
+def test_all_tables_defined():
+    assert re.findall(r"CREATE TABLE IF NOT EXISTS (\w+)", SQL) == TABLES
+
+
+@pytest.mark.parametrize("table", COMPANY_TABLES)
+def test_company_tables_have_row_level_security(table):
+    assert f"ALTER TABLE {table} ENABLE ROW LEVEL SECURITY;" in SQL
+    assert re.search(rf"CREATE POLICY company_isolation ON {table}\n\s+USING \(company = current_setting\('horkos\.company', true\)\)", SQL)
+
+
+def test_gateway_cannot_reach_admin_accounts_or_audit():
+    objects = {obj for _, obj in grants_for("horkos_gateway")}
+    assert not objects & {"admin_users", "audit_log", "api_specs", "events"}
+
+
+def test_gateway_cannot_overwrite_owners_or_grants():
+    owner_privs = " ".join(p for p, o in grants_for("horkos_gateway") if o == "object_owners")
+    assert "UPDATE" not in owner_privs and "DELETE" not in owner_privs
+    grant_privs = " ".join(p for p, o in grants_for("horkos_gateway") if o == "share_grants")
+    assert grant_privs == "SELECT"
+
+
+def test_writer_has_no_direct_audit_write():
+    privs = " ".join(p for p, o in grants_for("horkos_record_writer") if o == "audit_log")
+    assert privs == "SELECT"
+    assert "append_audit(text, text, text, text, jsonb) TO horkos_record_writer" in SQL
+
+
+def test_audit_log_is_append_only_for_every_role():
+    assert "BEFORE UPDATE OR DELETE ON audit_log" in SQL
+    for role in ("horkos_gateway", "horkos_record_writer", "horkos_admin"):
+        for privs, obj in grants_for(role):
+            if obj == "audit_log":
+                assert "UPDATE" not in privs and "DELETE" not in privs
+
+
+def test_audit_function_runs_as_owner_and_is_not_public():
+    assert "SECURITY DEFINER" in SQL
+    assert "REVOKE ALL ON FUNCTION append_audit(text, text, text, text, jsonb) FROM PUBLIC;" in SQL
+
+
+def test_no_public_rights():
+    assert not re.search(r"GRANT .+ TO PUBLIC", SQL)
+
+
+def test_unique_constraints_match_design():
+    assert "PRIMARY KEY (api, type, id)" in SQL
+    assert "UNIQUE (company, kind, reference)" in SQL
+    assert "hash bytea NOT NULL UNIQUE" in SQL
+
+
+def test_no_secrets_in_schema():
+    assert not re.search(r"PASSWORD\s+'", SQL, re.I)
+
+
+class FakeCursor:
+    def __init__(self):
+        self.calls = []
+
+    def execute(self, sql, params=None):
+        self.calls.append((sql, params))
+
+
+def test_apply_schema_sends_the_file():
+    cursor = FakeCursor()
+    db.apply_schema(cursor)
+    assert cursor.calls == [(SQL, None)]
+
+
+def test_set_company_scopes_transaction_with_parameters():
+    cursor = FakeCursor()
+    db.set_company(cursor, "acme")
+    assert cursor.calls == [("SELECT set_config(%s, %s, true)", (db.COMPANY_SETTING, "acme"))]
+
+
+@pytest.mark.parametrize("company", ["", None])
+def test_set_company_refuses_missing_company(company):
+    cursor = FakeCursor()
+    with pytest.raises(ValueError):
+        db.set_company(cursor, company)
+    assert cursor.calls == []
+
+
+@pytest.mark.parametrize("role", [db.GATEWAY_ROLE, db.WRITER_ROLE, db.ADMIN_ROLE])
+def test_connect_reads_the_role_password_from_its_secret_file(role, tmp_path, monkeypatch):
+    (tmp_path / db.PASSWORD_FILES[role]).write_text("s3cret\n")
+    monkeypatch.setenv("HORKOS_SECRETS_DIR", str(tmp_path))
+    monkeypatch.setitem(sys.modules, "psycopg", types.SimpleNamespace(connect=lambda **kwargs: kwargs))
+    kwargs = db.connect(role)
+    assert (kwargs["user"], kwargs["password"], kwargs["host"]) == (role, "s3cret", "postgres")
+
+
+def test_connect_fails_without_the_secret_file(tmp_path, monkeypatch):
+    monkeypatch.setenv("HORKOS_SECRETS_DIR", str(tmp_path))
+    monkeypatch.setitem(sys.modules, "psycopg", types.SimpleNamespace(connect=lambda **kwargs: kwargs))
+    with pytest.raises(FileNotFoundError):
+        db.connect(db.GATEWAY_ROLE)

@@ -1,0 +1,131 @@
+"""The real schema and login script on a throwaway PostgreSQL server: what each service role can and cannot do.
+
+Skipped when the PostgreSQL binaries (initdb, pg_ctl, psql) or a POSIX sh are not on PATH.
+"""
+import os
+import shutil
+import socket
+import subprocess
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+
+import pytest
+
+from common import db, init_secrets
+
+ROOT = Path(__file__).resolve().parents[1]
+TOOLS = {name: shutil.which(name) for name in ("initdb", "pg_ctl", "psql", "sh")}
+pytestmark = pytest.mark.skipif(not all(TOOLS.values()), reason="needs initdb, pg_ctl, psql and sh on PATH")
+
+
+def run(args, env=None, sql=None):
+    return subprocess.run(args, env=env, input=sql, capture_output=True, text=True, timeout=120)
+
+
+@pytest.fixture(scope="module")
+def server(tmp_path_factory):
+    base = tmp_path_factory.mktemp("pg")
+    init_secrets.main(base / "secrets")
+    secrets_dir = base / "secrets" / "postgres"
+    data = base / "data"
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        port = str(s.getsockname()[1])
+    superuser = (secrets_dir / "postgres_password").read_text()
+    env = {**os.environ, "PGHOST": "127.0.0.1", "PGPORT": port, "PGPASSWORD": superuser, "PGDATABASE": "postgres"}
+    done = run([TOOLS["initdb"], "-D", str(data), "-U", "postgres", "-E", "UTF8", "-A", "scram-sha-256",
+                f"--pwfile={secrets_dir / 'postgres_password'}"])
+    assert done.returncode == 0, done.stderr
+    # Elsewhere than Windows the default socket directory may not be writable.
+    sockets = "" if os.name == "nt" else f" -c unix_socket_directories={base}"
+    # No pipes: on Windows the server process would inherit them and the call would never return.
+    started = subprocess.run([TOOLS["pg_ctl"], "-D", str(data), "-l", str(base / "server.log"), "-w",
+                              "-o", f"-p {port} -c listen_addresses=127.0.0.1{sockets}", "start"],
+                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=120)
+    assert started.returncode == 0, (base / "server.log").read_text(errors="replace")
+    try:
+        def psql(sql, role="postgres", company=None):
+            password = superuser if role == "postgres" else (secrets_dir / db.PASSWORD_FILES[role]).read_text()
+            if company:
+                sql = f"SET horkos.company = '{company}';\n{sql}"
+            return run([TOOLS["psql"], "-X", "-q", "-t", "-A", "-v", "ON_ERROR_STOP=1", "-U", role, "-d", "horkos"],
+                       env={**env, "PGPASSWORD": password}, sql=sql)
+
+        assert run([TOOLS["psql"], "-U", "postgres", "-c", "CREATE DATABASE horkos"], env=env).returncode == 0
+        for _ in range(2):  # re-runnable
+            done = run([TOOLS["psql"], "-v", "ON_ERROR_STOP=1", "-U", "postgres", "-d", "horkos",
+                        "-f", str(db.SCHEMA_FILE)], env=env)
+            assert done.returncode == 0, done.stderr
+        done = run([TOOLS["sh"], (ROOT / "common" / "pg_init.sh").as_posix()],
+                   env={**env, "POSTGRES_DB": "horkos", "HORKOS_SECRET_DIR": secrets_dir.as_posix()})
+        assert done.returncode == 0, done.stderr
+        yield psql
+    finally:
+        run([TOOLS["pg_ctl"], "-D", str(data), "-m", "immediate", "stop"])
+
+
+def ok(result):
+    assert result.returncode == 0, result.stderr
+    return result.stdout.split()
+
+
+def denied(result, why="permission denied"):
+    assert result.returncode != 0 and why in result.stderr, result.stdout + result.stderr
+
+
+GATEWAY, WRITER, ADMIN = db.GATEWAY_ROLE, db.WRITER_ROLE, db.ADMIN_ROLE
+AUDIT = "SELECT append_audit('acme', 'a|b', 'c', 't', '{}');"
+
+
+@pytest.mark.parametrize("sql", [
+    "SELECT * FROM admin_users;", "SELECT * FROM audit_log;", AUDIT,
+    "UPDATE object_owners SET owner = 'x';", "UPDATE share_grants SET revoked_at = NULL;",
+    "UPDATE locks SET lifted_at = now();", "DELETE FROM revocations;",
+    "INSERT INTO app_users (company, user_id, email) VALUES ('acme', 'u9', 'x@y.z');",
+])
+def test_gateway_is_refused(server, sql):
+    denied(server(sql, GATEWAY, "acme"))
+
+
+@pytest.mark.parametrize("sql", [
+    "UPDATE access_rules SET roles = '{admin}';",
+    "INSERT INTO access_rules (company, operation, roles, sensitivity, rate_limit_per_min) "
+    "VALUES ('acme', 'x', '{}', 'normal', 1);",
+    "DELETE FROM access_rules;", "SELECT * FROM events;", "SELECT * FROM admin_users;",
+    "INSERT INTO audit_log (actor, action, target, prev_hash, hash) VALUES ('a', 'b', 'c', '\\x01', '\\x02');",
+])
+def test_writer_is_refused(server, sql):
+    denied(server(sql, WRITER, "acme"))
+
+
+def test_company_isolation_and_unset_company_sees_nothing(server):
+    ok(server("INSERT INTO object_owners VALUES ('demo', 'order', '1', 'acme', 'u1');", GATEWAY, "acme"))
+    count = "SELECT count(*) FROM object_owners;"
+    assert ok(server(count, GATEWAY, "acme")) == ["1"]
+    assert ok(server(count, GATEWAY, "globex")) == ["0"]
+    assert ok(server(count, GATEWAY)) == ["0"]
+    denied(server("INSERT INTO object_owners VALUES ('demo', 'order', '2', 'globex', 'u1');", GATEWAY, "acme"),
+           "row-level security")
+
+
+def test_gateway_adds_revocations_locks_users_and_claims_once(server):
+    ok(server("INSERT INTO app_users (company, user_id) VALUES ('acme', 'u1');"
+              "INSERT INTO revocations (company, session_ref, reason, created_by, expires_at) "
+              "VALUES ('acme', 's', 'r', 'gateway', now());"
+              "INSERT INTO locks (company, user_id, reason, created_by, expires_at) "
+              "VALUES ('acme', 'u1', 'r', 'gateway', now());", GATEWAY, "acme"))
+    claim = "INSERT INTO claims (company, kind, reference, state) VALUES ('acme', 'coupon', 'c', 'claimed');"
+    ok(server(claim, GATEWAY, "acme"))
+    denied(server(claim, GATEWAY, "acme"), "duplicate key")
+
+
+def test_audit_chain_stays_linked_under_parallel_appends(server):
+    with ThreadPoolExecutor(8) as pool:
+        for result in pool.map(lambda i: server(AUDIT, WRITER if i % 2 else ADMIN), range(16)):
+            ok(result)
+    linked = ("SELECT count(*), count(*) FILTER (WHERE prev_hash = COALESCE(p, '\\x')) FROM "
+              "(SELECT prev_hash, lag(hash) OVER (ORDER BY id) AS p FROM audit_log) x;")
+    assert ok(server(linked, ADMIN)) == ["16|16"]
+    for sql in ("UPDATE audit_log SET actor = 'x';", "DELETE FROM audit_log;", "TRUNCATE audit_log;"):
+        denied(server(sql), "append-only")  # even for the table owner
+    denied(server("DELETE FROM audit_log;", ADMIN))

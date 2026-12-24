@@ -10,6 +10,19 @@ services:
     volumes: ["./secrets:/secrets"]
     network_mode: none
 
+  postgres:
+    <<: *app
+    image: postgres:17-alpine
+    environment: { POSTGRES_DB: horkos, POSTGRES_USER: postgres, POSTGRES_PASSWORD_FILE: /run/horkos/postgres_password }
+    volumes:
+      - ./secrets/postgres:/run/horkos:ro
+      - postgres_data:/var/lib/postgresql/data
+      - ./common/schema.sql:/docker-entrypoint-initdb.d/10-schema.sql:ro
+      - ./common/pg_init.sh:/docker-entrypoint-initdb.d/20-logins.sh:ro
+    healthcheck: { test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U postgres -d horkos"], interval: 5s, timeout: 3s, retries: 20 }
+    networks: [internal]
+    depends_on: { init: { condition: service_completed_successfully } }
+
   redis:
     <<: *app
     image: redis:7-alpine
@@ -57,5 +70,6 @@ networks:
   edge: {}
 
 volumes:
+  postgres_data: {}
   redis_data: {}
   admin_data: {}
