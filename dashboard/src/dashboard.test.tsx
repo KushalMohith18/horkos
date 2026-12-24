@@ -489,6 +489,17 @@ test("drawer: revoke needs a reason, then posts it; feedback is posted", async (
   expect(calls.filter((c) => c.startsWith("POST"))).toEqual(["POST /sessions/s1/revoke", "POST /events/u1/feedback"]);
 });
 
+test("drawer: the recorded-only note is linked to Confirm and Mark false positive, not to revoke or unblock", async () => {
+  await show(<Drawer id="u1" me={admin} onClose={() => {}} />);
+  const note = host.querySelector("#feedback-note")!;
+  expect(note.textContent).toBe("Recorded only. Does not allow or train.");
+  const described = [...host.querySelectorAll("button[aria-describedby]")].map((b) => b.textContent);
+  expect(described).toEqual(["Confirm", "Mark false positive"]);
+  for (const label of ["Revoke session", "Unblock session", "Unblock user"]) {
+    expect(button(label).hasAttribute("aria-describedby")).toBe(false);
+  }
+});
+
 test("drawer: a viewer has no usable admin action", async () => {
   handler = () => detail;
   await show(<Drawer id="u1" me={{ ...admin, role: "viewer" }} onClose={() => {}} />);
