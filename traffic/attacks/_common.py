@@ -49,7 +49,8 @@ class Api:
     _dashboard_lock = threading.Lock()
 
     def __init__(self, base_url: str | None = None):
-        self.http = httpx.Client(base_url=base_url or client.gateway_url(), timeout=10.0)
+        self.http = httpx.Client(base_url=base_url or client.gateway_url(), timeout=10.0,
+                                 verify=client.SSL_CONTEXT)  # building a context per client takes seconds (#114)
         self.attempts = 0
         self._lock = threading.Lock()
 
