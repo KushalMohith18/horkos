@@ -57,8 +57,16 @@ async def _change(request: Request, user: User, action: str, target: str, detail
         raise HTTPException(503, "change failed; retry")
 
 
+def _storage_503(read, *args):
+    """A storage error on a read must answer 503, not escape as a 500 with a stack trace."""
+    try:
+        return read(*args)
+    except Exception:
+        raise HTTPException(503, "storage unavailable; retry")
+
+
 def _session_known(store, company: str, ref: str) -> bool:
-    return any(e["session_ref"] == ref for e in store.session_events(company))
+    return any(e["session_ref"] == ref for e in _storage_503(store.session_events, company))
 
 
 def _user_known(store, company: str, user_id: str) -> bool:
@@ -66,7 +74,7 @@ def _user_known(store, company: str, user_id: str) -> bool:
         keys.safe(user_id)
     except ValueError:
         return False
-    return store.user_known(company, user_id)
+    return _storage_503(store.user_known, company, user_id)
 
 
 def _cursor(before: Optional[str]) -> Optional[tuple[float, str]]:
@@ -128,7 +136,7 @@ async def list_events(request: Request,
 
 @router.get("/events/{event_id}")
 async def event_detail(event_id: str, request: Request, current: User = Depends(require_user)):
-    event = request.app.state.store.get_event(current.company, event_id)
+    event = _storage_503(request.app.state.store.get_event, current.company, event_id)
     if event is None:
         raise HTTPException(404, "not found")
     revoked = bool(event["session_ref"]) and await request.app.state.redis.exists(
@@ -145,7 +153,7 @@ async def event_detail(event_id: str, request: Request, current: User = Depends(
 @router.post("/events/{event_id}/feedback", status_code=204)
 async def event_feedback(event_id: str, body: FeedbackBody, request: Request,
                          admin: User = Depends(require_admin)):
-    if request.app.state.store.get_event(admin.company, event_id) is None:
+    if _storage_503(request.app.state.store.get_event, admin.company, event_id) is None:
         raise HTTPException(404, "not found")
     await _change(request, admin, "event.feedback", f"event:{event_id}", body.verdict, event_id=event_id)
     return Response(status_code=204)

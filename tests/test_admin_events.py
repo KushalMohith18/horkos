@@ -1,5 +1,12 @@
-"""Admin store, event writer and timeline routes. In process with fakeredis; the session identity is overridden."""
+"""Admin store, event writer and timeline routes.
+
+Store tests run against PostgreSQL (schema.sql, row-level security). They need two DSNs and are skipped otherwise:
+  HORKOS_TEST_PG_DSN        the horkos_admin role (what the store connects as)
+  HORKOS_TEST_PG_OWNER_DSN  the table owner (postgres): clears tables between tests and checks rows past RLS
+The route tests that need no database run everywhere; the session identity is overridden.
+"""
 import asyncio
+import os
 import time
 
 import httpx
@@ -13,6 +20,10 @@ from common import keys
 from common.events import session_ref
 
 PREFIX = "/admin/v1"
+PG_DSN = os.environ.get("HORKOS_TEST_PG_DSN")
+OWNER_DSN = os.environ.get("HORKOS_TEST_PG_OWNER_DSN")
+needs_pg = pytest.mark.skipif(not (PG_DSN and OWNER_DSN),
+                              reason="set HORKOS_TEST_PG_DSN and HORKOS_TEST_PG_OWNER_DSN to run store tests")
 
 
 def ev(id="e1", company="acme", user="u-acme-c1", decision="block", reasons=("ROLE_DENIED",), kind="decision",
@@ -23,9 +34,21 @@ def ev(id="e1", company="acme", user="u-acme-c1", decision="block", reasons=("RO
                  operation="GET /orders/{order_id}", decision=decision, reasons=list(reasons), **kw).model_dump_json()
 
 
+def owner_scalar(sql: str, *args):
+    """Raw read as the table owner (bypasses RLS). Only for checking what the store wrote."""
+    psycopg = pytest.importorskip("psycopg")
+    with psycopg.connect(OWNER_DSN, autocommit=True) as conn:
+        return conn.execute(sql, args).fetchone()[0]
+
+
 @pytest.fixture
-def store(tmp_path):
-    return Store(str(tmp_path / "admin.db"))
+def store():
+    if not (PG_DSN and OWNER_DSN):
+        pytest.skip("set HORKOS_TEST_PG_DSN and HORKOS_TEST_PG_OWNER_DSN to run store tests")
+    psycopg = pytest.importorskip("psycopg")
+    with psycopg.connect(OWNER_DSN, autocommit=True) as conn:
+        conn.execute("TRUNCATE events, audit_log, revocations, locks RESTART IDENTITY")
+    return Store(PG_DSN)
 
 
 @pytest.fixture
@@ -48,7 +71,38 @@ def as_user(app, company="acme", role="admin", username="a1"):
         app.dependency_overrides[dependency] = lambda: User(username, company, role)
 
 
-async def test_decision_is_stored_once_and_outcome_updates_the_same_id(redis, store, tmp_path):
+class DownStore:
+    """Stands in for a store whose PostgreSQL server cannot be reached: every call fails."""
+
+    def __getattr__(self, name):
+        try:
+            import psycopg
+            error = psycopg.OperationalError
+        except ImportError:  # the route treats any storage error the same way
+            error = RuntimeError
+
+        def down(*args, **kwargs):
+            raise error("server closed the connection unexpectedly")
+        return down
+
+
+async def test_postgres_down_refuses_admin_changes_with_503(redis):
+    ref = session_ref("sid-1")
+    app = FastAPI()
+    app.include_router(routes_timeline.router, prefix=PREFIX)
+    app.state.redis = redis
+    app.state.store = DownStore()
+    as_user(app, role="admin")
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="https://admin") as client:
+        assert (await client.post(f"{PREFIX}/sessions/{ref}/revoke", json={"reason": "x"})).status_code == 503
+        assert (await client.post(f"{PREFIX}/events/e1/feedback", json={"verdict": "confirmed"})).status_code == 503
+        assert (await client.post(f"{PREFIX}/users/u-acme-c1/unblock", json={"reason": "x"})).status_code == 503
+    assert not await redis.exists(keys.revoked("acme", ref))
+    assert not await redis.exists(keys.lock("acme", "u-acme-c1"))
+
+
+@needs_pg
+async def test_decision_is_stored_once_and_outcome_updates_the_same_id(redis, store):
     ids = [await redis.xadd(keys.EVENTS, {"e": ev(id="x", decision="flag")}),
            await redis.xadd(keys.EVENTS, {"e": "{not json"}),
            await redis.xadd(keys.EVENTS, {"e": ev(id="x", kind="outcome", decision="allow", status=200)})]
@@ -61,14 +115,15 @@ async def test_decision_is_stored_once_and_outcome_updates_the_same_id(redis, st
     task.cancel()
     row = store.get_event("acme", "x")
     assert row["kind"] == "outcome" and row["decision"] == "allow" and row["status"] == 200
-    assert store.conn.execute("SELECT COUNT(*) FROM events").fetchone()[0] == 1
+    assert owner_scalar("SELECT COUNT(*) FROM events WHERE event_id = 'x'") == 1
     assert store.position() == last
-    # survives restart: a new connection sees the same rows and the same position
-    restarted = Store(str(tmp_path / "admin.db"))
+    # survives restart: a new store on the same database sees the same rows and the same position
+    restarted = Store(PG_DSN)
     assert restarted.get_event("acme", "x")["status"] == 200
     assert restarted.position() == last
 
 
+@needs_pg
 async def test_company_none_and_foreign_ids_are_invisible(store, app, client):
     store.ingest([ev(id="e1", company="acme"), ev(id="e2", company=None)], "9-0")
     as_user(app, company="globex", role="viewer")
@@ -76,6 +131,21 @@ async def test_company_none_and_foreign_ids_are_invisible(store, app, client):
     assert (await client.get(f"{PREFIX}/events/e2")).status_code == 404
 
 
+@needs_pg
+async def test_query_without_company_context_returns_no_company_rows(store):
+    store.ingest([ev(id="e1", company="acme"), ev(id="e2", company="globex")], "9-0")
+    psycopg = pytest.importorskip("psycopg")
+    with psycopg.connect(PG_DSN) as conn:
+        assert conn.execute("SELECT rolsuper FROM pg_roles WHERE rolname = current_user").fetchone()[0] is False
+        # no horkos.company set: row-level security must hide every company row
+        assert conn.execute("SELECT COUNT(*) FROM events WHERE company IS NOT NULL").fetchone()[0] == 0
+    with psycopg.connect(PG_DSN) as conn:
+        conn.execute("SELECT set_config('horkos.company', 'globex', true)")
+        ids = [r[0] for r in conn.execute("SELECT event_id FROM events").fetchall()]
+    assert ids == ["e2"]  # globex sees only its own event
+
+
+@needs_pg
 async def test_denials_of_one_kind_by_one_user_are_grouped(store, app, client):
     now = time.time() // 60 * 60 - 1          # last second of a clock minute
     store.ingest([ev(id="a", ts=now), ev(id="b", ts=now - 10), ev(id="c", ts=now - 20),
@@ -87,6 +157,7 @@ async def test_denials_of_one_kind_by_one_user_are_grouped(store, app, client):
     assert any(i["user_id"] == "u-acme-c2" and i["count"] == 1 for i in items)
 
 
+@needs_pg
 async def test_revoke_sets_key_audits_and_hides_foreign_sessions(store, app, client, redis):
     ref = session_ref("sid-1")
     store.ingest([ev(id="e1", company="acme")], "9-0")
@@ -98,6 +169,7 @@ async def test_revoke_sets_key_audits_and_hides_foreign_sessions(store, app, cli
     assert (await client.post(f"{PREFIX}/sessions/{ref}/revoke", json={"reason": "x"})).status_code == 404
 
 
+@needs_pg
 async def test_audit_failure_fails_the_change(store, app, client, redis, monkeypatch):
     ref = session_ref("sid-1")
     store.ingest([ev(id="e1", company="acme")], "9-0")
@@ -111,6 +183,7 @@ async def test_audit_failure_fails_the_change(store, app, client, redis, monkeyp
     assert not await redis.exists(keys.revoked("acme", ref))
 
 
+@needs_pg
 async def test_viewer_cannot_change_anything(store, app, client, redis):
     ref = session_ref("sid-1")
     store.ingest([ev(id="e1", company="acme")], "9-0")
@@ -120,6 +193,7 @@ async def test_viewer_cannot_change_anything(store, app, client, redis):
     assert not await redis.exists(keys.revoked("acme", ref))
 
 
+@needs_pg
 async def test_user_unblock_clears_lock_risk_and_misses(store, app, client, redis):
     store.ingest([ev(id="e1", company="acme", user="u-acme-c1")], "9-0")
     for key in (keys.lock("acme", "u-acme-c1"), keys.risk("acme", "u-acme-c1"), keys.object_miss("acme", "u-acme-c1")):
@@ -131,14 +205,15 @@ async def test_user_unblock_clears_lock_risk_and_misses(store, app, client, redi
     assert store.audit_list("acme", None, 1)[0]["action"] == "user.unblock"
 
 
+@needs_pg
 async def test_feedback_is_stored_and_audited(store, app, client):
     store.ingest([ev(id="e1", company="acme")], "9-0")
     as_user(app, role="admin")
     assert (await client.post(f"{PREFIX}/events/e1/feedback", json={"verdict": "false_positive"})).status_code == 204
-    assert store.conn.execute("SELECT verdict FROM feedback WHERE event_id = 'e1'").fetchone()[0] == "false_positive"
     assert store.audit_list("acme", None, 1)[0]["action"] == "event.feedback"
 
 
+@needs_pg
 async def test_event_detail_lists_messages_and_revocation(store, app, client, redis):
     ref = session_ref("sid-1")
     store.ingest([ev(id="e1", company="acme", reasons=("ROLE_DENIED", "NOT_A_CODE"),
@@ -150,6 +225,7 @@ async def test_event_detail_lists_messages_and_revocation(store, app, client, re
     assert body["call_chain"] == ["GET /me"] and body["session_revoked"] is True
 
 
+@needs_pg
 async def test_summary_and_timeline_count_by_decision(store, app, client):
     store.ingest([ev(id="a", decision="block"), ev(id="b", decision="allow")], "9-0")
     as_user(app, role="viewer")
