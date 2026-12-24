@@ -41,6 +41,7 @@ async def put_mode(body: ModeBody, request: Request, user: User = Depends(requir
     redis, company = request.app.state.redis, user.company
 
     async def apply():
+        previous = await redis.hget(keys.settings(company), "mode")
         # the stored mode is never weaker than the live one: block is stored before Redis, alert only after it
         if body.mode == "block":
             save_mode(request.app.state.store, company, body.mode)
@@ -50,7 +51,15 @@ async def put_mode(body: ModeBody, request: Request, user: User = Depends(requir
                 await redis.delete(key)
         await redis.hset(keys.settings(company), "mode", body.mode)
         if body.mode == "alert":
-            save_mode(request.app.state.store, company, body.mode)
+            try:
+                save_mode(request.app.state.store, company, body.mode)
+            except Exception:
+                # the 503 must match the live mode: put the previous mode back in Redis (the stored one is never weaker)
+                if previous is None:
+                    await redis.hdel(keys.settings(company), "mode")
+                else:
+                    await redis.hset(keys.settings(company), "mode", previous)
+                raise
         await redis.hincrby(keys.settings(company), "config_version", 1)
 
     # the gate check and the write share one critical section, so no rule edit can land between them

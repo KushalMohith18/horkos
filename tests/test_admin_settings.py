@@ -173,3 +173,17 @@ async def test_failed_switch_to_alert_keeps_block_stored(client, app, redis_stor
     assert r.status_code == 503
     stored = app.state.store.conn.execute("SELECT mode FROM company_mode WHERE company = 'acme'").fetchone()
     assert stored == ("block",)   # a restore after lost Redis data must not weaken the live mode
+
+
+async def test_failed_stored_alert_write_puts_block_back_in_redis(client, app, redis_store, monkeypatch):
+    from admin import routes_settings
+    routes_settings.save_mode(app.state.store, "acme", "block")
+    await redis_store.hset(keys.settings("acme"), "mode", "block")
+
+    def fail(*_args):
+        raise RuntimeError("disk full")
+    monkeypatch.setattr(routes_settings, "save_mode", fail)
+    r = await client.put(P + "/settings/mode", json={"mode": "alert"})
+    assert r.status_code == 503
+    assert await redis_store.hget(keys.settings("acme"), "mode") == "block"   # the 503 matches the live mode
+    assert "settings.mode.failed" in _audit(app)
