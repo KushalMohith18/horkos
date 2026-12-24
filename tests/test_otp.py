@@ -130,6 +130,28 @@ async def test_wrong_passwords_from_many_addresses_hit_the_account_total(gw, pub
     assert statuses == [401, 401, 401, 429] and state["hits"] == 3
 
 
+@pytest.mark.parametrize("status, forwarded", [(401, 5), (200, 5)])
+async def test_parallel_logins_cannot_pass_a_limit(gw, publish, redis, status, forwarded):
+    client, state = gw
+    await publish(RULES, company="acme", mode="block")
+    await seed(redis, "c-1")
+    state["status"] = status                                # wrong passwords, then code flooding
+    responses = await asyncio.gather(*[login(client) for _ in range(20)])
+    assert sorted(r.status_code for r in responses) == [status] * forwarded + [429] * 15
+    assert state["hits"] == forwarded
+
+
+async def test_backend_error_on_login_counts_nothing(gw, publish, redis):
+    client, state = gw
+    await publish(RULES, company="acme", mode="block")
+    await seed(redis, "c-1")
+    state["status"] = 500
+    assert [(await login(client)).status_code for _ in range(8)] == [500] * 8
+    account = keys.digest(EMAIL)
+    for key in (keys.otp("login", f"{account}|127.0.0.1"), keys.otp("login", account), keys.otp("resend", account)):
+        assert await redis.get(key) == "0" and 0 < await redis.ttl(key) <= 600
+
+
 async def test_request_flood_is_a_fixed_window(gw, publish, redis, monkeypatch):
     client, state = gw
     monkeypatch.setenv("HORKOS_OTP_ACCOUNT_REQUESTS", "2")

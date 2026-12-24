@@ -114,7 +114,7 @@ SEQUENCE_UNUSUAL, SEQUENCE_LOOP, CHECK_FAILED.
 | h:api:demo:acct:{email digest} | hash company, user_id |
 | h:api:demo:chal:{challenge_id} | account digest, 10 min |
 | h:api:demo:pay_company:{payment_id} | company |
-| h:api:demo:otp:{account,challenge,ip,resend}:{digest} | counters |
+| h:api:demo:otp:{account,challenge,ip,resend,login}:{digest} | counters |
 | h:{company}:settings | hash mode (alert default, block), config_version |
 | h:{company}:rules, model | JSON |
 | h:{company}:rev:{sid or jti}, lock:{user} | revocations and locks, with expiry |

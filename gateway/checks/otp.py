@@ -4,9 +4,10 @@ Both refusals are enforced in alert mode too (FR-15).
 check: flow "otp": count the attempt per account, challenge and IP before forwarding (OTP_LOCKED, 429).
   flow "otp_resend": count code requests per account and IP before forwarding (OTP_REQUEST_FLOOD, 429).
   flow "login": refuse (429) when this account has too many wrong passwords from this address, or too many wrong
-    passwords in total, or too many code requests. Wrong passwords and code requests are counted after the answer.
-after: flow "login" 401: count a wrong password per address and per account (fixed 10 min window).
-  flow "login" 2xx: count a code request per account, SET keys.challenge(new challenge_id) = account digest, 10 min.
+    passwords in total, or too many code requests. Otherwise reserve one of each, atomically, before forwarding.
+after: flow "login": keep the wrong-password counts only on 4xx and the code-request count only on 2xx or an
+    unknown outcome (fixed 10 min window); release them otherwise.
+  flow "login" 2xx: SET keys.challenge(new challenge_id) = account digest, 10 min.
   flow "otp_resend" 2xx: SET keys.challenge(new challenge_id) = account digest, 10 min.
   flow "otp" 2xx: clear the account's attempt count, so correct codes do not add up to a lock.
 """
@@ -30,6 +31,25 @@ for i, k in ipairs(KEYS) do
   local over = n > tonumber(ARGV[i + 2])
   if n == 1 or (over and ARGV[2] == '1') then redis.call('EXPIRE', k, ARGV[1]) end
   if over then return 1 end
+end
+return 0
+"""
+
+# Login: refuse on the first key already at its limit (returns its index), else count all keys, in one step.
+_RESERVE = """
+for i, k in ipairs(KEYS) do
+  if tonumber(redis.call('GET', k) or '0') >= tonumber(ARGV[i + 1]) then return i end
+end
+for _, k in ipairs(KEYS) do
+  if redis.call('INCR', k) == 1 then redis.call('EXPIRE', k, ARGV[1]) end
+end
+return 0
+"""
+
+# Gives a reservation back; never creates a key or goes below zero, so an expired window stays expired.
+_RELEASE = """
+for _, k in ipairs(KEYS) do
+  if tonumber(redis.call('GET', k) or '0') > 0 then redis.call('DECR', k) end
 end
 return 0
 """
@@ -85,23 +105,30 @@ async def _check_request(ctx: Ctx, body: dict) -> Result:
     return Result.ok()
 
 
+def _login_keys(ctx: Ctx, account: str) -> list[str]:
+    """Wrong passwords from this address, wrong passwords in total, code requests."""
+    return [keys.otp("login", f"{account}|{ctx.client_ip}"), keys.otp("login", account), keys.otp("resend", account)]
+
+
 async def _login_refused(ctx: Ctx, account: str) -> Reason | None:
-    # shortcut: failures and code requests are counted after the upstream answers, so parallel guesses can pass a
-    # limit by the number in flight; upgrade: reserve before forwarding and release on success
-    per_address, total, sent = await ctx.redis.mget(
-        keys.otp("login", f"{account}|{ctx.client_ip}"), keys.otp("login", account), keys.otp("resend", account))
-    if int(per_address or 0) >= LOGIN_FAILS_PER_ADDRESS:
-        return Reason.OTP_LOCKED
-    if int(total or 0) >= int(config.env("HORKOS_OTP_ACCOUNT_FAILS", "50")):
-        return Reason.OTP_LOCKED
-    if int(sent or 0) >= int(config.env("HORKOS_OTP_ACCOUNT_REQUESTS", "5")):
-        return Reason.OTP_REQUEST_FLOOD
+    limits = [LOGIN_FAILS_PER_ADDRESS, int(config.env("HORKOS_OTP_ACCOUNT_FAILS", "50")),
+              int(config.env("HORKOS_OTP_ACCOUNT_REQUESTS", "5"))]
+    over = await ctx.redis.eval(_RESERVE, 3, *_login_keys(ctx, account), WINDOW, *limits)
+    if over:
+        return Reason.OTP_REQUEST_FLOOD if over == 3 else Reason.OTP_LOCKED
+    ctx.state["otp"]["reserved"] = True
     return None
 
 
-async def _bump(ctx: Ctx, key: str) -> None:
-    await ctx.redis.set(key, 0, ex=WINDOW, nx=True)   # starts the fixed window once, atomically
-    await ctx.redis.incr(key)
+async def _settle_login(ctx: Ctx, account: str, up: Upstream) -> None:
+    """A rejected request (4xx) stays a wrong password; a sent or possibly sent code stays a code request."""
+    per_address, total, sent = _login_keys(ctx, account)
+    status = up.status or 0
+    release = [] if 400 <= status < 500 else [per_address, total]
+    if not (200 <= status < 300 or up.outcome == "unknown"):
+        release.append(sent)
+    if release:
+        await ctx.redis.eval(_RELEASE, len(release), *release)
 
 
 async def check(ctx: Ctx) -> Result:
@@ -116,21 +143,17 @@ async def check(ctx: Ctx) -> Result:
 async def after(ctx: Ctx, up: Upstream) -> Result | None:
     if not ctx.rule or ctx.rule.flow not in FLOWS:
         return None
-    account = ctx.state.get("otp", {}).get("account")
-    if not account or up.outcome != "response":
+    state = ctx.state.get("otp", {})
+    account = state.get("account")
+    if not account:
         return None
-    status = up.status or 0
-    if ctx.rule.flow == "login" and status == 401:   # wrong password: this address and the account both count it
-        await _bump(ctx, keys.otp("login", f"{account}|{ctx.client_ip}"))
-        await _bump(ctx, keys.otp("login", account))
-        return None
-    if not 200 <= status < 300:
+    if state.get("reserved"):
+        await _settle_login(ctx, account, up)
+    if up.outcome != "response" or not 200 <= (up.status or 0) < 300:
         return None
     if ctx.rule.flow == "otp":      # only the holder of the code gets here: a locked account is never forwarded
         await ctx.redis.delete(keys.otp("account", account))
         return None
-    if ctx.rule.flow == "login":    # a code was sent: a code request for this account
-        await _bump(ctx, keys.otp("resend", account))
     new_id = up.json.get("challenge_id") if isinstance(up.json, dict) else None
     if isinstance(new_id, str):
         await ctx.redis.set(keys.challenge(new_id), account, ex=600)

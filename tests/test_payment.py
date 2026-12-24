@@ -11,7 +11,7 @@ from common.reasons import Reason
 from common.rules import Rule
 from gateway import identity, pipeline
 from gateway.app import create_app as gateway_app
-from gateway.checks import payment
+from gateway.checks import payment, risk
 from gateway.context import Claims, Ctx, Upstream
 
 SECRET = b"test-webhook-secret-not-real"
@@ -282,18 +282,18 @@ async def test_own_unpaid_or_repeated_confirm_is_low_severity_and_never_revokes(
         ctx, ran, blocked = await confirm(redis, pid)
         assert blocked is not None and blocked.status == 403 and blocked.reasons == [Reason.PAYMENT_MISSING]
         assert ctx.severity == "low"
-        await finish(ctx, ran, Upstream("not_forwarded"))
+        await finish(ctx, [risk, *ran], Upstream("not_forwarded"))
     assert await redis.get(keys.risk("acme", "u-acme-c1")) is None
     assert await state(redis, pid) == "created"
 
     pid = await paid_payment(redis, payment_id="pay-3", order="ord-3")
     ctx, ran, blocked = await confirm(redis, pid, order="ord-3")
-    await finish(ctx, ran, Upstream("response", 200, {}))
+    await finish(ctx, [risk, *ran], Upstream("response", 200, {}))
     for _ in range(3):
         ctx, ran, blocked = await confirm(redis, pid, order="ord-3")
         assert blocked is not None and blocked.status == 403 and blocked.reasons == [Reason.PAYMENT_INVALID]
         assert ctx.severity == "low"
-        await finish(ctx, ran, Upstream("not_forwarded"))
+        await finish(ctx, [risk, *ran], Upstream("not_forwarded"))
     assert await redis.get(keys.risk("acme", "u-acme-c1")) is None
 
 
@@ -301,5 +301,9 @@ async def test_confirm_with_another_orders_or_users_payment_stays_high_severity(
     pid = await paid_payment(redis)
     ctx, ran, blocked = await confirm(redis, pid, order="ord-2")
     assert blocked is not None and ctx.severity == "high"
+    await finish(ctx, [risk, *ran], Upstream("not_forwarded"))
+    assert await redis.get(keys.risk("acme", "u-acme-c1")) == "1"
     ctx, ran, blocked = await confirm(redis, pid, claims=OTHER_USER)
     assert blocked is not None and ctx.severity == "high"
+    await finish(ctx, [risk, *ran], Upstream("not_forwarded"))
+    assert await redis.get(keys.risk("acme", "u-acme-c2")) == "1"
