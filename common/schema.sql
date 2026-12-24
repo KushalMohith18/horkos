@@ -21,7 +21,7 @@ CREATE TABLE IF NOT EXISTS api_specs (
 
 CREATE TABLE IF NOT EXISTS access_rules (
   id bigserial PRIMARY KEY,
-  company text NOT NULL,
+  company text NOT NULL CHECK (company <> ''),
   operation text NOT NULL,
   roles text[] NOT NULL,
   object_identifiers jsonb NOT NULL DEFAULT '[]',
@@ -39,14 +39,14 @@ CREATE TABLE IF NOT EXISTS object_owners (
   api text NOT NULL,
   type text NOT NULL,
   id text NOT NULL,
-  company text NOT NULL,
+  company text NOT NULL CHECK (company <> ''),
   owner text NOT NULL,
   PRIMARY KEY (company, api, type, id)
 );
 
 CREATE TABLE IF NOT EXISTS share_grants (
   id bigserial PRIMARY KEY,
-  company text NOT NULL,
+  company text NOT NULL CHECK (company <> ''),
   type text NOT NULL,
   object_id text NOT NULL,
   grantee text NOT NULL,
@@ -60,7 +60,7 @@ CREATE TABLE IF NOT EXISTS share_grants (
 
 CREATE TABLE IF NOT EXISTS claims (
   id bigserial PRIMARY KEY,
-  company text NOT NULL,
+  company text NOT NULL CHECK (company <> ''),
   kind text NOT NULL CHECK (kind IN ('coupon', 'payment')),
   reference text NOT NULL,
   state text NOT NULL CHECK (state IN ('claimed', 'settled', 'released')),
@@ -74,7 +74,7 @@ CREATE TABLE IF NOT EXISTS events (
   kind text NOT NULL CHECK (kind IN ('decision', 'outcome')),
   request_id text NOT NULL,
   ts timestamptz NOT NULL,
-  company text,
+  company text CHECK (company <> ''),
   user_id text,
   role text,
   session_ref text,
@@ -92,7 +92,7 @@ CREATE TABLE IF NOT EXISTS events (
 CREATE TABLE IF NOT EXISTS audit_log (
   id bigserial PRIMARY KEY,
   ts timestamptz NOT NULL DEFAULT now(),
-  company text,
+  company text CHECK (company <> ''),
   actor text NOT NULL,
   action text NOT NULL,
   target text NOT NULL,
@@ -103,7 +103,7 @@ CREATE TABLE IF NOT EXISTS audit_log (
 
 CREATE TABLE IF NOT EXISTS admin_users (
   id bigserial PRIMARY KEY,
-  company text,
+  company text CHECK (company <> ''),
   username text NOT NULL,
   role text NOT NULL CHECK (role IN ('viewer', 'company_admin', 'api_owner')),
   password_hash text NOT NULL,
@@ -121,7 +121,7 @@ CREATE UNIQUE INDEX IF NOT EXISTS admin_users_owner_username ON admin_users (use
 
 -- Users of the protected application (D9).
 CREATE TABLE IF NOT EXISTS app_users (
-  company text NOT NULL,
+  company text NOT NULL CHECK (company <> ''),
   user_id text NOT NULL,
   email text,
   UNIQUE (company, email),
@@ -131,7 +131,7 @@ CREATE TABLE IF NOT EXISTS app_users (
 
 CREATE TABLE IF NOT EXISTS revocations (
   id bigserial PRIMARY KEY,
-  company text NOT NULL,
+  company text NOT NULL CHECK (company <> ''),
   session_ref text NOT NULL,
   user_id text,
   reason text NOT NULL,
@@ -143,7 +143,7 @@ CREATE TABLE IF NOT EXISTS revocations (
 
 CREATE TABLE IF NOT EXISTS locks (
   id bigserial PRIMARY KEY,
-  company text NOT NULL,
+  company text NOT NULL CHECK (company <> ''),
   user_id text NOT NULL,
   reason text NOT NULL,
   created_by text NOT NULL,

@@ -74,6 +74,20 @@ def test_no_public_rights():
     assert not re.search(r"GRANT .+ TO PUBLIC", SQL)
 
 
+def test_no_company_column_accepts_an_empty_string():
+    # An empty company would read as "no company" to unscoped sessions, so every company column refuses it.
+    columns = re.findall(r"^  company text[^\n]*,$", SQL, re.M)
+    assert len(columns) == 10
+    assert all("CHECK (company <> '')" in column for column in columns)
+
+
+def test_no_company_column_accepts_an_empty_string():
+    # An empty company would read as "no company" to unscoped sessions, so every company column refuses it.
+    columns = re.findall(r"^  company text[^\n]*,$", SQL, re.M)
+    assert len(columns) == 10
+    assert all("CHECK (company <> '')" in column for column in columns)
+
+
 def test_unique_constraints_match_design():
     assert "PRIMARY KEY (company, api, type, id)" in SQL
     assert "UNIQUE (company, kind, reference)" in SQL
