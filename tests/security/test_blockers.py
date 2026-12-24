@@ -194,3 +194,17 @@ def test_published_ports_reports_any_host_port(monkeypatch, listed, expected):
 
     monkeypatch.setattr(test_live.subprocess, "run", fake)
     assert test_live.published_ports("demo_api") == expected
+
+
+# --- sharing: a share notice grants no access -------------------------------------------------------------------
+
+async def test_share_notice_does_not_let_a_same_company_user_read(upstream_log, publish, token, seed_ownership):
+    client, seen = upstream_log
+    await publish([rule("GET", "/orders/{order_id}", "order"), rule("POST", "/orders/{order_id}/share", "order")],
+                  company="acme", mode="block")
+    owner = bearer(token(user="u-acme-c1", company="acme"))
+    recipient = bearer(token(user="u-acme-c2", company="acme"))
+    shared = await client.post("/orders/ord-1001/share", json={"email": "c2@acme.test"}, headers=owner)
+    assert shared.status_code == 200 and len(seen) == 1
+    read = await client.get("/orders/ord-1001", headers=recipient)
+    assert read.status_code == 403 and len(seen) == 1, read.status_code
