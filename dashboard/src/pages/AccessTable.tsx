@@ -1,4 +1,4 @@
-import { useEffect, useId, useState, type ChangeEvent } from 'react';
+import { useEffect, useId, useRef, useState, type ChangeEvent } from 'react';
 import { api, ApiError } from '../api';
 import type { AccessItem, AccessList, ObjectRef, Sensitivity, SpecResult } from '../types';
 import { ADMIN_REQUIRED, ConfirmDialog, LoadError, Skeleton, messageOf, useLoad, type Me } from './ui';
@@ -87,6 +87,9 @@ export default function AccessTable({ me }: { me: Me }) {
   const [draftError, setDraftError] = useState<string | null>(null);
   const [confirmWeaken, setConfirmWeaken] = useState(false);
 
+  const titleRef = useRef<HTMLHeadingElement>(null);
+  const returnTo = useRef<number | null>(null);
+
   const items = data?.items ?? [];
   const unapproved = items.filter((r) => !r.approved).length;
 
@@ -112,6 +115,13 @@ export default function AccessTable({ me }: { me: Me }) {
       setDraftError(ROW_CHANGED);
     }
   }, [data, editId]);
+
+  // Focus goes back to the row once the form has closed and its Edit button is enabled again.
+  useEffect(() => {
+    if (returnTo.current === null || editId !== null || busy) return;
+    (document.getElementById(`edit-${returnTo.current}`) ?? titleRef.current)?.focus();
+    returnTo.current = null;
+  });
 
   function toggle(id: number) {
     setSelected((prev) => {
@@ -227,6 +237,7 @@ export default function AccessTable({ me }: { me: Me }) {
         admin_any_object: draft.admin_any_object,
         rate_limit_per_min: Number(draft.rate_limit_per_min),
       });
+      returnTo.current = editId;
       setEditId(null);
       setDraft(null);
       setNotice('Rule saved.');
@@ -252,6 +263,7 @@ export default function AccessTable({ me }: { me: Me }) {
   }
 
   function cancelEdit() {
+    returnTo.current = editId;
     setEditId(null);
     setDraft(null);
     setDraftError(null);
@@ -263,7 +275,7 @@ export default function AccessTable({ me }: { me: Me }) {
   return (
     <section aria-labelledby="access-title">
       <div className="page-head">
-        <h2 id="access-title">Access table</h2>
+        <h1 id="access-title" ref={titleRef} tabIndex={-1}>Access table</h1>
         {data && <span className="muted">Version {data.version} · {unapproved} need approval</span>}
       </div>
 
@@ -356,6 +368,7 @@ export default function AccessTable({ me }: { me: Me }) {
                     <td>
                       <button
                         type="button"
+                        id={`edit-${r.id}`}
                         className="btn"
                         onClick={() => startEdit(r)}
                         disabled={!admin || busy || editId !== null}
@@ -417,6 +430,14 @@ function EditForm({
   onCancel: () => void;
 }) {
   const id = useId();
+  const headingRef = useRef<HTMLHeadingElement>(null);
+
+  // The form sits below the table: focusing its heading also scrolls it into view.
+  useEffect(() => headingRef.current?.focus(), []);
+  // A refused save disabled the focused button; give keyboard users their place back.
+  useEffect(() => {
+    if (!busy && error && document.activeElement === document.body) headingRef.current?.focus();
+  }, [busy, error]);
 
   function setRef(i: number, patch: Partial<ObjectRef>) {
     setDraft({ object_refs: draft.object_refs.map((o, j) => (j === i ? { ...o, ...patch } : o)) });
@@ -431,7 +452,7 @@ function EditForm({
         onSave();
       }}
     >
-      <h3 id={`${id}-title`}>Edit <span className="mono">{rule.operation}</span></h3>
+      <h3 id={`${id}-title`} ref={headingRef} tabIndex={-1}>Edit <span className="mono">{rule.operation}</span></h3>
       <p className="muted">
         Flow: <span className="mono">{rule.flow ?? 'none'}</span> · Public: {rule.public ? 'Yes' : 'No'} (read-only)
       </p>

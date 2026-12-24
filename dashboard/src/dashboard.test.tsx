@@ -484,3 +484,38 @@ test("drawer: a viewer has no usable admin action", async () => {
   expect(actions).toHaveLength(5);
   expect(actions.every((b) => b.disabled)).toBe(true);
 });
+
+test.each([
+  ["Cancel", false],
+  ["Save", true],
+])("rule edit by keyboard: focus moves into the form and %s returns it to the row", async (label) => {
+  handler = (method) => (method === "PATCH" ? {} : { version: 1, items: [rule(), rule({ id: 2, operation: "GET /z" })] });
+  await show(<AccessTable me={admin} />);
+  const edit = () => host.querySelector<HTMLButtonElement>('button[aria-label="Edit GET /z"]')!;
+  edit().focus();
+  await click(edit());
+  expect(document.activeElement!.textContent).toBe("Edit GET /z");
+  expect(document.activeElement!.tagName).toBe("H3");
+  await click(button(label));
+  expect(document.activeElement).toBe(edit());
+});
+
+test("access table and audit have a top level heading", async () => {
+  handler = () => ({ version: 1, items: [], next: null });
+  await show(<AccessTable me={admin} />);
+  expect(host.querySelector("h1")!.textContent).toBe("Access table");
+  await show(<Audit me={admin} />);
+  expect(host.querySelector("h1")!.textContent).toBe("Audit");
+});
+
+test("chart segments differ by pattern, not colour alone, and the legend shows the same patterns", async () => {
+  const bucket = { ts: 1, allow: 1, flag: 1, would_block: 1, block: 1, revoke: 1 };
+  handler = (_, path) =>
+    path.startsWith("/timeline") ? { buckets: [bucket] } : path.startsWith("/summary") ? never() : { items: [], next: null };
+  await show(<Timeline me={admin} />);
+  const fills = (selector: string) => [...host.querySelectorAll(selector)].map((r) => r.getAttribute("fill"));
+  const segments = fills(".chart > svg g rect:nth-child(2)");
+  expect(new Set(segments).size).toBe(5);
+  expect(fills(".legend rect:nth-child(2)")).toEqual(segments);
+  for (const fill of segments.filter((f) => f !== "none")) expect(host.querySelector(fill!.slice(4, -1))).not.toBeNull();
+});

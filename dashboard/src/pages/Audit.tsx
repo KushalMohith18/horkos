@@ -32,7 +32,7 @@ export default function Audit(_: { me: Me }) {
   return (
     <section aria-labelledby="audit-title">
       <div className="page-head">
-        <h2 id="audit-title">Audit</h2>
+        <h1 id="audit-title">Audit</h1>
       </div>
 
       {loading && !data && <Skeleton label="Loading audit log..." />}
