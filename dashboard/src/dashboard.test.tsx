@@ -655,6 +655,18 @@ test("the mode group's legend is its first child, so it names the group for scre
   expect(group.querySelector("legend")!.textContent).toBe("Mode: alert");
 });
 
+test.each([
+  ["origin not allowed", "origin not allowed"],
+  ["admin role required", "Admin role required"],
+])("mode switch: a 403 shows the server's own reason (%s)", async (serverText, shown) => {
+  handler = (method) => (method === "PUT" ? refused(403, serverText) : { mode: "alert", all_approved: true });
+  await show(<ModeSwitch me={admin} />);
+  await click(host.querySelector<HTMLInputElement>('input[value="block"]')!);
+  await click(button("Switch to Block"));
+  expect(host.textContent).toContain(shown);
+  expect(host.textContent!.includes("Admin role required")).toBe(shown === "Admin role required");
+});
+
 test("the connection-lost live region is mounted before there is anything to announce", async () => {
   handler = () => ({ items: [], next: null });
   await show(<Audit me={admin} />);
