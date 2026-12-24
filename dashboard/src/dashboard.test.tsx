@@ -195,10 +195,7 @@ test("1: a failing chart reports the age of the chart, not of the events", async
 
 test.each([
   ["rate limit raised", 'input[type="number"]', "11", true],
-  ["previous step cleared", 'input[maxlength="200"]', "", true],
-  ["previous step changed", 'input[maxlength="200"]', "GET /y", true],
   ["rate limit lowered", 'input[type="number"]', "9", false],
-  ["creates cleared", 'select[id$="-creates"]', "", true],
 ])("4: %s", async (_, selector, value, asks) => {
   handler = () => ({ version: 1, items: [rule()] });
   await show(<AccessTable me={admin} />);
@@ -207,6 +204,22 @@ test.each([
   await click(button("Save"));
   expect(host.querySelector("dialog")!.open).toBe(asks);
   expect(calls.some((c) => c.startsWith("PATCH"))).toBe(!asks);
+});
+
+test("4: save sends only the three editable fields and shows the rest read-only", async () => {
+  let body: Record<string, unknown> = {};
+  vi.stubGlobal("fetch", async (_url: string, init: RequestInit) => {
+    if (init.method !== "PATCH") return json({ version: 1, items: [rule()] });
+    body = JSON.parse(init.body as string);
+    return json({});
+  });
+  await show(<AccessTable me={admin} />);
+  await click(button("Edit"));
+  expect(host.querySelector('select[id$="-creates"]')).toBeNull();
+  expect(host.querySelector('input[maxlength="200"]')).toBeNull();
+  expect(host.querySelector("dl")!.textContent).toContain("GET /cart");
+  await click(button("Save"));
+  expect(Object.keys(body).sort()).toEqual(["admin_any_object", "rate_limit_per_min", "roles", "version"]);
 });
 
 test("5: Edit works again when the edited row disappears", async () => {
