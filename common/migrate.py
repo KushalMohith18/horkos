@@ -43,6 +43,9 @@ def provision_logins(conn, secret_dir: Path, companies=COMPANIES) -> None:
     plan += [(db.login_name(role, c), role, c, False) for c in companies for role in db.COMPANY_ROLES]
     plan.append((db.API_OWNER_LOGIN, db.ADMIN_ROLE, None, True))
     with conn.transaction(), conn.cursor() as cur:
+        # Keeps the password statements out of the server log, also when one fails, as pg_init.sh does.
+        cur.execute("SET LOCAL log_statement = 'none'")
+        cur.execute("SET LOCAL log_min_error_statement = 'panic'")
         for login, role, company, api_owner in plan:
             password = (secret_dir / db.password_file(login)).read_bytes().strip().decode()
             if not re.fullmatch(r"[A-Za-z0-9_-]+", password):

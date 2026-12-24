@@ -2,6 +2,7 @@
 
 The live test against a throwaway server is in tests/test_db_live.py.
 """
+import contextlib
 import re
 import sys
 import types
@@ -10,7 +11,7 @@ from pathlib import Path
 import pytest
 import yaml
 
-from common import db, migrate
+from common import db, init_secrets, migrate
 
 SQL = db.schema_sql()
 COMPANY_TABLES = ["access_rules", "object_owners", "share_grants", "claims", "events", "app_users", "revocations", "locks"]
@@ -178,3 +179,33 @@ def test_company_comes_from_the_login_not_a_session_setting():
 def test_compose_healthcheck_requires_all_service_logins():
     compose = (Path(__file__).resolve().parents[1] / "docker-compose.yml").read_text(encoding="utf-8")
     assert "rolcanlogin" in compose and "= 8 ]" in compose
+
+
+def test_provision_logins_silences_the_log_before_the_first_password_statement(tmp_path):
+    init_secrets.main(tmp_path / "secrets")
+    executed = []
+
+    class Cursor:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            return False
+
+        def execute(self, query, params=None):
+            executed.append(str(query))
+
+        def fetchone(self):
+            return None
+
+    class Conn:
+        def transaction(self):
+            return contextlib.nullcontext()
+
+        def cursor(self):
+            return Cursor()
+
+    migrate.provision_logins(Conn(), tmp_path / "secrets" / "postgres")
+    first_password = next(i for i, q in enumerate(executed) if "PASSWORD" in q)
+    assert "SET LOCAL log_statement = 'none'" in executed[:first_password]
+    assert "SET LOCAL log_min_error_statement = 'panic'" in executed[:first_password]
