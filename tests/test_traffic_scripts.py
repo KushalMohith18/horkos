@@ -176,16 +176,34 @@ def test_a_secret_in_the_stack_logs_fails_the_run(measured, monkeypatch):
     assert json.loads(measured.read_text())["log_scan_hits"] == ["stack-logs:3: labelled-otp"]
 
 
-def test_log_scan_reads_the_stack_logs_with_the_log_rules(monkeypatch):
+def test_log_scan_reads_both_streams_for_known_values_and_labels(monkeypatch):
     seen = {}
 
     def fake_run(command, **kwargs):
         seen["command"] = command
-        return subprocess.CompletedProcess(command, 0, stdout="ok\notp=493817\n", stderr="")
+        return subprocess.CompletedProcess(command, 0, stdout=b"ok\notp=493817\n", stderr=b"x known-value-0123456789\n")
+
+    monkeypatch.setattr(measure.secret_scan, "secret_values", lambda root: ["known-value-0123456789"])
 
     monkeypatch.setattr(measure.subprocess, "run", fake_run)
     hits = measure.log_scan(argparse.Namespace())
-    assert seen["command"] == measure.COMPOSE_LOGS and hits == ["stack-logs:2: labelled-otp"]
+    assert seen["command"] == measure.COMPOSE_LOGS
+    assert hits == ["stack-logs:2: labelled-otp", "stack-logs:3: known-secret-value"]
+
+
+def test_log_scan_without_secret_values_is_not_a_clean_result(monkeypatch):
+    monkeypatch.setattr(measure.secret_scan, "secret_values", lambda root: [])
+    with pytest.raises(RuntimeError):
+        measure.log_scan(argparse.Namespace())
+
+
+def test_the_log_scan_runs_after_the_attacks_and_latency(measured, monkeypatch):
+    order = []
+    monkeypatch.setattr(measure, "run_all", lambda: order.append("attacks") or {})
+    monkeypatch.setattr(measure, "latency", lambda args: order.append("latency") or 5.0)
+    monkeypatch.setattr(measure, "log_scan", lambda args: order.append("logs") or [])
+    measure.main(STACK)
+    assert order == ["attacks", "latency", "logs"]
 
 
 def test_measure_reports_steps_that_cannot_run_and_fails(measured, monkeypatch):

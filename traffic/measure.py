@@ -75,11 +75,15 @@ def false_block(sessions: int, seed: int) -> tuple[float | None, int, int]:
 
 
 def log_scan(args) -> list[str]:
-    """Secret hits in the stack's logs (compose mode only): the labelled OTP and password shapes the logs must never show."""
-    done = subprocess.run(COMPOSE_LOGS, cwd=ROOT, capture_output=True, text=True, timeout=120)
+    """Secret hits in the stack's logs (compose mode only): known values from secrets/ and labelled OTPs and passwords."""
+    values = secret_scan.secret_values(ROOT)
+    if not values:
+        raise RuntimeError("no values under secrets/, so the logs cannot be shown clean")
+    done = subprocess.run(COMPOSE_LOGS, cwd=ROOT, capture_output=True, timeout=120)
     if done.returncode:
         raise RuntimeError("docker compose logs failed")
-    return secret_scan.scan_text("stack-logs", done.stdout, [], logs=True)
+    # compose replays a container's stderr on stderr, which is where Python logging writes
+    return secret_scan.scan_text("stack-logs", secret_scan.decode(done.stdout + done.stderr), values, logs=True)
 
 
 def modes(api: Api | None = None) -> dict:
@@ -140,10 +144,11 @@ def main(argv=None) -> int:
     pair, pair_error = attempt(model_pair)          # first: it trains acme
     normal_result, normal_error = attempt(false_block, args.normal_sessions, args.seed)
     fb, broken, judged = normal_result or (None, 0, 0)
-    leaks, leak_error = attempt(log_scan, args) if args.compose_latency else (None, "not in compose mode")
     results = run_all()
     rows = attack_rows(results)
     p99, latency_error = attempt(latency, args)
+    # last, so the logs of everything above are scanned
+    leaks, leak_error = attempt(log_scan, args) if args.compose_latency else (None, "not in compose mode")
     source = "stack" if args.compose_latency else "in_process"
 
     lines = [f"{'attack':<16}{'variants':>9}{'recall':>9}{'target':>8}{'harmful':>9}  result"]
