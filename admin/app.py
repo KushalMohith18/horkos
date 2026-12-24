@@ -42,6 +42,8 @@ def create_app(redis=None, db_path=None, users=None) -> FastAPI:
         if _optional("routes_rules"):
             rules = importlib.import_module("admin.routes_rules")
             await rules.on_startup(app)
+        shares = importlib.import_module("admin.routes_shares")
+        await shares.reconcile(app)  # gateway grant keys follow the durable grants table
         try:
             yield
         finally:

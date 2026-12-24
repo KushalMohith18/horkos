@@ -5,8 +5,9 @@ import time
 import fakeredis
 import httpx
 import pytest
+from redis.exceptions import RedisError
 
-from admin import auth, routes_rules
+from admin import auth, routes_rules, routes_shares
 from admin.app import create_app
 from common import keys
 
@@ -139,3 +140,152 @@ async def test_delete_level_does_not_exist(client, admin):
 
 async def test_unknown_field_is_refused(client, admin):
     assert (await client.post(P, json=body(company="globex"), headers=admin)).status_code == 422
+
+
+def actions(app) -> list[str]:
+    return [row["action"] for row in app.state.store.audit_list("acme", None, 100)]
+
+
+@pytest.mark.parametrize("expires_at", [10**20, 10**400, "PLUS_ONE_YEAR"])
+async def test_expiry_beyond_one_year_is_refused(client, admin, redis, expires_at):
+    if expires_at == "PLUS_ONE_YEAR":
+        expires_at = int(time.time()) + routes_shares.MAX_GRANT_SECONDS + 60
+    response = await client.post(P, json=body(expires_at=expires_at), headers=admin)
+    assert response.status_code == 422
+    assert await redis.keys("h:*:grant:*") == []
+    assert (await client.get(P, headers=admin)).status_code == 200  # the company's list still works
+
+
+async def test_expiry_at_one_year_is_accepted(client, admin):
+    expires_at = int(time.time()) + routes_shares.MAX_GRANT_SECONDS - 60
+    assert (await client.post(P, json=body(expires_at=expires_at), headers=admin)).status_code == 201
+
+
+async def test_second_grant_for_same_record_and_user_is_refused(client, app, redis, admin):
+    first = (await client.post(P, json=body(), headers=admin)).json()["id"]
+    second = await client.post(P, json=body(level="update"), headers=admin)
+    assert second.status_code == 409
+    assert (await client.delete(f"{P}/{first}", headers=admin)).status_code == 204  # the first id still works
+    assert await redis.exists(keys.grant("acme", "order", "ord-1", GRANTEE)) == 0
+    assert "share.create.refused" in actions(app)
+
+
+async def test_grant_can_be_recreated_after_withdrawal(client, admin):
+    first = (await client.post(P, json=body(), headers=admin)).json()["id"]
+    await client.delete(f"{P}/{first}", headers=admin)
+    assert (await client.post(P, json=body(level="update"), headers=admin)).status_code == 201
+
+
+async def test_withdraw_of_a_grant_replaced_during_the_request_is_refused_and_not_audited(
+        client, app, redis, admin, monkeypatch):
+    grant_id = (await client.post(P, json=body(), headers=admin)).json()["id"]
+    key = keys.grant("acme", "order", "ord-1", GRANTEE)
+    real_find = routes_shares._find
+
+    async def racing_find(r, company, gid):
+        found = await real_find(r, company, gid)
+        await r.hset(key, "grant_id", "g-newer")  # a concurrent create takes the key
+        return found
+
+    monkeypatch.setattr(routes_shares, "_find", racing_find)
+    assert (await client.delete(f"{P}/{grant_id}", headers=admin)).status_code == 404
+    assert await redis.hget(key, "grant_id") == "g-newer"
+    assert "share.withdraw" not in actions(app)
+
+
+async def test_refused_cross_company_create_is_audited(client, app, admin):
+    assert (await client.post(P, json=body(id="ord-9"), headers=admin)).status_code == 404
+    assert (await client.post(P, json=body(email="eve@globex.test"), headers=admin)).status_code == 404
+    assert actions(app).count("share.create.refused") == 2
+
+
+async def test_withdraw_of_unknown_id_is_audited(client, app, admin):
+    assert (await client.delete(f"{P}/no-such-grant", headers=admin)).status_code == 404
+    assert "share.withdraw.refused" in actions(app)
+
+
+async def test_audit_failure_grants_nothing(client, app, redis, admin, monkeypatch):
+    def broken(*_args, **_kwargs):
+        raise RuntimeError("disk full")
+
+    monkeypatch.setattr(app.state.store, "audit", broken)
+    with pytest.raises(RuntimeError):
+        await client.post(P, json=body(), headers=admin)
+    assert await redis.keys("h:*:grant:*") == []
+    assert app.state.store.conn.execute("SELECT COUNT(*) FROM grants").fetchone()[0] == 0
+
+
+def break_redis_writes(redis, monkeypatch):
+    """Grant-key writes fail; session and other pipelines still work."""
+    real_pipeline = redis.pipeline
+
+    def pipeline(*args, **kwargs):
+        pipe = real_pipeline(*args, **kwargs)
+        real_execute = pipe.execute
+
+        async def execute(*_args, **_kwargs):
+            if any(":grant:" in str(args) for args, _ in pipe.command_stack):
+                raise RedisError("connection lost")
+            return await real_execute()
+
+        pipe.execute = execute
+        return pipe
+
+    monkeypatch.setattr(redis, "pipeline", pipeline)
+
+
+async def test_redis_failure_on_create_is_logged_and_not_granted(client, app, redis, admin, monkeypatch):
+    break_redis_writes(redis, monkeypatch)
+    assert (await client.post(P, json=body(), headers=admin)).status_code == 503
+    assert await redis.keys("h:*:grant:*") == []
+    assert "share.create.aborted" in actions(app)
+    row = app.state.store.conn.execute("SELECT withdrawn_at FROM grants").fetchone()
+    assert row[0] is not None
+
+
+async def test_redis_failure_on_withdraw_keeps_withdrawal_and_retry_works(client, app, redis, admin, monkeypatch):
+    grant_id = (await client.post(P, json=body(), headers=admin)).json()["id"]
+    break_redis_writes(redis, monkeypatch)
+    assert (await client.delete(f"{P}/{grant_id}", headers=admin)).status_code == 503
+    assert "share.withdraw.aborted" in actions(app)
+    monkeypatch.undo()
+    assert (await client.delete(f"{P}/{grant_id}", headers=admin)).status_code == 204
+
+
+async def test_reconcile_removes_a_withdrawn_grant_restored_from_a_snapshot(client, app, redis, admin):
+    grant_id = (await client.post(P, json=body(), headers=admin)).json()["id"]
+    key = keys.grant("acme", "order", "ord-1", GRANTEE)
+    snapshot = await redis.hgetall(key)
+    await client.delete(f"{P}/{grant_id}", headers=admin)
+    await redis.hset(key, mapping=snapshot)  # Redis restored from an older snapshot
+    await routes_shares.reconcile(app)
+    assert await redis.exists(key) == 0
+
+
+async def test_reconcile_restores_a_live_grant_lost_from_redis(client, app, redis, admin):
+    grant_id = (await client.post(P, json=body(), headers=admin)).json()["id"]
+    key = keys.grant("acme", "order", "ord-1", GRANTEE)
+    await redis.delete(key)
+    await routes_shares.reconcile(app)
+    assert await redis.hget(key, "grant_id") == grant_id
+    assert 0 < await redis.ttl(key) <= 3600
+
+
+async def test_viewer_cannot_withdraw(client, app, admin):
+    grant_id = (await client.post(P, json=body(), headers=admin)).json()["id"]
+    viewer = await session(app, "acme-viewer", "acme", "viewer")
+    assert (await client.delete(f"{P}/{grant_id}", headers=viewer)).status_code == 403
+    assert (await client.get(P, headers=admin)).json()["items"][0]["id"] == grant_id
+
+
+async def test_withdraw_without_fresh_second_factor_is_refused(client, app, admin):
+    grant_id = (await client.post(P, json=body(), headers=admin)).json()["id"]
+    stale = await session(app, "acme-admin", "acme", "admin", fresh=False)
+    assert (await client.delete(f"{P}/{grant_id}", headers=stale)).status_code == 403
+    assert (await client.get(P, headers=admin)).json()["items"][0]["id"] == grant_id
+
+
+async def test_withdraw_without_csrf_token_is_refused(client, app, admin):
+    grant_id = (await client.post(P, json=body(), headers=admin)).json()["id"]
+    assert (await client.delete(f"{P}/{grant_id}", headers={"Cookie": admin["Cookie"]})).status_code == 403
+    assert (await client.get(P, headers=admin)).json()["items"][0]["id"] == grant_id
