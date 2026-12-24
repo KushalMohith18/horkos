@@ -143,6 +143,21 @@ def test_admin_cannot_change_an_account_role_or_company(server):
     ok(server("UPDATE admin_users SET disabled = false WHERE false;", ADMIN))
 
 
+def test_admin_sees_only_the_accounts_of_the_session_company(server):
+    add = "INSERT INTO admin_users (company, username, role, password_hash) VALUES "
+    ok(server(add + "('acme', 'a-acme', 'viewer', 'h');", ADMIN, "acme"))
+    ok(server(add + "('globex', 'a-globex', 'viewer', 'h');", ADMIN, "globex"))
+    ok(server(add + "(NULL, 'a-owner', 'api_owner', 'h');", ADMIN))
+    names = "SELECT username FROM admin_users ORDER BY username;"
+    assert ok(server(names, ADMIN, "acme")) == ["a-acme"]
+    assert ok(server(names, ADMIN)) == ["a-owner"]
+    denied(server(add + "('globex', 'a-x', 'viewer', 'h');", ADMIN, "acme"), "row-level security")
+    assert ok(server("UPDATE admin_users SET disabled = true WHERE username = 'a-globex' RETURNING 1;",
+                     ADMIN, "acme")) == []
+    assert ok(server("SELECT company_for_username('a-globex');", ADMIN)) == ["globex"]
+    denied(server("SELECT company_for_username('a-globex');", GATEWAY))
+
+
 def test_claim_state_is_final_once_settled(server):
     ok(server("INSERT INTO claims (company, kind, reference, state) VALUES ('acme', 'payment', 'p-1', 'claimed');",
               GATEWAY, "acme"))

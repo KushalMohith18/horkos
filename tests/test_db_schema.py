@@ -12,6 +12,7 @@ from common import db
 
 SQL = db.schema_sql()
 COMPANY_TABLES = ["access_rules", "object_owners", "share_grants", "claims", "events", "app_users", "revocations", "locks"]
+# admin_users has its own policy (company IS NULL for the API owner); tests/test_db_live.py covers it.
 TABLES = ["api_specs", "access_rules", "object_owners", "share_grants", "claims", "events", "audit_log", "admin_users",
           "app_users", "revocations", "locks"]
 

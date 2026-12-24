@@ -223,6 +223,12 @@ LANGUAGE sql STABLE SECURITY DEFINER SET search_path = public, pg_temp AS $$
   SELECT company FROM app_users WHERE email = p_email
 $$;
 
+-- Admin sign-in maps a username to its company before any company is set. NULL for the API owner and for unknown names.
+CREATE OR REPLACE FUNCTION company_for_username(p_username text) RETURNS text
+LANGUAGE sql STABLE SECURITY DEFINER SET search_path = public, pg_temp AS $$
+  SELECT company FROM admin_users WHERE username = p_username
+$$;
+
 -- Row-level security: company comes from the session setting horkos.company (common/db.py set_company).
 -- Unset means no rows (fail closed). The table owner bypasses RLS; no service role does.
 ALTER TABLE access_rules ENABLE ROW LEVEL SECURITY;
@@ -233,7 +239,12 @@ ALTER TABLE events ENABLE ROW LEVEL SECURITY;
 ALTER TABLE app_users ENABLE ROW LEVEL SECURITY;
 ALTER TABLE revocations ENABLE ROW LEVEL SECURITY;
 ALTER TABLE locks ENABLE ROW LEVEL SECURITY;
--- No RLS on admin_users: only horkos_admin holds rights on it, and sign-in has no company yet.
+ALTER TABLE admin_users ENABLE ROW LEVEL SECURITY;
+-- A company sees only its own accounts. With no company set, only the API owner accounts (company IS NULL) are visible.
+DROP POLICY IF EXISTS company_isolation ON admin_users;
+CREATE POLICY company_isolation ON admin_users
+  USING (company IS NOT DISTINCT FROM NULLIF(current_setting('horkos.company', true), ''))
+  WITH CHECK (company IS NOT DISTINCT FROM NULLIF(current_setting('horkos.company', true), ''));
 
 DROP POLICY IF EXISTS company_isolation ON access_rules;
 CREATE POLICY company_isolation ON access_rules
@@ -310,6 +321,10 @@ GRANT EXECUTE ON FUNCTION append_audit(text, text, text, text, jsonb) TO horkos_
 -- Gateway: email to company lookup only.
 REVOKE ALL ON FUNCTION company_for_email(text) FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION company_for_email(text) TO horkos_gateway;
+
+-- Admin service: username to company lookup for sign-in.
+REVOKE ALL ON FUNCTION company_for_username(text) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION company_for_username(text) TO horkos_admin;
 
 -- Admin service: manages specs, rules, grants, owner import, admin accounts and claim release. Reads events and audit.
 GRANT SELECT ON api_specs TO horkos_admin;
