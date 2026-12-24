@@ -5,6 +5,8 @@ import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import App from "./App";
 import AccessTable from "./pages/AccessTable";
 import Audit from "./pages/Audit";
+import Drawer from "./pages/Drawer";
+import LearningBadge from "./pages/LearningBadge";
 import ModeSwitch from "./pages/ModeSwitch";
 import Timeline from "./pages/Timeline";
 import { api } from "./api";
@@ -410,4 +412,75 @@ test("mode switch: Block needs every rule approved, a confirmation and the serve
   await click(block());
   await click(button("Switch to Block"));
   expect(block().checked).toBe(true);
+});
+
+test("a new table version unticks the rules", async () => {
+  let version = 1;
+  handler = (method) => (method === "PATCH" ? ((version = 2), {}) : { version, items: [rule({ approved: false })] });
+  await show(<AccessTable me={admin} />);
+  await click(host.querySelector("tbody input")!);
+  expect(button("Approve selected (1)").disabled).toBe(false);
+  await click(button("Edit"));
+  await click(button("Save"));
+  expect(button("Approve selected (0)").disabled).toBe(true);
+});
+
+test("audit: Load older appends the next page and then goes away", async () => {
+  const entry = (actor: string) => ({ ts: 1, actor, action: "auth.login", target: "t", detail: "" });
+  handler = (_, path) =>
+    path.includes("before=7") ? { items: [entry("older")], next: null } : { items: [entry("newer")], next: 7 };
+  await show(<Audit me={admin} />);
+  await click(button("Load older"));
+  expect([...host.querySelectorAll("tbody td:nth-child(2)")].map((c) => c.textContent)).toEqual(["newer", "older"]);
+  expect(host.textContent).not.toContain("Load older");
+});
+
+test.each([
+  ["admin, not trained: can train", admin, "not_trained", "Train", false],
+  ["admin, training: cannot start again", admin, "training", "Training...", true],
+  ["viewer: cannot train", { ...admin, role: "viewer" as const }, "ready", "Train", true],
+])("model panel, %s", async (_, me, status, label, disabled) => {
+  handler = () => ({ status, counts: {} });
+  await show(<LearningBadge me={me} />);
+  await click(host.querySelector(".learning-badge")!);
+  expect(button(label).disabled).toBe(disabled);
+});
+
+const hostile = '<img src=x onerror="alert(1)">';
+const detail = {
+  ...event("u1"), user_id: hostile, operation: hostile, session_ref: "s1", mode: "block", request_id: hostile,
+  messages: [hostile], action: hostile, call_chain: [hostile], snapshot: {}, score: null, latency_ms: null,
+};
+
+test("event strings render as text, in the list and the drawer", async () => {
+  handler = (_, path) => (path === "/events/u1" ? detail : { items: [event("u1")], next: null });
+  await show(<Drawer id="u1" me={admin} onClose={() => {}} />);
+  expect(host.textContent).toContain(hostile);
+  expect(host.querySelector("img")).toBeNull();
+});
+
+test("drawer: revoke needs a reason, then posts it; feedback is posted", async () => {
+  handler = (method) => (method === "POST" ? new Response(null, { status: 204 }) : detail);
+  await show(<Drawer id="u1" me={admin} onClose={() => {}} />);
+  await click(button("Revoke session"));
+  expect(button("Confirm").disabled).toBe(false); // the event verdict button
+  const confirm = () => host.querySelector<HTMLButtonElement>("dialog.dialog .btn-primary")!;
+  expect(confirm().disabled).toBe(true);
+  const box = host.querySelector("textarea")!;
+  const setter = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!;
+  act(() => {
+    setter.call(box, "abuse");
+    box.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+  await click(confirm());
+  await click(button("Mark false positive"));
+  expect(calls.filter((c) => c.startsWith("POST"))).toEqual(["POST /sessions/s1/revoke", "POST /events/u1/feedback"]);
+});
+
+test("drawer: a viewer has no usable admin action", async () => {
+  handler = () => detail;
+  await show(<Drawer id="u1" me={{ ...admin, role: "viewer" }} onClose={() => {}} />);
+  const actions = [...host.querySelectorAll<HTMLButtonElement>(".action-row button")];
+  expect(actions).toHaveLength(5);
+  expect(actions.every((b) => b.disabled)).toBe(true);
 });

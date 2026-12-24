@@ -90,6 +90,9 @@ export default function AccessTable({ me }: { me: Me }) {
   const items = data?.items ?? [];
   const unapproved = items.filter((r) => !r.approved).length;
 
+  // A new table version may have changed a ticked rule: it must be looked at and ticked again.
+  useEffect(() => setSelected(new Set()), [data?.version]);
+
   // An upload or reload can remove the row being edited; drop the edit or Edit stays disabled.
   useEffect(() => {
     if (editId === null || !data || data.items.some((r) => r.id === editId)) return;
