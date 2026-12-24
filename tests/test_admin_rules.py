@@ -352,3 +352,19 @@ async def test_upload_declared_over_the_limit_is_413_before_parsing(client, admi
     r = await upload(client, admin, b"x" * (2 * 1024 * 1024))
     assert r.status_code == 413
     assert "spec.upload" not in actions(app)
+
+
+async def test_edit_of_a_foreign_or_missing_rule_is_404_and_audited(client, admin, app):
+    r = await client.patch(P + "/access-rules/999999", headers=admin, json={"version": 0, "roles": ["admin"]})
+    assert r.status_code == 404
+    assert "access_rule.edit.refused" in actions(app)
+
+
+async def test_upload_without_a_declared_length_is_411(client, admin, app):
+    async def body():
+        yield b"x" * 1024
+
+    headers = {**admin, "Content-Type": "multipart/form-data; boundary=b"}
+    r = await client.post(P + "/specs", headers=headers, content=body())
+    assert r.status_code == 411
+    assert "spec.upload" not in actions(app)

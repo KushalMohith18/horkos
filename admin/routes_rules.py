@@ -310,7 +310,9 @@ async def upload_spec(request: Request, user: User = Depends(require_admin_step_
     specification that changes any route is refused and audited. Only the API owner may change routes (D6)."""
     store = request.app.state.store
     declared = request.headers.get("content-length", "")
-    if declared.isdigit() and int(declared) > drafting.MAX_BYTES + MULTIPART_OVERHEAD:
+    if not declared.isdigit() or "transfer-encoding" in request.headers:  # a chunked body has no size to check
+        raise HTTPException(411, "Content-Length is required")
+    if int(declared) > drafting.MAX_BYTES + MULTIPART_OVERHEAD:
         raise HTTPException(413, "specification is over 1 MB")  # refused before multipart parsing buffers the body
     form = await request.form()  # read after the checks above: an unauthenticated request never sends a body
     file = form.get("file")
@@ -339,10 +341,12 @@ async def edit_rule(rule_id: int, body: RuleEdit, request: Request, user: User =
     app, store = request.app, request.app.state.store
     edits = body.model_dump(exclude={"version"}, exclude_none=True)
     async with app.state.rules_lock:
+        if _row(store.conn, user.company, rule_id) is None:
+            with store.transaction():  # committed before the raise, which would roll it back
+                store.audit(user.company, user.username, "access_rule.edit.refused", "access_rules", "missing id")
+            raise HTTPException(404, "not found")  # another company's row is the same as a missing one
         with store.transaction() as c:
             row = _row(c, user.company, rule_id)
-            if row is None:
-                raise HTTPException(404, "not found")  # another company's row is the same as a missing one
             if body.version != _version(c, user.company):
                 raise HTTPException(409, "stale version")
             draft = Rule.model_validate_json(row[2])
