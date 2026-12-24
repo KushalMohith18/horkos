@@ -5,7 +5,9 @@ Edits go to the draft; approval copies the draft to the approved version. Every 
 fresh second factor, runs in one transaction on the company's own rows, and is audited. Writes that touch shared
 state (the route table, owner records) are refused for company admins: only the API owner may change them.
 """
+import asyncio
 import json
+import logging
 import re
 from pathlib import Path
 from typing import Literal, Optional
@@ -20,6 +22,8 @@ from common import keys, seed
 from common.rules import COMPANY_FIELDS, Rule
 
 router = APIRouter()
+log = logging.getLogger("admin.rules")
+RECONCILE_SECONDS = 30  # longest the gateway fails closed after Redis loses rules, routes or mode while admin runs
 DEMO_SPEC = Path(__file__).resolve().parent.parent / "specs" / "demo-openapi.json"
 
 
@@ -315,6 +319,28 @@ async def on_startup(app) -> None:
     for company in seed.COMPANIES:
         await publish_company(app, company)
         await _publish_mode(app, company)
+
+
+async def reconcile(app) -> None:
+    """Republishes the route table, and each company's rules and mode, when Redis has lost them. Keys that exist
+    are left alone, so a healthy Redis gets no writes. Without this the gateway fails closed until the admin restarts."""
+    redis = app.state.redis
+    async with app.state.rules_lock:
+        if not await redis.exists(keys.routes()):
+            await publish_routes(app)
+        for company in seed.COMPANIES:
+            if not await redis.exists(keys.rules(company)) or await redis.hget(keys.settings(company), "mode") is None:
+                await publish_company(app, company)
+                await _publish_mode(app, company)
+
+
+async def sweep(app) -> None:
+    while True:
+        await asyncio.sleep(RECONCILE_SECONDS)
+        try:
+            await reconcile(app)
+        except Exception as exc:  # a Redis outage must not end the sweep
+            log.warning("rules.reconcile_failed error=%s", type(exc).__name__)
 
 
 @router.get("/access-rules")
