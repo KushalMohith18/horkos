@@ -462,13 +462,19 @@ test("event strings render as text, in the list and the drawer", async () => {
 test("drawer: the unusual step is named in the warning and marked in the call chain", async () => {
   handler = (_, path) =>
     path === "/events/u1"
-      ? { ...detail, operation: "GET /b", call_chain: ["GET /a", "GET /b"], snapshot: { unusual_step: "GET /b" } }
+      ? {
+          ...detail,
+          operation: "GET /b",
+          call_chain: ["GET /a", "GET /b", "GET /a", "GET /b"],
+          snapshot: { unusual_step: "GET /b", unusual_index: 1 },
+        }
       : { items: [], next: null };
   await show(<Drawer id="u1" me={admin} onClose={() => {}} />);
   expect(host.textContent).toContain("Unusual step: GET /b");
   const items = [...host.querySelectorAll("ol li")].map((li) => li.textContent);
   expect(items[1]).toContain("(unusual step)");
-  expect(items[0]).not.toContain("(unusual step)");
+  expect(items[3]).not.toContain("(unusual step)");
+  expect(items.filter((t) => t?.includes("(unusual step)"))).toHaveLength(1);
 });
 
 test("drawer: revoke needs a reason, then posts it; feedback is posted", async () => {

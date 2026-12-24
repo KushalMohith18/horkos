@@ -179,7 +179,7 @@ export default function Drawer({ id, me, onClose }: Props) {
                   <li key={i} aria-current={current ? "step" : undefined}>
                     {op}
                     {current ? " (current step)" : ""}
-                    {op === d.snapshot.unusual_step ? " (unusual step)" : ""}
+                    {i === d.snapshot.unusual_index ? " (unusual step)" : ""}
                   </li>
                 );
               })}
