@@ -89,8 +89,8 @@ def train(sessions: list[list[str]]) -> dict:
     return model
 
 
-def score(model: dict, history) -> tuple[float, str | None, str | None]:
-    """Average surprise of the last WINDOW steps, the most surprising of those steps, and the expected next token."""
+def score(model: dict, history) -> tuple[float, int | None, str | None]:
+    """Average surprise of the last WINDOW steps, the index in history of the most surprising step, and the expected next token."""
     if not history:
         return 0.0, None, None
     counts = model["counts"]
@@ -98,7 +98,7 @@ def score(model: dict, history) -> tuple[float, str | None, str | None]:
     start = max(0, len(history) - WINDOW)
     window = list(history[start:])
     surprises = [-math.log(_prob(counts, vocab, history[:start + j], tok)) for j, tok in enumerate(window)]
-    unusual = window[max(range(len(window)), key=lambda j: surprises[j])]
+    unusual = start + max(range(len(window)), key=lambda j: surprises[j])
     nxt = _dist(counts, history)
     expected = max(nxt.items(), key=lambda kv: (kv[1], kv[0]))[0] if nxt else None
     return sum(surprises) / len(surprises), unusual, expected

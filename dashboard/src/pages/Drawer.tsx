@@ -179,13 +179,14 @@ export default function Drawer({ id, me, onClose }: Props) {
                   <li key={i} aria-current={current ? "step" : undefined}>
                     {op}
                     {current ? " (current step)" : ""}
+                    {i === d.snapshot.unusual_index ? " (unusual step)" : ""}
                   </li>
                 );
               })}
             </ol>
             {d.snapshot.unusual_step && (
               <p className="warn">
-                <span aria-hidden="true">{"\u26A0"}</span> Unusual step
+                <span aria-hidden="true">{"\u26A0"}</span> Unusual step: {d.snapshot.unusual_step}
               </p>
             )}
             {d.snapshot.expected_next && <p>Expected next: {d.snapshot.expected_next}</p>}
@@ -266,19 +267,30 @@ export default function Drawer({ id, me, onClose }: Props) {
                   Unblock user
                 </button>
               )}
-              <button type="button" className="btn" disabled={!isAdmin || busy} onClick={() => void feedback("confirmed")}>
+            </div>
+            <div className="action-row">
+              <button
+                type="button"
+                className="btn"
+                disabled={!isAdmin || busy}
+                aria-describedby="feedback-note"
+                onClick={() => void feedback("confirmed")}
+              >
                 Confirm
               </button>
               <button
                 type="button"
                 className="btn"
                 disabled={!isAdmin || busy}
+                aria-describedby="feedback-note"
                 onClick={() => void feedback("false_positive")}
               >
                 Mark false positive
               </button>
             </div>
-            <p className="muted">Recorded only. Does not allow or train.</p>
+            <p id="feedback-note" className="muted">
+              Recorded only. Does not allow or train.
+            </p>
           </section>
         </div>
       )}

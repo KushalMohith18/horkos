@@ -133,7 +133,7 @@ SEQUENCE_UNUSUAL, SEQUENCE_LOOP, CHECK_FAILED.
 ## 9. Event record (`common/events.py`)
 {kind: decision|outcome, id, ts, request_id, company|null, user_id, role, session_ref, operation (template or
 "UNKNOWN"), status, decision: allow|flag|would_block|block|revoke, reasons:[code], score, mode: alert|block,
-latency_ms, snapshot:{recent_ops, expected_next, unusual_step, owner_match}}
+latency_ms, snapshot:{recent_ops, expected_next, unusual_step, unusual_index, owner_match}}; unusual_step is set only when the score is above the model's low threshold, unusual_index is its position in recent_ops
 
 A `decision` is appended before forwarding; the `outcome` with the same `id` carries status, latency and the final
 decision. A refused request has a single `decision`. `company: null` events appear in no dashboard.

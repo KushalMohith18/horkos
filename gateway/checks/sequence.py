@@ -64,9 +64,13 @@ async def check(ctx: Ctx) -> Result:
     if model is None:
         return Result.ok()
 
-    score, unusual, expected = seq_model.score(model, prior + [seq_model.token(op, "2xx")])
+    history = prior + [seq_model.token(op, "2xx")]   # same length and order as recent_ops
+    score, unusual, expected = seq_model.score(model, history)
     ctx.score = score
-    ctx.snapshot.unusual_step = _op(unusual) if unusual else None
+    # the unusual step is named only when the sequence is unusual; its index points into recent_ops
+    unusual = unusual if score > model["low"] else None
+    ctx.snapshot.unusual_index = unusual
+    ctx.snapshot.unusual_step = _op(history[unusual]) if unusual is not None else None
     ctx.snapshot.expected_next = _op(expected) if expected else None
 
     sensitive = ctx.rule.sensitivity == "sensitive"
