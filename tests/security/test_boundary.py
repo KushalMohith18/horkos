@@ -183,3 +183,16 @@ def test_admin_write_needs_the_csrf_token(dashboard):
     assert client.post(UNBLOCK, json=REASON).status_code == 403
     # Control: with the token the same call gets past authorisation (404 here, the user has no events yet).
     assert client.post(UNBLOCK, json=REASON, headers={"X-CSRF-Token": csrf}).status_code not in (401, 403, 501)
+
+
+def test_wrong_mfa_code_does_not_open_the_dashboard(dashboard):
+    client, passwords = dashboard
+    assert client.post("/admin/v1/auth/login", json={"username": "acme-admin",
+                                                     "password": passwords["acme-admin"]}).status_code == 202
+    codes = json.loads((client.secrets_dir / "dashboard_setup_codes.json").read_text(encoding="utf-8"))
+    assert client.post("/admin/v1/auth/password", json={"new_password": "a-new-test-password",
+                                                        "setup_code": codes["acme-admin"]}).status_code == 200
+    secret = client.post("/admin/v1/auth/mfa/enroll").json()["secret"]
+    wrong = "000000" if mfa._code(secret, int(time.time()) // mfa.STEP) != "000000" else "111111"
+    assert client.post("/admin/v1/auth/mfa/enroll/confirm", json={"code": wrong}).status_code == 401
+    assert client.get("/admin/v1/summary").status_code == 401

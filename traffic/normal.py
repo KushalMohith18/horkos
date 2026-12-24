@@ -60,7 +60,7 @@ def call(st: Stats, client: httpx.Client, method: str, path: str, **kwargs) -> d
 
 def new_coupon(st: Stats, company: str) -> str:
     """A company admin issues a fresh code: coupons are single use per user, so reusing one would be abuse."""
-    at, token = st.admins.get(company, (0.0, ""))
+    at, token = st.admins.get(company, (float("-inf"), ""))
     if time.monotonic() - at > 1200:            # tokens live 30 minutes
         token = login(f"a1@{company}.test")
         st.admins[company] = (time.monotonic(), token)
