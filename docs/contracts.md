@@ -108,7 +108,7 @@ A refused client gets only 401, 403, 429 or 503 with {error, request_id}.
 BAD_REQUEST, UNKNOWN_ROUTE, RULE_NOT_APPROVED, TOKEN_MISSING, TOKEN_INVALID, SESSION_REVOKED, USER_LOCKED, RATE_LIMITED, ROLE_DENIED,
 FORBIDDEN_FIELD, NOT_OWNER, OTHER_COMPANY, UNKNOWN_OWNER, RESPONSE_LEAK, ID_ENUMERATION, OTP_LOCKED,
 OTP_REQUEST_FLOOD, COUPON_REUSED, PAYMENT_MISSING, PAYMENT_INVALID, WEBHOOK_BAD_SIGNATURE, WEBHOOK_REPLAY,
-SEQUENCE_UNUSUAL, SEQUENCE_LOOP, CHECK_FAILED.
+SEQUENCE_UNUSUAL, SEQUENCE_LOOP, CHECK_FAILED, DEVICE_CHANGED.
 
 ## 8. Redis keys (`common/keys.py`, build keys only through it)
 | Key | Content |
@@ -119,7 +119,8 @@ SEQUENCE_UNUSUAL, SEQUENCE_LOOP, CHECK_FAILED.
 | h:api:demo:chal:{challenge_id} | account digest, 10 min |
 | h:api:demo:pay_company:{payment_id} | company |
 | h:api:demo:otp:{account,challenge,ip,resend,login}:{digest} | counters |
-| h:{company}:settings | hash mode (alert or block; the publisher fills a missing mode with the last one an admin chose, else alert, and never overwrites), config_version |
+| h:{company}:settings | hash mode (alert or block; the publisher fills a missing mode with the last one an admin chose, else alert, and never overwrites), config_version, device_signals ("1" only when consent is recorded, else off), signals_retention_days (1 to 90, default 7) |
+| h:{company}:sig:{user} | hashed last user-agent and coarse network (IPv4 /16, IPv6 /48), TTL = signals_retention_days; advisory only, reason DEVICE_CHANGED |
 | h:{company}:rules, model | JSON |
 | h:{company}:rev:{sid or jti}, lock:{user} | revocations and locks, with expiry |
 | h:{company}:rev:{session_ref} | written by risk and admin; the revocation check matches it, so it must match `session_ref(sid)` |
@@ -206,6 +207,7 @@ no session is 401. Times are unix seconds. Errors: {error}.
 | DELETE /shares/{id} | -> 204; removes the grant key, so the next request is refused; company admin with step-up, audited as share.withdraw; another company's id is 404 |
 | GET /learning; POST /learning/train | {status:"not_trained"/"training"/"ready", trained_at, data_hash, counts} |
 | GET /settings; PUT /settings/mode | {mode (alert, block, or null when none is published), all_approved}; {mode} -> same; block with unapproved rows is 409 |
+| PUT /settings/signals | {device_signals: bool, signals_retention_days: int 1..90} -> 200 {device_signals, signals_retention_days}; company admin with step-up, audited as settings.signals before it takes effect; out of range is 422 |
 | GET /audit?before=&limit=50 | {items:[{ts,actor,action,target,detail}], next} |
 | GET /rate-limits/missing | {items:[operation]} (later) |
 
