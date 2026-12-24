@@ -239,6 +239,14 @@ def gateway_tls_port(tls_dir):
     thread.join(5)
 
 
+def test_gateway_serves_https_with_local_ca_and_refuses_plain_http(tls_dir, gateway_tls_port):
+    ctx = ssl.create_default_context(cafile=str(tls_dir / "gateway" / "ca_cert.pem"))
+    with httpx.Client(verify=ctx) as c:
+        assert c.get(f"https://127.0.0.1:{gateway_tls_port}/").status_code == 200
+    with pytest.raises(httpx.TransportError):
+        httpx.get(f"http://127.0.0.1:{gateway_tls_port}/", timeout=5)
+
+
 def test_payment_webhook_client_trusts_only_the_local_ca(tls_dir, gateway_tls_port, tmp_path, monkeypatch):
     from payment_fake import app as payment_app
     url = f"https://127.0.0.1:{gateway_tls_port}/webhooks/payment"
