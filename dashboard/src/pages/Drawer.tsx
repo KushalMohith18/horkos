@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { ConfirmDialog } from "./ui";
+import { ConfirmDialog, LoadError } from "./ui";
 import { api, ApiError } from "../api";
 import { usePoll } from "../usePoll";
 import {
@@ -113,16 +113,10 @@ export default function Drawer({ id, me, onClose }: Props) {
 
       {!d && !detail.error && <p role="status">Loading event...</p>}
       {!d && detail.error != null && (
-        <div>
-          <p className="error" role="alert">
-            {detail.error instanceof ApiError && detail.error.status === 404
-              ? "Event not found."
-              : "Could not load this event."}
-          </p>
-          <button type="button" className="btn" onClick={() => void detail.reload()}>
-            Retry
-          </button>
-        </div>
+        <LoadError
+          message={detail.error instanceof ApiError && detail.error.status === 404 ? "Event not found." : "Could not load this event."}
+          onRetry={() => void detail.reload()}
+        />
       )}
 
       {d && (

@@ -560,3 +560,11 @@ test("chart segments differ by pattern, not colour alone, and the legend shows t
   expect(fills(".legend rect:nth-child(2)")).toEqual(segments);
   for (const fill of segments.filter((f) => f !== "none")) expect(host.querySelector(fill!.slice(4, -1))).not.toBeNull();
 });
+
+test("failed loads show the shared error banner with Retry", async () => {
+  handler = () => Promise.reject(new Error("down"));
+  await show(<Timeline me={admin} />);
+  const alerts = [...host.querySelectorAll('.banner.error[role="alert"]')];
+  expect(alerts.length).toBeGreaterThan(0);
+  for (const a of alerts) expect(a.textContent).toBe("Could not load events. Retry");
+});

@@ -15,7 +15,7 @@ import {
   type TimelineBucket,
 } from "../types";
 import Drawer, { DecisionTag } from "./Drawer";
-import { Skeleton } from "./ui";
+import { LoadError, Skeleton } from "./ui";
 
 const ORDER: Decision[] = ["allow", "flag", "would_block", "block", "revoke"];
 const POLL_MS = 2000;
@@ -294,12 +294,7 @@ export default function Timeline({ me }: { me: Me }) {
       </h1>
 
       {summary.error != null && summary.data == null ? (
-        <p className="error" role="alert">
-          Could not load events.{" "}
-          <button type="button" className="btn" onClick={() => void summary.reload()}>
-            Retry
-          </button>
-        </p>
+        <LoadError message="Could not load events." onRetry={() => void summary.reload()} />
       ) : null}
 
       {staleSince.length > 0 && (
@@ -329,12 +324,7 @@ export default function Timeline({ me }: { me: Me }) {
             <StackedChart buckets={timeline.data.buckets} />
           )
         ) : timeline.error != null ? (
-          <p className="error" role="alert">
-            Could not load events.{" "}
-            <button type="button" className="btn" onClick={() => void timeline.reload()}>
-              Retry
-            </button>
-          </p>
+          <LoadError message="Could not load events." onRetry={() => void timeline.reload()} />
         ) : (
           <Skeleton label="Loading chart..." />
         )}
@@ -379,12 +369,7 @@ export default function Timeline({ me }: { me: Me }) {
         )}
 
         {eventsFailed ? (
-          <p className="error" role="alert">
-            Could not load events.{" "}
-            <button type="button" className="btn" onClick={() => void events.reload()}>
-              Retry
-            </button>
-          </p>
+          <LoadError message="Could not load events." onRetry={() => void events.reload()} />
         ) : current == null ? (
           <Skeleton label="Loading events..." />
         ) : visible.length === 0 ? (

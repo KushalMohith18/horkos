@@ -38,7 +38,7 @@ export default function Audit(_: { me: Me }) {
       {loading && !data && <Skeleton label="Loading audit log..." />}
       {error && !data && <LoadError message="Could not load the audit log." onRetry={reload} />}
       {error && data && (
-        <p className="banner error" role="alert">
+        <p className="banner" role="status">
           Connection lost. Showing data from {updatedAt ? new Date(updatedAt * 1000).toLocaleTimeString() : 'earlier'}.
         </p>
       )}

@@ -306,7 +306,7 @@ export default function AccessTable({ me }: { me: Me }) {
       {loading && !data && <Skeleton label="Loading access rules..." />}
       {error && !data && <LoadError message="Could not load the access table." onRetry={reload} />}
       {error && data && (
-        <p className="banner error" role="alert">
+        <p className="banner" role="status">
           Connection lost. Showing data from {updatedAt ? new Date(updatedAt * 1000).toLocaleTimeString() : 'earlier'}.
         </p>
       )}
@@ -495,7 +495,7 @@ function EditForm({
         {draft.object_refs.map((o, i) => (
           <div className="id-row" key={i}>
             <label>
-              <span className="visually-hidden">Type</span>
+              <span className="sr-only">Type</span>
               <select value={o.type} onChange={(e) => setRef(i, { type: e.target.value })}>
                 {(OBJECT_TYPES.includes(o.type) ? OBJECT_TYPES : [o.type, ...OBJECT_TYPES]).map((t) => (
                   <option key={t} value={t}>
@@ -505,7 +505,7 @@ function EditForm({
               </select>
             </label>
             <label>
-              <span className="visually-hidden">Location</span>
+              <span className="sr-only">Location</span>
               <select value={o.location} onChange={(e) => setRef(i, { location: e.target.value as ObjectRef['location'] })}>
                 {LOCATIONS.map((l) => (
                   <option key={l} value={l}>
@@ -515,7 +515,7 @@ function EditForm({
               </select>
             </label>
             <label>
-              <span className="visually-hidden">Name</span>
+              <span className="sr-only">Name</span>
               <input
                 className="mono"
                 value={o.name}
