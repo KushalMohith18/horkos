@@ -15,7 +15,7 @@ import {
   type TimelineBucket,
 } from "../types";
 import Drawer, { DecisionTag } from "./Drawer";
-import { LoadError, Skeleton } from "./ui";
+import { ConnectionLost, LoadError, Skeleton } from "./ui";
 import { Icon } from "./Icon";
 
 const ORDER: Decision[] = ["allow", "flag", "would_block", "block", "revoke"];
@@ -298,11 +298,7 @@ export default function Timeline({ me }: { me: Me }) {
         <LoadError message="Could not load events." onRetry={() => void summary.reload()} />
       ) : null}
 
-      {staleSince.length > 0 && (
-        <p className="banner" role="status">
-          Connection lost. Showing data from {formatTime(Math.floor(Math.min(...staleSince) / 1000))}.
-        </p>
-      )}
+      <ConnectionLost since={staleSince.length > 0 ? formatTime(Math.floor(Math.min(...staleSince) / 1000)) : null} />
 
       <CountCards summary={summary.data} loading={!summary.data && !summary.error} />
 

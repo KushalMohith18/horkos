@@ -178,16 +178,16 @@ export const REASON_INFO: Record<string, { label: string; check: string }> = {
 };
 
 export type IconName =
-  | "check" | "flag" | "target" | "ban" | "x" | "warning" | "plus" | "tilde" | "minus" | "bang"
+  | "check" | "check-circle" | "flag" | "eye" | "ban" | "broken-link" | "warning" | "plus" | "tilde" | "minus" | "bang"
   | "empty" | "half" | "filled" | "help";
 
 // Label, icon (aria-hidden, always shown with the word) and CSS class for each decision (design.md section 3).
 export const DECISION_INFO: Record<Decision, { label: string; icon: IconName; cls: string }> = {
-  allow: { label: "Allowed", icon: "check", cls: "d-allow" },
+  allow: { label: "Allowed", icon: "check-circle", cls: "d-allow" },
   flag: { label: "Flagged", icon: "flag", cls: "d-flag" },
-  would_block: { label: "Would block", icon: "target", cls: "d-would" },
+  would_block: { label: "Would block", icon: "eye", cls: "d-would" },
   block: { label: "Blocked", icon: "ban", cls: "d-block" },
-  revoke: { label: "Session revoked", icon: "x", cls: "d-revoke" },
+  revoke: { label: "Session revoked", icon: "broken-link", cls: "d-revoke" },
 };
 
 export function formatTime(unixSeconds: number): string {

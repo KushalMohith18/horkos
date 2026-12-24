@@ -602,7 +602,7 @@ test("a failed refresh keeps the table and reports 'Connection lost' as a status
   await click(button("Approve selected (1)"));
   const banner = [...host.querySelectorAll(".banner")].find((b) => b.textContent!.startsWith("Connection lost"))!;
   expect(banner).toBeDefined();
-  expect(banner.getAttribute("role")).toBe("status");
+  expect(banner.closest("[role]")!.getAttribute("role")).toBe("status");
   expect(host.querySelector("tbody")!.textContent).toContain("GET /x");
 });
 
@@ -612,4 +612,24 @@ test("the mode group's legend is its first child, so it names the group for scre
   const group = host.querySelector("fieldset.mode-group")!;
   expect(group.firstElementChild!.tagName).toBe("LEGEND");
   expect(group.querySelector("legend")!.textContent).toBe("Mode: alert");
+});
+
+test("the connection-lost live region is mounted before there is anything to announce", async () => {
+  handler = () => ({ items: [], next: null });
+  await show(<Audit me={admin} />);
+  const regions = [...host.querySelectorAll('[role="status"]')];
+  expect(regions.some((r) => r.textContent === "")).toBe(true);
+});
+
+test("the chart sizing rule does not stretch the legend icons", async () => {
+  handler = (_, path) =>
+    path.startsWith("/timeline")
+      ? { buckets: [{ ts: 0, allow: 1, flag: 0, would_block: 0, block: 0, revoke: 0 }] }
+      : path.startsWith("/summary") ? never() : { items: [], next: null };
+  await show(<Timeline me={admin} />);
+  // @ts-expect-error node types are not part of the dashboard build
+  const css: string = (await import("node:fs")).readFileSync("src/styles.css", "utf8");
+  const selector = /^([^{\n]+?)\s*\{ width: 100%; height: 200px/m.exec(css)![1];
+  expect(host.querySelectorAll(selector).length).toBe(1);
+  expect(host.querySelector(".legend svg.icon")!.matches(selector)).toBe(false);
 });

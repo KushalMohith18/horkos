@@ -1,7 +1,7 @@
 import { useEffect, useId, useRef, useState, type ChangeEvent } from 'react';
 import { api, ApiError } from '../api';
 import type { AccessItem, AccessList, IconName, ObjectRef, Sensitivity, SpecResult } from '../types';
-import { ADMIN_REQUIRED, ConfirmDialog, LoadError, Skeleton, messageOf, useLoad, type Me } from './ui';
+import { ADMIN_REQUIRED, ConfirmDialog, ConnectionLost, LoadError, Skeleton, messageOf, useLoad, type Me } from './ui';
 import { Icon } from './Icon';
 
 // Role names follow docs/contracts.md section 10.
@@ -307,11 +307,7 @@ export default function AccessTable({ me }: { me: Me }) {
 
       {loading && !data && <Skeleton label="Loading access rules..." />}
       {error && !data && <LoadError message="Could not load the access table." onRetry={reload} />}
-      {error && data && (
-        <p className="banner" role="status">
-          Connection lost. Showing data from {updatedAt ? new Date(updatedAt * 1000).toLocaleTimeString() : 'earlier'}.
-        </p>
-      )}
+      <ConnectionLost since={error && data ? (updatedAt ? new Date(updatedAt * 1000).toLocaleTimeString() : 'earlier') : null} />
       {data && items.length === 0 && <p>No rules yet. Upload an OpenAPI specification.</p>}
 
       {items.length > 0 && (
