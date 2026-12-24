@@ -1,13 +1,14 @@
 import { useState } from 'react';
 import { api } from '../api';
 import { usePoll } from '../usePoll';
-import type { LearningInfo } from '../types';
+import type { IconName, LearningInfo } from '../types';
 import { ADMIN_REQUIRED, Time, messageOf, type Me } from './ui';
+import { Icon } from './Icon';
 
-const LABEL: Record<string, { icon: string; word: string }> = {
-  not_trained: { icon: '\u25CB', word: 'Model: not trained' },
-  training: { icon: '\u25D0', word: 'Model: training' },
-  ready: { icon: '\u25CF', word: 'Model: ready' },
+const LABEL: Record<string, { icon: IconName; word: string }> = {
+  not_trained: { icon: 'empty', word: 'Model: not trained' },
+  training: { icon: 'half', word: 'Model: training' },
+  ready: { icon: 'filled', word: 'Model: ready' },
 };
 
 export default function LearningBadge({ me }: { me: Me }) {
@@ -34,13 +35,13 @@ export default function LearningBadge({ me }: { me: Me }) {
 
   const badge = !error && status ? LABEL[status] : undefined;
   const text = badge ? badge.word : error ? 'Model: unknown' : 'Model: checking';
-  const icon = badge ? badge.icon : '?';
+  const icon = badge ? badge.icon : 'help';
   const counts = data?.counts ?? {};
 
   return (
     <div className="learning">
       <button type="button" className="btn learning-badge" aria-expanded={open} onClick={() => setOpen((o) => !o)}>
-        <span aria-hidden="true">{icon}</span> {text}
+        <Icon name={icon} /> {text}
       </button>
 
       {open && (

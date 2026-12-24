@@ -92,12 +92,27 @@ Read-only table: Time, Actor, Action, Target, Detail. **Load older**. No edit or
 | --would | #5B3FA8 on #EFEAFB | Would block: eye |
 | --block | #B3261E on #FCE8E6 | Blocked: barred circle |
 | --revoke | #FFFFFF on #7A1C16 | Session revoked: broken link |
+| --changed-bg | #E4E9F0 with --text | Access table "Changed" status |
+
+Access table status tags (`.status-*`) use these tokens only, never separate hex values.
 
 - Font: `system-ui, "Segoe UI", sans-serif`; IDs and operations `ui-monospace, Consolas, monospace`.
-- Sizes: 13 (table), 14 (body), 18 (section), 22 (page). Weights 400 and 600.
-- Spacing: 4, 8, 12, 16, 24, 32. Radius 6. Controls at least 32px high. One shadow, on drawer and dialogs.
+- Sizes: 13 (table), 14 (body), 18 (section), 22 (page). Weights: 400 body; 500 tags, table headers, field labels,
+  warnings and the current tab; 600 headings, brand and counts only. No other weights.
+- Spacing: 4, 8, 12, 16, 24, 32. Card grid gap equals card spacing (16). Radius 6; status tags 4. Controls at least
+  32px high. One shadow, on drawer and dialogs.
+- Numbers (counts, table cells) use tabular figures so columns line up.
 - Chart segments use the text colour of each decision (revoke uses its background), 1px white separators, stacked in
   the fixed order of the legend.
+- Errors: one banner with **Retry** on every screen. Lost connection: neutral status banner, not an alert.
+
+### 3.1 Visual direction
+- Product: a gateway console that shows allowed and blocked API calls and flags business-logic abuse for admins.
+- Character: exact, quiet, watchful.
+- World: a network operations room. Neutral ink and paper tones, no hue on surfaces.
+- Moments: the stacked decision timeline is the one rich moment. Each segment is one decision.
+- Signature: status shown as a small icon and word, never colour alone.
+- Chrome stays neutral. Colour marks a decision or a rule status; the primary blue marks actions and focus.
 
 ## 4. Reason messages
 The sentence shown is the server's (`common/reasons.py`, the single source; do not copy it into the UI). The dashboard

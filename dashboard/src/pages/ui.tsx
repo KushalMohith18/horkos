@@ -72,6 +72,15 @@ export function LoadError({ message, onRetry }: { message: string; onRetry: () =
   );
 }
 
+// The live region stays mounted: a status that appears together with its text is often not announced.
+export function ConnectionLost({ since }: { since: string | null }) {
+  return (
+    <div role="status">
+      {since !== null && <p className="banner">Connection lost. Showing data from {since}.</p>}
+    </div>
+  );
+}
+
 export function ConfirmDialog({
   open,
   title,

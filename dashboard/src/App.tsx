@@ -9,6 +9,7 @@ import AccessTable from "./pages/AccessTable";
 import Audit from "./pages/Audit";
 import ModeSwitch from "./pages/ModeSwitch";
 import LearningBadge from "./pages/LearningBadge";
+import { Icon } from "./pages/Icon";
 
 type Route = "timeline" | "access" | "audit";
 
@@ -25,7 +26,7 @@ function ModeBanner() {
   if (summary.data?.mode !== "alert") return null;
   return (
     <p className="banner banner-alert" role="status">
-      <span aria-hidden="true">{"\u26A0"}</span> Alert mode: access, rate and ID guessing detections are forwarded, not blocked.
+      <Icon name="warning" /> Alert mode: access, rate and ID guessing detections are forwarded, not blocked.
     </p>
   );
 }

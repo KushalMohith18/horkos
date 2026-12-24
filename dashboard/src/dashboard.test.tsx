@@ -560,3 +560,76 @@ test("chart segments differ by pattern, not colour alone, and the legend shows t
   expect(fills(".legend rect:nth-child(2)")).toEqual(segments);
   for (const fill of segments.filter((f) => f !== "none")) expect(host.querySelector(fill!.slice(4, -1))).not.toBeNull();
 });
+
+test("failed loads show the shared error banner with Retry", async () => {
+  handler = () => Promise.reject(new Error("down"));
+  await show(<Timeline me={admin} />);
+  const alerts = [...host.querySelectorAll('.banner.error[role="alert"]')];
+  expect(alerts.length).toBeGreaterThan(0);
+  for (const a of alerts) expect(a.textContent).toBe("Could not load events. Retry");
+});
+
+test("status icons are inline SVG hidden from assistive tech, and the open incidents count has no decision colour", async () => {
+  handler = (_, path) =>
+    path.startsWith("/timeline") ? { buckets: [] } : path.startsWith("/summary") ? never() : { items: [], next: null };
+  await show(<Timeline me={admin} />);
+  const cards = host.querySelector(".cards")!;
+  expect(cards.querySelectorAll("svg.icon[aria-hidden='true'][focusable='false']").length).toBe(6);
+  expect(cards.textContent).not.toMatch(/[\u2691\u2713\u25C9\u2298\u2715\u26A0]/);
+  const incidents = [...cards.querySelectorAll(".tag")].find((t) => t.textContent!.includes("Open incidents"))!;
+  expect(incidents.classList.contains("d-neutral")).toBe(true);
+  expect(incidents.classList.contains("d-flag")).toBe(false);
+});
+
+test("access table shows sensitivity as words, not stored values", async () => {
+  handler = () => ({ version: 1, items: [rule({ sensitivity: "public_read" })] });
+  await show(<AccessTable me={admin} />);
+  expect(host.querySelector("tbody")!.textContent).toContain("Public read");
+  expect(host.querySelector("tbody")!.textContent).not.toContain("public_read");
+});
+
+test("a failed refresh keeps the table and reports 'Connection lost' as a status, not an alert", async () => {
+  let down = false;
+  handler = (method) => {
+    if (method === "POST") {
+      down = true;
+      return { applied: true };
+    }
+    return down ? new Response("{}", { status: 500 }) : { version: 1, items: [rule({ approved: false })] };
+  };
+  await show(<AccessTable me={admin} />);
+  await click(host.querySelector('tbody input[type="checkbox"]')!);
+  await click(button("Approve selected (1)"));
+  const banner = [...host.querySelectorAll(".banner")].find((b) => b.textContent!.startsWith("Connection lost"))!;
+  expect(banner).toBeDefined();
+  expect(banner.closest("[role]")!.getAttribute("role")).toBe("status");
+  expect(host.querySelector("tbody")!.textContent).toContain("GET /x");
+});
+
+test("the mode group's legend is its first child, so it names the group for screen readers", async () => {
+  handler = () => ({ mode: "alert", all_approved: true });
+  await show(<ModeSwitch me={admin} />);
+  const group = host.querySelector("fieldset.mode-group")!;
+  expect(group.firstElementChild!.tagName).toBe("LEGEND");
+  expect(group.querySelector("legend")!.textContent).toBe("Mode: alert");
+});
+
+test("the connection-lost live region is mounted before there is anything to announce", async () => {
+  handler = () => ({ items: [], next: null });
+  await show(<Audit me={admin} />);
+  const regions = [...host.querySelectorAll('[role="status"]')];
+  expect(regions.some((r) => r.textContent === "")).toBe(true);
+});
+
+test("the chart sizing rule does not stretch the legend icons", async () => {
+  handler = (_, path) =>
+    path.startsWith("/timeline")
+      ? { buckets: [{ ts: 0, allow: 1, flag: 0, would_block: 0, block: 0, revoke: 0 }] }
+      : path.startsWith("/summary") ? never() : { items: [], next: null };
+  await show(<Timeline me={admin} />);
+  // @ts-expect-error node types are not part of the dashboard build
+  const css: string = (await import("node:fs")).readFileSync("src/styles.css", "utf8");
+  const selector = /^([^{\n]+?)\s*\{ width: 100%; height: 200px/m.exec(css)![1];
+  expect(host.querySelectorAll(selector).length).toBe(1);
+  expect(host.querySelector(".legend svg.icon")!.matches(selector)).toBe(false);
+});
