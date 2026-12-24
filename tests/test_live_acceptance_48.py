@@ -16,8 +16,7 @@ FAKE_VALUE = "planted-known-secret-42"                 # stands in for a value u
 @pytest.mark.parametrize("line,rule", [
     (f"authorization: Bearer {FAKE_TOKEN}", "bearer-token"),
     (f"cookie __Host-horkos_session={FAKE_TOKEN}", "session-cookie"),
-    pytest.param("otp_code=123456", "labelled-otp", marks=pytest.mark.xfail(
-        strict=True, reason="scanner defect: labelled-otp misses the otp_code label; owner of tools/secret_scan.py")),
+    ("otp_code=123456", "labelled-otp"),
     ("totp_secret: JBSWY3DPEHPK3PXP", "labelled-password"),
     ("user login alice@example.com", "email-address"),
     (f"debug token {FAKE_TOKEN}2", "opaque-token"),
@@ -39,3 +38,12 @@ def test_log_scan_flags_a_known_secret_value_and_stays_quiet_on_clean_logs():
 def test_latency_run_reports_a_protected_route(capsys):
     assert latency.main(["--n", "20", "--rate", "50"]) == 0
     assert "protected" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("line", [
+    "otp_code=12345",                     # five digits is not an OTP
+    "request took 123456 ms",             # a bare six-digit number is not labelled
+])
+def test_log_scan_does_not_flag_unlabelled_or_short_numbers(line):
+    hits = secret_scan.scan_text("stack-logs", line, [], logs=True)
+    assert not any(h.endswith("labelled-otp") for h in hits), hits
