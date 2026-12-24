@@ -4,6 +4,7 @@ Company comes only from the verified session. Every ID is looked up inside that 
 The audit row is committed before Redis is touched, so no change can exist without one. If Redis then fails, a
 "<action>.failed" row is added.
 """
+import asyncio
 import logging
 import math
 import time
@@ -13,7 +14,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from pydantic import BaseModel, Field
 
 from admin.auth import User, require_admin, require_step_up, require_user
-from common import keys
+from common import db, keys
 from common.reasons import MESSAGES
 
 router = APIRouter()
@@ -57,6 +58,28 @@ async def _change(request: Request, user: User, action: str, target: str, detail
     except Exception:
         store.audit(user.company, user.username, f"{action}.failed", target, detail)
         raise HTTPException(503, "change failed; retry")
+
+
+def _lift(company: str, statements: list[tuple[str, tuple]]) -> None:
+    """Sets lifted_at on the durable rows in one company-scoped transaction. The gateway rebuild skips lifted rows."""
+    conn = db.connect(db.ADMIN_ROLE)
+    try:
+        with conn.cursor() as cur:
+            db.set_company(cur, company)
+            for sql, params in statements:
+                cur.execute(sql, params)
+        conn.commit()
+    except BaseException:
+        conn.rollback()
+        raise
+    finally:
+        conn.close()
+
+
+async def _unblock(company: str, statements: list[tuple[str, tuple]], redis, delete_keys: list[str]) -> None:
+    """PostgreSQL first, then Redis. If PostgreSQL fails, the Redis keys stay and the request answers 503."""
+    await asyncio.to_thread(_lift, company, statements)
+    await redis.delete(*delete_keys)
 
 
 def _storage_503(read, *args):
@@ -178,8 +201,10 @@ async def unblock_session(ref: str, body: ReasonBody, request: Request, admin: U
     if not _session_known(request.app.state.store, admin.company, ref):
         raise HTTPException(404, "not found")
     redis, key = request.app.state.redis, keys.revoked(admin.company, ref)
+    statements = [("UPDATE revocations SET lifted_at = now() WHERE company = %s AND session_ref = %s "
+                   "AND lifted_at IS NULL", (admin.company, ref))]
     await _change(request, admin, "session.unblock", f"session:{ref}", body.reason,
-                  redis_op=lambda: redis.delete(key))
+                  redis_op=lambda: _unblock(admin.company, statements, redis, [key]))
     return Response(status_code=204)
 
 
@@ -191,8 +216,10 @@ async def unblock_user(user_id: str, body: ReasonBody, request: Request, admin: 
     redis, c = request.app.state.redis, admin.company
     keys_to_clear = [keys.lock(c, user_id), keys.risk(c, user_id), keys.object_miss(c, user_id),
                      keys.revocations(c, user_id)]
+    statements = [(f"UPDATE {table} SET lifted_at = now() WHERE company = %s AND user_id = %s AND lifted_at IS NULL",
+                   (c, user_id)) for table in ("locks", "revocations")]
     await _change(request, admin, "user.unblock", f"user:{user_id}", body.reason,
-                  redis_op=lambda: redis.delete(*keys_to_clear))
+                  redis_op=lambda: _unblock(c, statements, redis, keys_to_clear))
     return Response(status_code=204)
 
 
