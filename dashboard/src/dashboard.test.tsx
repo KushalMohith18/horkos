@@ -11,7 +11,7 @@ import ModeSwitch from "./pages/ModeSwitch";
 import Timeline from "./pages/Timeline";
 import { api } from "./api";
 import { usePoll } from "./usePoll";
-import { formatTime } from "./types";
+import { DECISION_INFO, formatTime } from "./types";
 
 type Handler = (method: string, path: string) => unknown;
 let handler: Handler;
@@ -731,6 +731,8 @@ test("every status tag on the access table and timeline pairs an icon with a wor
   expect(access.map((n) => n.textContent!.trim())).toEqual(["Approved", "Needs approval", "New", "Changed", "Removed"]);
   await show(<Timeline me={admin} />);
   expectIconAndWord([...host.querySelectorAll(".tag")]);
+  const words = [...host.querySelectorAll(".tag")].map((n) => n.textContent!.trim());
+  expect(words).toEqual(expect.arrayContaining(Object.values(DECISION_INFO).map((d) => d.label)));
 });
 
 test("access table and timeline render without console warnings or errors", async () => {
