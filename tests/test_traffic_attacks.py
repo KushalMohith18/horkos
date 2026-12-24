@@ -155,6 +155,13 @@ def test_admin_api_reasons_skip_old_events_and_release_tolerates_only_unknown_us
     assert logins == ["acme-viewer", "acme-admin"]
 
 
+def test_attack_client_uses_the_shared_ssl_context(monkeypatch):
+    built = []
+    monkeypatch.setattr(_common.httpx, "Client", lambda **kwargs: built.append(kwargs))
+    _common.Api()
+    assert built[0]["verify"] is _common.client.SSL_CONTEXT
+
+
 @pytest.mark.parametrize("module", ["", *(f".{n}" for n in NAMES)])
 def test_every_attack_command_runs_and_fails_loudly(module):
     env = {**os.environ, "HORKOS_GATEWAY_PORT": "1", "HORKOS_DASHBOARD_PORT": "1"}

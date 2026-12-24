@@ -2,6 +2,7 @@ import importlib
 import json
 import random
 import signal
+import ssl
 import time
 from concurrent.futures import ThreadPoolExecutor
 
@@ -39,6 +40,16 @@ def test_session_cookie_is_taken_from_set_cookie_without_attributes():
     assert session_cookie(response) == "__Host-horkos_session=abc123"
     with pytest.raises(ApiError):
         session_cookie(httpx.Response(200))
+
+
+def test_clients_share_one_verifying_ssl_context(monkeypatch):
+    built = []
+    real = httpx.Client
+    monkeypatch.setattr(traffic_client.httpx, "Client", lambda **kwargs: built.append(kwargs) or real(**kwargs))
+    assert traffic_client.SSL_CONTEXT.verify_mode == ssl.CERT_REQUIRED
+    with traffic_client.gateway_client():
+        pass
+    assert built[0]["verify"] is traffic_client.SSL_CONTEXT
 
 
 def test_object_ids_are_replaced_so_counters_stay_bounded():
