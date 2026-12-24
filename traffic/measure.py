@@ -88,9 +88,10 @@ def chosen_values() -> list[str]:
 
 def log_scan(args) -> list[str]:
     """Secret hits in the stack's logs (compose mode only): known values from secrets/ and labelled OTPs and passwords."""
-    values = secret_scan.secret_values(ROOT) + chosen_values()
-    if not values:
+    values = secret_scan.secret_values(ROOT)
+    if not values:                              # script-chosen values alone must not stand in for secrets/
         raise RuntimeError("no values under secrets/, so the logs cannot be shown clean")
+    values += chosen_values()
     done = subprocess.run(COMPOSE_LOGS, cwd=ROOT, capture_output=True, timeout=120)
     if done.returncode:
         raise RuntimeError("docker compose logs failed")

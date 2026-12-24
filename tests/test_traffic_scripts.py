@@ -205,7 +205,7 @@ def test_log_scan_catches_script_chosen_passwords_and_totp_secrets(monkeypatch):
     monkeypatch.setattr(measure.client, "_state", lambda: chosen)
     monkeypatch.delenv(measure.client.RESET_PASSWORD_ENV, raising=False)
     monkeypatch.delenv(measure.client.RESET_SETUP_ENV, raising=False)
-    monkeypatch.setattr(measure.secret_scan, "secret_values", lambda root: [])
+    monkeypatch.setattr(measure.secret_scan, "secret_values", lambda root: ["known-value-0123456789"])
     monkeypatch.setattr(measure.subprocess, "run", lambda command, **kw: subprocess.CompletedProcess(
         command, 0, stdout=b"pw Chosen-Pass-2026-x\n", stderr=b"totp JBSWY3DPEHPK3PXP\nok\n"))
     assert measure.log_scan(argparse.Namespace()) == ["stack-logs:1: known-secret-value",
@@ -223,6 +223,7 @@ def test_log_scan_fails_when_the_state_cannot_be_read(monkeypatch):
 
 def test_log_scan_without_secret_values_is_not_a_clean_result(monkeypatch):
     monkeypatch.setattr(measure.secret_scan, "secret_values", lambda root: [])
+    monkeypatch.setattr(measure, "chosen_values", lambda: ["Chosen-Pass-2026-x"])   # does not replace secrets/
     with pytest.raises(RuntimeError):
         measure.log_scan(argparse.Namespace())
 
