@@ -1,6 +1,14 @@
+import json
+
+import fakeredis
 import httpx
 import pytest
+from fastapi import Depends
+from fastapi.testclient import TestClient
 
+from admin import auth
+from admin.app import create_app
+from traffic import client as traffic_client
 from traffic.client import ApiError, check, session_cookie
 from traffic.normal import ID_LIKE
 
@@ -29,3 +37,59 @@ def test_object_ids_are_replaced_so_counters_stay_bounded():
     assert ID_LIKE.sub("/{id}", path) == "/admin/users/{id}/role"
     assert ID_LIKE.sub("/{id}", "/orders/ord-1001") == "/orders/{id}"
     assert ID_LIKE.sub("/{id}", "/me/address") == "/me/address"
+
+
+USERS = [
+    {"username": "acme-admin", "company": "acme", "role": "admin", "password": "pw-admin-1"},
+    {"username": "acme-viewer", "company": "acme", "role": "viewer", "password": "pw-viewer-1"},
+]
+
+
+class AppTransport(httpx.BaseTransport):
+    """Sends sync httpx requests to the in-process admin app."""
+
+    def __init__(self, app):
+        self.app = TestClient(app)
+
+    def handle_request(self, request):
+        r = self.app.request(request.method, str(request.url), headers=dict(request.headers), content=request.read())
+        return httpx.Response(r.status_code, headers=r.headers, content=r.content, request=request)
+
+
+@pytest.fixture
+def admin_app(tmp_path, monkeypatch):
+    monkeypatch.setenv("DASHBOARD_DIR", str(tmp_path / "no-dashboard"))
+    app = create_app(redis=fakeredis.FakeAsyncRedis(decode_responses=True), db_path=str(tmp_path / "t.db"),
+                     users=USERS)
+
+    @app.post("/admin/v1/_test_write")  # test-only write route to exercise require_admin and CSRF
+    async def _write(user: auth.User = Depends(auth.require_admin)):
+        return {"ok": user.username}
+
+    secrets = tmp_path / "client"
+    secrets.mkdir()
+    (secrets / "dashboard_users.json").write_text(json.dumps(USERS), encoding="utf-8")
+    monkeypatch.setattr(traffic_client, "CLIENT_SECRETS", secrets)
+    real_client = httpx.Client
+    monkeypatch.setattr(traffic_client.httpx, "Client", lambda **kw: real_client(transport=AppTransport(app), **kw))
+    return app
+
+
+def test_dashboard_login_client_works_in_a_with_block_against_the_real_admin_app(admin_app):
+    with traffic_client.dashboard_login("acme-admin") as dash:
+        assert dash.get("/auth/me").json()["username"] == "acme-admin"
+        assert dash.post("/_test_write", json={}).json() == {"ok": "acme-admin"}
+
+
+def test_dashboard_login_viewer_is_refused_by_the_admin_write_route(admin_app):
+    with traffic_client.dashboard_login("acme-viewer") as dash:
+        refused = dash.post("/_test_write", json={})
+    assert (refused.status_code, refused.json()) == (403, {"error": "admin role required"})   # not the CSRF 403
+
+
+def test_dashboard_login_wrong_password_raises_without_a_session(admin_app, monkeypatch):
+    accounts = [{**USERS[0], "password": "wrong-password"}]
+    monkeypatch.setattr(traffic_client, "_secret", lambda name: json.dumps(accounts))
+    with pytest.raises(ApiError) as err:
+        traffic_client.dashboard_login("acme-admin")
+    assert str(err.value) == "POST /auth/login -> 401"

@@ -89,12 +89,11 @@ def dashboard_login(username: str) -> httpx.Client:
     account = next((a for a in json.loads(_secret("dashboard_users.json")) if a["username"] == username), None)
     if account is None:
         raise ValueError("no dashboard account with this username")
-    client = httpx.Client(base_url=f"{dashboard_url()}/admin/v1", timeout=TIMEOUT)
-    try:
-        response = client.post("/auth/login", json={"username": username, "password": account["password"]})
+    base_url = f"{dashboard_url()}/admin/v1"
+    # Login runs on its own client, so the returned one is unopened and works in a `with` block.
+    with httpx.Client(base_url=base_url, timeout=TIMEOUT) as login:
+        response = login.post("/auth/login", json={"username": username, "password": account["password"]})
         body = check(response, "POST /auth/login")
-        client.headers.update({"Cookie": session_cookie(response), "X-CSRF-Token": body["csrf_token"]})
-    except Exception:
-        client.close()
-        raise
-    return client
+        cookie = session_cookie(response)
+    return httpx.Client(base_url=base_url, timeout=TIMEOUT,
+                        headers={"Cookie": cookie, "X-CSRF-Token": body["csrf_token"]})
