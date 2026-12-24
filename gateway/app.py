@@ -1,6 +1,7 @@
 """Reverse proxy: hygiene, route, identity, checks, event, sign, forward. Run: uvicorn gateway.app:create_app --factory"""
 import json
 import logging
+import ssl
 import time
 import uuid
 from contextlib import asynccontextmanager
@@ -69,7 +70,11 @@ def create_app(redis=None, upstream: httpx.AsyncClient | None = None,
     """Arguments are for tests; in containers everything comes from env and secret files."""
     redis = redis or Redis.from_url(config.redis_url(), decode_responses=True,
                                     socket_timeout=0.5, socket_connect_timeout=0.5)
-    upstream = upstream or httpx.AsyncClient(base_url=config.env("UPSTREAM_URL", "http://demo_api:8000"), timeout=5.0)
+    if upstream is None:  # mutual TLS: verify demo_api against the CA and present the gateway client certificate
+        tls = config.env("HORKOS_SECRETS_DIR", "/run/horkos")
+        ctx = ssl.create_default_context(cafile=f"{tls}/ca_cert.pem")
+        ctx.load_cert_chain(f"{tls}/client_cert.pem", f"{tls}/client_key.pem")
+        upstream = httpx.AsyncClient(base_url=config.env("UPSTREAM_URL", "https://demo_api:8000"), timeout=5.0, verify=ctx)
     public_key = public_key or config.secret("jwt_public.pem")
     hmac_key = hmac_key or config.secret("gateway_hmac")
     timeout = float(config.env("HORKOS_CHECK_TIMEOUT_MS", "50")) / 1000

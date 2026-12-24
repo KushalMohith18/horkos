@@ -61,7 +61,7 @@ services:
   gateway:
     <<: *app
     build: { context: ., dockerfile: gateway/Dockerfile }
-    environment: { UPSTREAM_URL: "http://demo_api:8000", REDIS_HOST: redis, HORKOS_CHECK_TIMEOUT_MS: "50" }
+    environment: { UPSTREAM_URL: "https://demo_api:8000", REDIS_HOST: redis, HORKOS_CHECK_TIMEOUT_MS: "50" }
     volumes: ["./secrets/gateway:/run/horkos:ro"]
     ports: ["127.0.0.1:${HORKOS_GATEWAY_PORT:-8080}:8000"]
     networks: [internal, edge]
