@@ -29,7 +29,7 @@ import yaml
 
 from common.seed import COMPANIES
 from traffic import normal
-from traffic.attacks import abuse_sequence, run_all
+from traffic.attacks import NAMES, abuse_sequence, run_all
 from traffic.attacks._common import ATTACKER, Api
 from tools import secret_scan
 from traffic import client
@@ -58,6 +58,9 @@ def recall(result: dict) -> float | None:
 
 def attack_rows(results: dict) -> list[dict]:
     rows = []
+    for name in NAMES:
+        if name not in results:                  # a type left out of the run is not a pass
+            rows.append({"attack": name, "error": "not in the run", "pass": False})
     for name, result in results.items():
         if "error" in result:
             rows.append({"attack": name, "error": result["error"], "pass": False})
