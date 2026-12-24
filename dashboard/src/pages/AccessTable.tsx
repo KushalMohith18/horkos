@@ -1,7 +1,7 @@
 import { useEffect, useId, useRef, useState, type ChangeEvent } from 'react';
 import { api, ApiError } from '../api';
 import type { AccessItem, AccessList, IconName, Sensitivity, SpecResult } from '../types';
-import { ADMIN_REQUIRED, ConfirmDialog, ConnectionLost, LoadError, Skeleton, isAdminRefusal, messageOf, useLoad, type Me } from './ui';
+import { ADMIN_REQUIRED, ConfirmDialog, ConnectionLost, LoadError, Skeleton, isAdminRefusal, messageOf, unknownOutcome, useLoad, writeError, type Me } from './ui';
 import { Icon } from './Icon';
 
 // Role names follow docs/contracts.md section 10.
@@ -138,7 +138,10 @@ export default function AccessTable({ me }: { me: Me }) {
       setSelected(new Set());
       reload();
     } catch (e) {
-      setActionError(`Specification rejected: ${messageOf(e)}. The current table is unchanged.`);
+      if (unknownOutcome(e)) {
+        setActionError(writeError(e));
+        reload();
+      } else setActionError(`Specification rejected: ${messageOf(e)}. The current table is unchanged.`);
     } finally {
       setBusy(false);
     }
@@ -167,7 +170,10 @@ export default function AccessTable({ me }: { me: Me }) {
         setSelected(new Set());
         setActionError(CONFLICT);
         reload();
-      } else setActionError(`Not saved: ${messageOf(e)}`);
+      } else {
+        setActionError(writeError(e));
+        if (unknownOutcome(e)) reload();
+      }
     } finally {
       setBusy(false);
     }
@@ -218,7 +224,12 @@ export default function AccessTable({ me }: { me: Me }) {
         reload(); // the effect above keeps the typed input unless this rule itself changed
       }
       else if (isAdminRefusal(e)) setDraftError(ADMIN_REQUIRED);
-      else setDraftError(`Not saved: ${messageOf(e)}`);
+      else if (unknownOutcome(e)) {
+        // Close the form: after the reload it could blame our own write on someone else.
+        cancelEdit();
+        setActionError(writeError(e));
+        reload();
+      } else setDraftError(writeError(e));
     } finally {
       setBusy(false);
     }

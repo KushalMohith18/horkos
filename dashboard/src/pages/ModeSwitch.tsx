@@ -2,7 +2,7 @@ import { useId, useState } from 'react';
 import { api, ApiError } from '../api';
 import { usePoll } from '../usePoll';
 import type { Settings } from '../types';
-import { ADMIN_REQUIRED, ConfirmDialog, isAdminRefusal, messageOf, type Me } from './ui';
+import { ADMIN_REQUIRED, ConfirmDialog, isAdminRefusal, writeError, type Me } from './ui';
 
 type Mode = 'alert' | 'block';
 
@@ -30,7 +30,7 @@ export default function ModeSwitch({ me }: { me: Me }) {
     } catch (e) {
       if (e instanceof ApiError && e.status === 409) setErr('Approve every access rule first.');
       else if (isAdminRefusal(e)) setErr(ADMIN_REQUIRED);
-      else setErr(`Not saved: ${messageOf(e)}`);
+      else setErr(writeError(e));
       void reload();
     } finally {
       setBusy(false);

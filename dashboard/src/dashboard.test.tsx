@@ -999,3 +999,85 @@ test("sharing: the Sharing link sits between Access table and Audit and opens th
     window.location.hash = "";
   }
 });
+
+test.each([
+  ["no answer", () => Promise.reject(new TypeError("Failed to fetch"))],
+  ["a gateway timeout", () => new Response("", { status: 504 })],
+])("a mode switch or approval with %s is an unknown outcome, not 'Not saved'", async (_, lost) => {
+  let reads = 0;
+  vi.stubGlobal("fetch", async (url: string, init: RequestInit) => {
+    if (init.method !== "GET") return lost();
+    reads++;
+    return json(url.endsWith("/settings") ? { mode: "alert", all_approved: true } : { version: 1, items: [rule({ approved: false })] });
+  });
+  await show(
+    <>
+      <ModeSwitch me={admin} />
+      <AccessTable me={admin} />
+    </>,
+  );
+  const unsure = () => [...host.querySelectorAll('[role="alert"]')].filter((a) => a.textContent!.startsWith("No answer"));
+
+  await act(async () => host.querySelector<HTMLInputElement>('input[value="block"]')!.click());
+  await act(async () => host.querySelector<HTMLButtonElement>("dialog.dialog .btn-danger")!.click());
+  await tick();
+  expect(unsure()).toHaveLength(1);
+
+  await act(async () => host.querySelector<HTMLInputElement>('tbody input[type="checkbox"]')!.click());
+  const before = reads;
+  await act(async () => button("Approve selected (1)").click());
+  await tick();
+  expect(unsure()).toHaveLength(2);
+  expect(reads).toBeGreaterThan(before);
+
+  await act(async () => button("Edit").click());
+  await act(async () => button("Save").click());
+  await tick();
+  expect(host.querySelector(".edit-form")).toBeNull();
+  expect(unsure()).toHaveLength(2);
+  expect(host.textContent).not.toContain("Not saved");
+});
+
+test.each([
+  ["no answer", () => Promise.reject(new TypeError("Failed to fetch"))],
+  ["a gateway timeout", () => new Response("", { status: 504 })],
+])("model panel: training that got %s says the outcome is unknown and reloads the model state", async (_, lost) => {
+  handler = (method) => (method === "POST" ? lost() : { status: "not_trained", counts: {} });
+  await show(<LearningBadge me={admin} />);
+  await click(host.querySelector(".learning-badge")!);
+  const before = calls.length;
+  await click(button("Train"));
+  expect(host.querySelector('[role="alert"]')!.textContent).toContain("No answer from the server");
+  expect(host.textContent).not.toContain("Not started");
+  expect(calls.slice(before)).toContain("GET /learning");
+});
+
+test.each([
+  ["no answer", () => Promise.reject(new TypeError("Failed to fetch"))],
+  ["a gateway timeout", () => new Response("", { status: 504 })],
+])("access table: an upload that got %s says the outcome is unknown and reloads the table", async (_, lost) => {
+  handler = (method) => (method === "POST" ? lost() : { version: 1, items: [rule()] });
+  await show(<AccessTable me={admin} />);
+  const input = host.querySelector<HTMLInputElement>('input[type="file"]')!;
+  Object.defineProperty(input, "files", { value: [new File(["x"], "api.json")] });
+  const before = calls.length;
+  act(() => void input.dispatchEvent(new Event("change", { bubbles: true })));
+  await tick();
+  expect(host.querySelector('[role="alert"]')!.textContent).toContain("No answer from the server");
+  expect(host.textContent).not.toContain("Specification rejected");
+  expect(calls.slice(before)).toContain("GET /access-rules");
+});
+
+test("access table: a company admin's upload that changes routes is refused by the server and the table is kept", async () => {
+  handler = (method) =>
+    method === "POST" ? refused(403, "route changes need the API owner role") : { version: 1, items: [rule()] };
+  await show(<AccessTable me={admin} />);
+  const input = host.querySelector<HTMLInputElement>('input[type="file"]')!;
+  Object.defineProperty(input, "files", { value: [new File(["x"], "api.json")] });
+  act(() => void input.dispatchEvent(new Event("change", { bubbles: true })));
+  await tick();
+  expect(host.querySelector('[role="alert"]')!.textContent).toBe(
+    "Specification rejected: route changes need the API owner role. The current table is unchanged.",
+  );
+  expect(host.querySelector("tbody")!.textContent).toContain("GET /x");
+});

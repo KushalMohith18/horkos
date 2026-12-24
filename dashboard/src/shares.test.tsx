@@ -87,12 +87,23 @@ test("empty list says nothing is shared", async () => {
   expect(host.textContent).toContain("Nothing is shared.");
 });
 
-test("viewer sees the admin refusal and no table", async () => {
+test("viewer sees the admin refusal and no table, and no request is sent", async () => {
   handler = () => refused();
   await render(viewer);
   expect(host.querySelector("table")).toBeNull();
   expect(host.textContent).toContain("Admin role required");
   expect(host.textContent).not.toContain("Could not load shares.");
+  expect(calls).toEqual([]);
+});
+
+test.each([409, 503])("a %i on create shows Not saved and reloads the list", async (status) => {
+  handler = (method) => (method === "POST" ? json({ error: "grant not confirmed" }, status) : json({ items: [] }));
+  await render();
+  fill({ "Record ID": "o-1", "Grantee email": "a@example.com", Expires: "2027-06-01T10:00", Reason: "support ticket" });
+  await act(async () => host.querySelector("form")!.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true })));
+  await settle();
+  expect(host.textContent).toContain("Not saved: grant not confirmed");
+  expect(calls[calls.length - 1].method).toBe("GET");
 });
 
 test("a past expiry is refused before any request is sent", async () => {

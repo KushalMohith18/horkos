@@ -22,17 +22,18 @@ const LEVEL_LABEL: Record<ShareLevel, string> = { read: 'Read', update: 'Read an
 const NOT_FOUND = 'No such record or user in your company.';
 const MAX_REASON = 200;
 
-// A viewer gets 403 from GET /shares; that is shown as a refusal, not as a load error.
+// A refusal (a viewer, or an admin whose role was removed) is shown as such, not as a load error.
 const FORBIDDEN = 'forbidden';
 
 export default function Shares({ me }: { me: Me }) {
   const admin = me.role === 'admin';
-  const { data, error, loading, reload, updatedAt } = useLoad<ShareList | typeof FORBIDDEN>(() =>
-    api<ShareList>('GET', '/shares').catch((e: unknown) => {
+  const { data, error, loading, reload, updatedAt } = useLoad<ShareList | typeof FORBIDDEN>(async () => {
+    if (!admin) return FORBIDDEN; // docs/design.md: a viewer makes no request; the server refuses one anyway
+    return api<ShareList>('GET', '/shares').catch((e: unknown) => {
       if (isAdminRefusal(e)) return FORBIDDEN;
       throw e;
-    }),
-  );
+    });
+  });
   const [target, setTarget] = useState<Share | null>(null);
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
@@ -88,14 +89,12 @@ export default function Shares({ me }: { me: Me }) {
       setNotice('Share created.');
       reload();
     } catch (e) {
-      // The input stays so the admin can correct it.
+      // The input stays so the admin can correct it. The list is reloaded: a 409, 503 or lost answer may have changed it.
+      reload();
       if (isAdminRefusal(e)) setFormError(ADMIN_REQUIRED);
       else if (e instanceof ApiError && e.status === 404) setFormError(NOT_FOUND);
       else if (!unknownOutcome(e)) setFormError(`Not saved: ${messageOf(e)}`);
-      else {
-        setFormError(UNKNOWN_OUTCOME);
-        reload();
-      }
+      else setFormError(UNKNOWN_OUTCOME);
     } finally {
       setBusy(false);
     }
@@ -113,15 +112,10 @@ export default function Shares({ me }: { me: Me }) {
       reload();
     } catch (e) {
       setTarget(null);
-      if (e instanceof ApiError && e.status === 404) {
-        setActionError('This share no longer exists.');
-        reload();
-      } else if (!unknownOutcome(e)) {
-        setActionError(isAdminRefusal(e) ? ADMIN_REQUIRED : `Not saved: ${messageOf(e)}`);
-      } else {
-        setActionError(UNKNOWN_OUTCOME);
-        reload();
-      }
+      reload();
+      if (e instanceof ApiError && e.status === 404) setActionError('This share no longer exists.');
+      else if (!unknownOutcome(e)) setActionError(isAdminRefusal(e) ? ADMIN_REQUIRED : `Not saved: ${messageOf(e)}`);
+      else setActionError(UNKNOWN_OUTCOME);
     } finally {
       setBusy(false);
     }
