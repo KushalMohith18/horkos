@@ -49,10 +49,12 @@ def server(tmp_path_factory):
                              stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=120)
     assert started.returncode == 0, (base / "server.log").read_text(errors="replace")
     try:
-        def psql(sql, role="postgres", company=None):
+        def psql(sql, role="postgres", company=None, api_owner=False):
             password = superuser if role == "postgres" else (secrets_dir / db.PASSWORD_FILES[role]).read_text()
             if company:
                 sql = f"SET horkos.company = '{company}';\n{sql}"
+            if api_owner:
+                sql = f"SET horkos.api_owner = 'on';\n{sql}"
             return run([TOOLS["psql"], "-X", "-q", "-t", "-A", "-v", "ON_ERROR_STOP=1", "-U", role, "-d", "horkos"],
                        env={**env, "PGPASSWORD": password}, sql=sql)
 
@@ -127,7 +129,7 @@ def test_gateway_adds_revocations_locks_users_and_claims_once(server):
 
 def test_audit_chain_stays_linked_under_parallel_appends(server):
     with ThreadPoolExecutor(8) as pool:
-        for result in pool.map(lambda i: server(AUDIT, WRITER if i % 2 else ADMIN), range(16)):
+        for result in pool.map(lambda i: server(AUDIT, WRITER if i % 2 else ADMIN, "acme"), range(16)):
             ok(result)
     linked = ("SELECT count(*), count(*) FILTER (WHERE prev_hash = COALESCE(p, '\\x')) FROM "
               "(SELECT prev_hash, lag(hash) OVER (ORDER BY id) AS p FROM audit_log) x;")
@@ -148,10 +150,15 @@ def test_admin_sees_only_the_accounts_of_the_session_company(server):
     add = "INSERT INTO admin_users (company, username, role, password_hash) VALUES "
     ok(server(add + "('acme', 'a-acme', 'viewer', 'h');", ADMIN, "acme"))
     ok(server(add + "('globex', 'a-globex', 'viewer', 'h');", ADMIN, "globex"))
-    ok(server(add + "(NULL, 'a-owner', 'api_owner', 'h');", ADMIN))
+    ok(server(add + "(NULL, 'a-owner', 'api_owner', 'h');", ADMIN, api_owner=True))
     names = "SELECT username FROM admin_users ORDER BY username;"
     assert ok(server(names, ADMIN, "acme")) == ["a-acme"]
-    assert ok(server(names, ADMIN)) == ["a-owner"]
+    assert ok(server(names, ADMIN, api_owner=True)) == ["a-owner"]
+    # A code path that forgot to set a scope reaches no API owner account, and a company session cannot widen itself.
+    assert ok(server(names, ADMIN)) == []
+    assert ok(server(names, ADMIN, "acme", api_owner=True)) == ["a-acme"]
+    assert ok(server("UPDATE admin_users SET password_hash = 'x' WHERE username = 'a-owner' RETURNING 1;", ADMIN)) == []
+    denied(server(add + "(NULL, 'a-owner-2', 'api_owner', 'h');", ADMIN), "row-level security")
     denied(server(add + "('globex', 'a-x', 'viewer', 'h');", ADMIN, "acme"), "row-level security")
     assert ok(server("UPDATE admin_users SET disabled = true WHERE username = 'a-globex' RETURNING 1;",
                      ADMIN, "acme")) == []
@@ -264,18 +271,15 @@ def test_failed_schema_run_leaves_no_tables(server, tmp_path):
     assert ok(counted) == ["0"]
 
 
-def test_same_email_or_username_in_two_companies_is_no_conflict(server):
-    ok(server("INSERT INTO app_users (company, user_id, email) VALUES ('acme', 'dup-a', 'dup@shared.example');",
-              ADMIN, "acme"))
-    ok(server("INSERT INTO app_users (company, user_id, email) VALUES ('globex', 'dup-g', 'dup@shared.example');",
-              ADMIN, "globex"))
-    assert ok(server("SELECT company_for_email('dup@shared.example');", GATEWAY)) == []  # ambiguous: fails closed
+def test_another_company_cannot_take_a_login_identifier(server):
+    user = "INSERT INTO app_users (company, user_id, email) VALUES "
+    ok(server(user + "('acme', 'dup-a', 'dup@shared.example');", ADMIN, "acme"))
+    denied(server(user + "('globex', 'dup-g', 'dup@shared.example');", ADMIN, "globex"), "duplicate key")
+    assert ok(server("SELECT company_for_email('dup@shared.example');", GATEWAY)) == ["acme"]
     add = "INSERT INTO admin_users (company, username, role, password_hash) VALUES "
     ok(server(add + "('acme', 'shared-name', 'viewer', 'h');", ADMIN, "acme"))
-    ok(server(add + "('globex', 'shared-name', 'viewer', 'h');", ADMIN, "globex"))
-    assert ok(server("SELECT company_for_username('shared-name');", ADMIN)) == []
-    ok(server(add + "(NULL, 'owner-dup', 'api_owner', 'h');", ADMIN))
-    denied(server(add + "(NULL, 'owner-dup', 'api_owner', 'h');", ADMIN), "duplicate key")
+    denied(server(add + "('globex', 'shared-name', 'viewer', 'h');", ADMIN, "globex"), "duplicate key")
+    assert ok(server("SELECT company_for_username('shared-name');", ADMIN)) == ["acme"]
 
 
 def test_waiting_audit_append_gives_up_on_a_lock(server):
@@ -287,18 +291,23 @@ def test_waiting_audit_append_gives_up_on_a_lock(server):
     try:
         time.sleep(2)  # let the holder take the lock
         started = time.monotonic()
-        waited = server(AUDIT, ADMIN)
+        waited = server(AUDIT, ADMIN, "acme")
         assert time.monotonic() - started < 6
         denied(waited, "lock timeout")
     finally:
         holder.communicate(timeout=60)
 
 
-def test_admin_reads_company_less_audit_and_events_only_without_a_company(server):
-    ok(server("SELECT append_audit(NULL, 'owner', 'set', 'o-1', '{}');", ADMIN))
+def test_admin_reads_company_less_audit_and_events_only_as_api_owner(server):
+    entry = "SELECT append_audit(NULL, 'owner', 'set', 'o-1', '{}');"
+    denied(server(entry, ADMIN), "must match the session company")
+    denied(server("SELECT append_audit('acme', 'a', 'c', 't', '{}');", ADMIN), "must match the session company")
+    ok(server(entry, ADMIN, api_owner=True))
     ok(server("INSERT INTO events (stream_position, event_id, kind, request_id, ts, decision) "
               "VALUES ('s-null', 'e-n', 'decision', 'r-n', now(), 'allow');", WRITER))
-    assert ok(server("SELECT count(*) FROM audit_log WHERE target = 'o-1';", ADMIN)) == ["1"]
-    assert ok(server("SELECT count(*) FROM events WHERE stream_position = 's-null';", ADMIN)) == ["1"]
+    assert ok(server("SELECT count(*) FROM audit_log WHERE target = 'o-1';", ADMIN, api_owner=True)) == ["1"]
+    assert ok(server("SELECT count(*) FROM events WHERE stream_position = 's-null';", ADMIN, api_owner=True)) == ["1"]
+    assert ok(server("SELECT count(*) FROM audit_log WHERE target = 'o-1';", ADMIN)) == ["0"]
+    assert ok(server("SELECT count(*) FROM events WHERE stream_position = 's-null';", ADMIN)) == ["0"]
     assert ok(server("SELECT count(*) FROM audit_log WHERE target = 'o-1';", ADMIN, "acme")) == ["0"]
     assert ok(server("SELECT count(*) FROM events WHERE stream_position = 's-null';", ADMIN, "acme")) == ["0"]

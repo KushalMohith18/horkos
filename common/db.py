@@ -5,6 +5,7 @@ from common import config
 
 SCHEMA_FILE = Path(__file__).with_name("schema.sql")
 COMPANY_SETTING = "horkos.company"
+API_OWNER_SETTING = "horkos.api_owner"
 GATEWAY_ROLE = "horkos_gateway"
 WRITER_ROLE = "horkos_record_writer"
 ADMIN_ROLE = "horkos_admin"
@@ -39,3 +40,11 @@ def set_company(cursor, company: str) -> None:
     if not company:
         raise ValueError("company is required for row-level security")
     cursor.execute("SELECT set_config(%s, %s, true)", (COMPANY_SETTING, company))
+
+
+def set_api_owner(cursor) -> None:
+    """Let the current admin transaction reach rows with no company (API owner accounts and platform entries).
+
+    Call only when the verified session is the API owner, or to look up an API owner account at sign-in.
+    """
+    cursor.execute("SELECT set_config(%s, %s, true)", (API_OWNER_SETTING, "on"))

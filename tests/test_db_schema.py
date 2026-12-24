@@ -81,13 +81,6 @@ def test_no_company_column_accepts_an_empty_string():
     assert all("CHECK (company <> '')" in column for column in columns)
 
 
-def test_no_company_column_accepts_an_empty_string():
-    # An empty company would read as "no company" to unscoped sessions, so every company column refuses it.
-    columns = re.findall(r"^  company text[^\n]*,$", SQL, re.M)
-    assert len(columns) == 10
-    assert all("CHECK (company <> '')" in column for column in columns)
-
-
 def test_unique_constraints_match_design():
     assert "PRIMARY KEY (company, api, type, id)" in SQL
     assert "UNIQUE (company, kind, reference)" in SQL
@@ -165,16 +158,19 @@ def test_audit_append_gives_up_on_a_lock_after_two_seconds():
     assert "SET lock_timeout = '2s'" in SQL
 
 
-def test_login_identifiers_are_unique_per_company_not_globally():
-    assert "email text,\n  UNIQUE (company, email)" in SQL
-    assert "username text NOT NULL,\n" in SQL
-    assert "UNIQUE (company, username)" in SQL
-    assert "CREATE UNIQUE INDEX IF NOT EXISTS admin_users_owner_username ON admin_users (username) WHERE company IS NULL;" in SQL
+def test_login_identifiers_are_unique_across_companies():
+    assert "email text UNIQUE," in SQL
+    assert "UNIQUE (username)" in SQL
 
 
-def test_admin_sees_company_less_rows_only_without_a_company():
-    assert "USING (company IS NOT DISTINCT FROM NULLIF(current_setting('horkos.company', true), ''));" in SQL
-    assert "CREATE POLICY owner_scope ON events FOR SELECT TO horkos_admin" in SQL
+def test_company_less_rows_need_an_api_owner_session():
+    assert SQL.count("OR (company IS NULL AND current_setting('horkos.api_owner', true) = 'on'") == 4
+
+
+def test_set_api_owner_is_transaction_scoped():
+    cursor = FakeCursor()
+    db.set_api_owner(cursor)
+    assert cursor.calls == [("SELECT set_config(%s, %s, true)", (db.API_OWNER_SETTING, "on"))]
 
 
 def test_compose_healthcheck_requires_all_service_logins():

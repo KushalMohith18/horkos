@@ -114,17 +114,15 @@ CREATE TABLE IF NOT EXISTS admin_users (
   recovery_code_hashes text[] NOT NULL DEFAULT '{}',
   session_version integer NOT NULL DEFAULT 0,
   CHECK ((role = 'api_owner') = (company IS NULL)),
-  UNIQUE (company, username)
+  -- Unique across companies: otherwise one company could add another's username and block that sign-in.
+  UNIQUE (username)
 );
--- NULL company is not unique in a table constraint, so the API owner usernames get their own index.
-CREATE UNIQUE INDEX IF NOT EXISTS admin_users_owner_username ON admin_users (username) WHERE company IS NULL;
 
 -- Users of the protected application (D9).
 CREATE TABLE IF NOT EXISTS app_users (
   company text NOT NULL CHECK (company <> ''),
   user_id text NOT NULL,
-  email text,
-  UNIQUE (company, email),
+  email text UNIQUE, -- across companies, for the same reason as admin_users.username
   first_seen timestamptz NOT NULL DEFAULT now(),
   PRIMARY KEY (company, user_id)
 );
@@ -180,6 +178,11 @@ BEGIN
   END IF;
   -- A session scoped to one company cannot write an entry for another company.
   IF v_session_company IS NOT NULL AND p_company IS DISTINCT FROM v_session_company THEN
+    RAISE EXCEPTION 'audit company must match the session company';
+  END IF;
+  -- The admin service names its session company, or no company as a declared API owner session (common/db.py).
+  IF session_user = 'horkos_admin' AND (p_company IS DISTINCT FROM v_session_company
+      OR (p_company IS NULL AND current_setting('horkos.api_owner', true) IS DISTINCT FROM 'on')) THEN
     RAISE EXCEPTION 'audit company must match the session company';
   END IF;
   LOCK TABLE audit_log IN EXCLUSIVE MODE;
@@ -248,11 +251,16 @@ ALTER TABLE app_users ENABLE ROW LEVEL SECURITY;
 ALTER TABLE revocations ENABLE ROW LEVEL SECURITY;
 ALTER TABLE locks ENABLE ROW LEVEL SECURITY;
 ALTER TABLE admin_users ENABLE ROW LEVEL SECURITY;
--- A company sees only its own accounts. With no company set, only the API owner accounts (company IS NULL) are visible.
+-- A company sees only its own accounts. API owner accounts (company IS NULL) need horkos.api_owner = 'on' and no company;
+-- with neither set there are no rows.
 DROP POLICY IF EXISTS company_isolation ON admin_users;
 CREATE POLICY company_isolation ON admin_users
-  USING (company IS NOT DISTINCT FROM NULLIF(current_setting('horkos.company', true), ''))
-  WITH CHECK (company IS NOT DISTINCT FROM NULLIF(current_setting('horkos.company', true), ''));
+  USING (company = current_setting('horkos.company', true)
+    OR (company IS NULL AND current_setting('horkos.api_owner', true) = 'on'
+        AND coalesce(current_setting('horkos.company', true), '') = ''))
+  WITH CHECK (company = current_setting('horkos.company', true)
+    OR (company IS NULL AND current_setting('horkos.api_owner', true) = 'on'
+        AND coalesce(current_setting('horkos.company', true), '') = ''));
 
 DROP POLICY IF EXISTS company_isolation ON access_rules;
 CREATE POLICY company_isolation ON access_rules
@@ -295,11 +303,15 @@ DROP POLICY IF EXISTS writer_read_all ON audit_log;
 CREATE POLICY writer_read_all ON audit_log FOR SELECT TO horkos_record_writer USING (true);
 DROP POLICY IF EXISTS company_isolation ON audit_log;
 CREATE POLICY company_isolation ON audit_log FOR SELECT TO horkos_admin
-  USING (company IS NOT DISTINCT FROM NULLIF(current_setting('horkos.company', true), ''));
--- Entries with no company are the API owner's; visible only with no company set.
+  USING (company = current_setting('horkos.company', true)
+    OR (company IS NULL AND current_setting('horkos.api_owner', true) = 'on'
+        AND coalesce(current_setting('horkos.company', true), '') = ''));
+-- Entries with no company are the API owner's, under the same rule.
 DROP POLICY IF EXISTS owner_scope ON events;
 CREATE POLICY owner_scope ON events FOR SELECT TO horkos_admin
-  USING (company IS NOT DISTINCT FROM NULLIF(current_setting('horkos.company', true), ''));
+  USING (company = current_setting('horkos.company', true)
+    OR (company IS NULL AND current_setting('horkos.api_owner', true) = 'on'
+        AND coalesce(current_setting('horkos.company', true), '') = ''));
 
 -- Rights. One statement per grant, so the test can read them. No PUBLIC rights on any table or function.
 REVOKE ALL ON audit_log, access_rules, object_owners, share_grants, claims, events, admin_users, api_specs, app_users, revocations, locks FROM PUBLIC;
