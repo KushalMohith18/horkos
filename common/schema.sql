@@ -23,6 +23,7 @@ CREATE TABLE IF NOT EXISTS access_rules (
   operation text NOT NULL,
   roles text[] NOT NULL,
   object_identifiers jsonb NOT NULL DEFAULT '[]',
+  admin_any_object boolean NOT NULL DEFAULT false,
   sensitivity text NOT NULL,
   previous_step text,
   rate_limit_per_min integer NOT NULL CHECK (rate_limit_per_min >= 0),
@@ -66,6 +67,7 @@ CREATE TABLE IF NOT EXISTS claims (
 CREATE TABLE IF NOT EXISTS events (
   id bigserial PRIMARY KEY,
   stream_position text NOT NULL UNIQUE,
+  event_id text NOT NULL, -- Event.id; an outcome carries the id of its decision
   kind text NOT NULL CHECK (kind IN ('decision', 'outcome')),
   request_id text NOT NULL,
   ts timestamptz NOT NULL,
