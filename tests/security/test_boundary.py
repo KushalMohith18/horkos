@@ -131,16 +131,15 @@ async def test_script_text_in_path_is_stored_as_unknown_operation(client, publis
 # --- admin API session rules (docs/contracts.md section 11) ----------------------------------------------------
 
 @pytest.fixture
-def dashboard(monkeypatch, tmp_path, redis):
+def dashboard(monkeypatch, tmp_path, redis, pg):
     """Admin app with freshly generated dashboard users. Returns (client, {username: password})."""
     init_secrets.main(tmp_path)
     monkeypatch.setenv("HORKOS_SECRETS_DIR", str(tmp_path / "admin"))
-    monkeypatch.setenv("HORKOS_DB", str(tmp_path / "horkos.db"))
     monkeypatch.setattr("redis.asyncio.from_url", lambda *args, **kwargs: redis)
     from admin.app import create_app as admin_app
     users = json.loads((tmp_path / "client" / "dashboard_users.json").read_text(encoding="utf-8"))
     # https: the session cookie is Secure, so a plain http client would never send it back.
-    client = TestClient(admin_app(), base_url="https://testserver")
+    client = TestClient(admin_app(**pg.dsns()), base_url="https://testserver")
     client.secrets_dir = tmp_path / "admin"
     return client, {u["username"]: u["password"] for u in users}
 

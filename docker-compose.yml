@@ -70,11 +70,13 @@ services:
   admin:
     <<: *app
     build: { context: ., dockerfile: admin/Dockerfile }
-    environment: { REDIS_HOST: redis, HORKOS_DB: /data/horkos.db }
-    volumes: ["./secrets/admin:/run/horkos:ro", "admin_data:/data"]
+    environment: { REDIS_HOST: redis }
+    volumes: ["./secrets/admin:/run/horkos:ro"]
     ports: ["127.0.0.1:${HORKOS_DASHBOARD_PORT:-8081}:8000"]
     networks: [internal, edge]
-    depends_on: [redis]
+    depends_on:
+      redis: { condition: service_started }
+      migrate: { condition: service_completed_successfully }
 
 networks:
   internal: { internal: true }
@@ -83,4 +85,3 @@ networks:
 volumes:
   postgres_data: {}
   redis_data: {}
-  admin_data: {}

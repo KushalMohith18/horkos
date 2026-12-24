@@ -24,8 +24,8 @@ def ev(id="e1", company="acme", user="u-acme-c1", decision="block", reasons=("RO
 
 
 @pytest.fixture
-def store(tmp_path):
-    return Store(str(tmp_path / "admin.db"))
+def store(pg):
+    return Store(**pg.dsns())
 
 
 @pytest.fixture
@@ -49,7 +49,7 @@ def as_user(app, company="acme", role="admin", username="a1"):
         app.dependency_overrides[dependency] = lambda: User(username, company, role)
 
 
-async def test_decision_is_stored_once_and_outcome_updates_the_same_id(redis, store, tmp_path):
+async def test_decision_is_stored_once_and_outcome_updates_the_same_id(redis, store, pg):
     ids = [await redis.xadd(keys.EVENTS, {"e": ev(id="x", decision="flag")}),
            await redis.xadd(keys.EVENTS, {"e": "{not json"}),
            await redis.xadd(keys.EVENTS, {"e": ev(id="x", kind="outcome", decision="allow", status=200)})]
@@ -62,10 +62,10 @@ async def test_decision_is_stored_once_and_outcome_updates_the_same_id(redis, st
     task.cancel()
     row = store.get_event("acme", "x")
     assert row["kind"] == "outcome" and row["decision"] == "allow" and row["status"] == 200
-    assert store.conn.execute("SELECT COUNT(*) FROM events").fetchone()[0] == 1
+    assert pg.query("SELECT count(DISTINCT event_id) FROM events") == [(1,)]
     assert store.position() == last
     # survives restart: a new connection sees the same rows and the same position
-    restarted = Store(str(tmp_path / "admin.db"))
+    restarted = Store(**pg.dsns())
     assert restarted.get_event("acme", "x")["status"] == 200
     assert restarted.position() == last
 
@@ -132,11 +132,11 @@ async def test_user_unblock_clears_lock_risk_and_misses(store, app, client, redi
     assert store.audit_list("acme", None, 1)[0]["action"] == "user.unblock"
 
 
-async def test_feedback_is_stored_and_audited(store, app, client):
+async def test_feedback_is_stored_and_audited(store, app, client, pg):
     store.ingest([ev(id="e1", company="acme")], "9-0")
     as_user(app, role="admin")
     assert (await client.post(f"{PREFIX}/events/e1/feedback", json={"verdict": "false_positive"})).status_code == 204
-    assert store.conn.execute("SELECT verdict FROM feedback WHERE event_id = 'e1'").fetchone()[0] == "false_positive"
+    assert pg.query("SELECT verdict FROM feedback WHERE event_id = 'e1'") == [("false_positive",)]
     assert store.audit_list("acme", None, 1)[0]["action"] == "event.feedback"
 
 

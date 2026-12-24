@@ -78,11 +78,11 @@ def test_flow_comes_from_the_specification_and_unknown_flow_is_refused():
 # Endpoints. The demo route table and rows are replaced with SPEC's, as if the platform had started from it.
 
 @pytest.fixture
-async def app(redis, tmp_path, monkeypatch):
+async def app(redis, tmp_path, monkeypatch, pg):
     spec = tmp_path / "spec.json"
     spec.write_text(json.dumps(SPEC))
     monkeypatch.setattr(routes_rules, "DEMO_SPEC", spec)
-    app = create_app(redis=redis, db_path=str(tmp_path / "ids.db"), users=USERS)
+    app = create_app(redis=redis, **pg.dsns(), users=USERS)
     await routes_rules.on_startup(app)
     return app
 
@@ -129,8 +129,8 @@ async def test_approval_is_refused_until_the_path_id_is_mapped_or_unowned(client
     assert (await approve_all(client, admin)).json() == {"applied": True}
 
 
-async def test_public_path_ids_do_not_block_the_demo_approval(tmp_path):
-    app = create_app(redis=fakeredis.FakeAsyncRedis(decode_responses=True), db_path=str(tmp_path / "demo.db"),
+async def test_public_path_ids_do_not_block_the_demo_approval(pg):
+    app = create_app(redis=fakeredis.FakeAsyncRedis(decode_responses=True), **pg.dsns(),
                      users=USERS)
     await routes_rules.on_startup(app)
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="https://admin.test") as client:

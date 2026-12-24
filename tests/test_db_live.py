@@ -2,6 +2,7 @@
 
 Skipped when the PostgreSQL binaries (initdb, pg_ctl, psql) or a POSIX sh are not on PATH.
 """
+import contextlib
 import os
 import shutil
 import socket
@@ -27,9 +28,8 @@ def run(args, env=None, sql=None):
     return subprocess.run(args, env=env, input=sql, capture_output=True, text=True, timeout=120)
 
 
-@pytest.fixture(scope="module")
-def server(tmp_path_factory):
-    base = tmp_path_factory.mktemp("pg")
+@contextlib.contextmanager
+def throwaway_server(base):
     init_secrets.main(base / "secrets")
     secrets_dir = base / "secrets" / "postgres"
     data = base / "data"
@@ -70,6 +70,12 @@ def server(tmp_path_factory):
         yield psql
     finally:
         run([TOOLS["pg_ctl"], "-D", str(data), "-m", "immediate", "stop"])
+
+
+@pytest.fixture(scope="module")
+def server(tmp_path_factory):
+    with throwaway_server(tmp_path_factory.mktemp("pg")) as psql:
+        yield psql
 
 
 def ok(result):

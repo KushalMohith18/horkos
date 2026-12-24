@@ -46,7 +46,7 @@ async def _change(request: Request, user: User, action: str, target: str, detail
     store = request.app.state.store
     async with request.app.state.rules_lock:
         try:
-            with store.transaction():
+            with store.transaction(user.company):
                 store.audit(user.company, user.username, action, target, detail)
                 if event_id is not None:
                     store.feedback(user.company, event_id, detail, user.username)

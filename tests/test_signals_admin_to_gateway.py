@@ -12,7 +12,6 @@ from fastapi import Request
 
 from admin import auth
 from admin.app import create_app as admin_app
-from admin import routes_rules
 from common import keys
 from common.rules import Rule
 
@@ -30,10 +29,9 @@ def signals_secret(tmp_path, monkeypatch):
     monkeypatch.setenv("HORKOS_SECRETS_DIR", str(tmp_path))
 
 @pytest.fixture
-async def admin_client(redis, tmp_path, monkeypatch):
+async def admin_client(redis, tmp_path, monkeypatch, pg):
     monkeypatch.setenv("DASHBOARD_DIR", str(tmp_path / "no-dashboard"))
-    app = admin_app(redis=redis, db_path=str(tmp_path / "s.db"), users=[])
-    app.state.store.conn.executescript(routes_rules.SCHEMA)
+    app = admin_app(redis=redis, **pg.dsns(), users=[])
 
     async def override(request: Request):
         request.state.session = {"mfa_at": int(time.time())}

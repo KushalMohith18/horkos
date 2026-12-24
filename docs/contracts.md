@@ -6,7 +6,7 @@ Frozen interfaces. Change only by agreement, in its own commit. Python sources o
 | Service | In compose | Published | Holds |
 |---|---|---|---|
 | gateway | gateway:8000 | 127.0.0.1:8080 | JWT public key, gateway HMAC, webhook HMAC, signals HMAC |
-| admin + dashboard | admin:8000 | 127.0.0.1:8081 | dashboard users, SQLite |
+| admin + dashboard | admin:8000 | 127.0.0.1:8081 | dashboard users, PostgreSQL |
 | demo_api | demo_api:8000 | none | JWT private key, gateway HMAC |
 | payment_fake | payment_fake:8000 | none | webhook HMAC |
 | redis | redis:6379 | none | password, AOF, noeviction |
@@ -21,7 +21,7 @@ Host ports can be overridden with `HORKOS_GATEWAY_PORT` and `HORKOS_DASHBOARD_PO
 | UPSTREAM_URL | http://demo_api:8000 | gateway |
 | HORKOS_CHECK_TIMEOUT_MS | 50 | gateway |
 | HORKOS_TRUSTED_PROXY_HOPS | 0 (proxies in front; each must append to X-Forwarded-For) | gateway |
-| HORKOS_DB | /data/horkos.db | admin |
+| PGHOST / PGPORT / PGDATABASE | postgres / 5432 / horkos | admin, migrate |
 | DASHBOARD_DIR | dashboard/dist | admin |
 | PAYMENT_URL | http://payment_fake:8000 | demo_api |
 | DEMO_TEST_ENDPOINTS | 0 (compose: 1) | demo_api |

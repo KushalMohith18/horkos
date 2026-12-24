@@ -10,13 +10,14 @@ from contextlib import asynccontextmanager
 from pathlib import Path
 from urllib.parse import urlsplit
 
+import psycopg
 import redis.asyncio as aioredis
 from fastapi import APIRouter, FastAPI, HTTPException, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
 
-from admin import accounts, auth
+from admin import auth
 from admin.routes_auth import router as auth_router
 from admin.store import Store
 from common import config, keys
@@ -32,7 +33,7 @@ def _optional(name: str) -> bool:
     return importlib.util.find_spec(f"admin.{name}") is not None
 
 
-def create_app(redis=None, db_path=None, users=None) -> FastAPI:
+def create_app(redis=None, dsn=None, users=None, writer_dsn=None) -> FastAPI:
     @asynccontextmanager
     async def lifespan(app: FastAPI):
         tasks = []
@@ -51,11 +52,11 @@ def create_app(redis=None, db_path=None, users=None) -> FastAPI:
         finally:
             for task in tasks:
                 task.cancel()
+            app.state.store.close()
 
     app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None, lifespan=lifespan)
     app.state.redis = redis if redis is not None else aioredis.from_url(config.redis_url(), decode_responses=True)
-    app.state.store = Store(db_path or config.env("HORKOS_DB", "/data/horkos.db"))
-    accounts.init(app.state.store)
+    app.state.store = Store(dsn, writer_dsn)
     app.state.users = auth.load_users(users)
     app.state.rules_lock = asyncio.Lock()  # one writer at a time for the rule rows, the mode gate and their publishing
     app.state.grant_lock = asyncio.Lock()  # grant writes and the grant sweep
@@ -71,6 +72,10 @@ def create_app(redis=None, db_path=None, users=None) -> FastAPI:
 
     @app.exception_handler(UnicodeEncodeError)  # JSON allows lone surrogates, which cannot be hashed
     async def unencodable(request: Request, exc: UnicodeEncodeError):
+        return JSONResponse({"error": "invalid request"}, status_code=422)
+
+    @app.exception_handler(psycopg.DataError)  # text the database cannot hold, such as a NUL character
+    async def unstorable(request: Request, exc: psycopg.DataError):
         return JSONResponse({"error": "invalid request"}, status_code=422)
 
     @app.middleware("http")

@@ -27,9 +27,10 @@ class NameIn(BaseModel):
 
 @router.get("/identifiers")
 async def list_identifiers(request: Request, user: User = Depends(require_user)):
-    c = request.app.state.store.conn
-    names = id_names(c, user.company)
-    return {**drafting.unresolved(_prior_spec(c, user.company) or {"paths": {}}, names),
+    with request.app.state.store.transaction(user.company) as c:
+        names = id_names(c, user.company)
+        spec = _prior_spec(c, user.company)
+    return {**drafting.unresolved(spec or {"paths": {}}, names),
             "names": [{"name": name, "type": type_} for name, type_ in sorted(names.items())]}
 
 
@@ -41,9 +42,9 @@ async def map_identifier(name: str, body: NameIn, request: Request, user: User =
     if (body.type is not None) == body.unowned:  # exactly one of a type or unowned
         raise HTTPException(422, "give a record type or unowned, not both or neither")
     async with app.state.rules_lock:
-        with store.transaction() as c:
-            c.execute("INSERT INTO id_names (company, name, type) VALUES (?, ?, ?) "
-                      "ON CONFLICT(company, name) DO UPDATE SET type = excluded.type", (user.company, name, body.type))
+        with store.transaction(user.company) as c:
+            c.execute("INSERT INTO id_names (company, name, type) VALUES (%s, %s, %s) "
+                      "ON CONFLICT (company, name) DO UPDATE SET type = excluded.type", (user.company, name, body.type))
             redraft(c, user.company)
             _bump(c, user.company)
             store.audit(user.company, user.username, "identifier.map", f"id:{name}",

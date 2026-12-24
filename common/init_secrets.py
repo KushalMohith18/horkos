@@ -29,7 +29,7 @@ LAYOUT = {
     "admin_mfa_key": ["admin"],  # encrypts TOTP secrets, kept outside the database
     "postgres_password": ["postgres"],  # superuser, used only to create roles and schema
     "pg_gateway_password": ["postgres", "gateway"],
-    "pg_writer_password": ["postgres", "record_writer"],
+    "pg_writer_password": ["postgres", "record_writer", "admin"],  # admin runs the event writer
     "pg_admin_password": ["postgres", "admin"],
 }
 

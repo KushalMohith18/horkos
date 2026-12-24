@@ -53,8 +53,8 @@ async def redis():
 
 
 @pytest.fixture
-async def app(redis, tmp_path):
-    return create_app(redis=redis, db_path=str(tmp_path / "reports.db"), users=USERS)
+async def app(redis, pg):
+    return create_app(redis=redis, **pg.dsns(), users=USERS)
 
 
 @pytest.fixture
