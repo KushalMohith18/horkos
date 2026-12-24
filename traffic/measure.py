@@ -38,7 +38,7 @@ from traffic.client import check, end_sessions_on_term
 RESULTS = Path(__file__).with_name("results.json")
 ROOT = Path(__file__).resolve().parents[1]      # the compose files live here
 MODEL_OFF_USER = "u-globex-c2"
-RECALL_TARGET = {"abuse_sequence": 0.8}          # all other types: 100 percent
+RECALL_TARGET = {}                               # every attack type: 100 percent
 DEFAULT_RECALL = 1.0
 FALSE_BLOCK_MAX = 0.02
 P99_OVERHEAD_MAX_MS = 20.0
