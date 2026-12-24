@@ -45,14 +45,14 @@ local limit = tonumber(ARGV[4])
 if n(1) >= tonumber(ARGV[2]) or n(2) >= tonumber(ARGV[3]) then return 1 end
 if n(3) >= limit or n(3) + n(4) >= 2 * limit then return 2 end
 for _, i in ipairs({1, 2, 4}) do
-  if redis.call('INCR', KEYS[i]) == 1 then
-    redis.call('EXPIRE', KEYS[i], i == 4 and ARGV[5] or ARGV[1])
-  end
+  local first = redis.call('INCR', KEYS[i]) == 1
+  if i == 4 then redis.call('EXPIRE', KEYS[i], ARGV[5])       -- renewed, so a login still in flight stays counted
+  elseif first then redis.call('EXPIRE', KEYS[i], ARGV[1]) end
 end
 return 0
 """
 # A reservation in flight lives at most the upstream timeout (5 s). If its settle step is lost, the count frees itself
-# after this window instead of after the 10 minute one. shortcut: fixed 60 s window, upgrade if the upstream timeout grows past it.
+# once no login has been reserved for this window, instead of after the 10 minute one. shortcut: fixed 60 s window, upgrade if the upstream timeout grows past it.
 IN_FLIGHT_WINDOW = 60
 
 # Resend, in one step: the code limit, and the same twice-the-limit room shared with logins in flight.

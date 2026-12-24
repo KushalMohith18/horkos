@@ -318,3 +318,14 @@ async def test_lost_in_flight_reservation_frees_itself_within_a_minute(gw, publi
     await client.post("/auth/login", json={"email": EMAIL, "password": "x"})
     ttl = await redis.ttl(keys.otp("resend", f"pending:{keys.digest(EMAIL)}"))
     assert 0 < ttl <= 60
+
+
+async def test_each_login_renews_the_in_flight_window(gw, publish, redis):
+    client, state = gw
+    await publish(RULES, company="acme", mode="block")
+    await seed(redis, "c-1")
+    state["status"] = 401
+    pending = keys.otp("resend", f"pending:{keys.digest(EMAIL)}")
+    await redis.set(pending, 1, ex=2)                       # an older login is still waiting, its window nearly over
+    await client.post("/auth/login", json={"email": EMAIL, "password": "x"})
+    assert await redis.ttl(pending) > 50 and await redis.get(pending) == "1"
