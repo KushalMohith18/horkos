@@ -194,5 +194,5 @@ def test_wrong_mfa_code_does_not_open_the_dashboard(dashboard):
                                                         "setup_code": codes["acme-admin"]}).status_code == 200
     secret = client.post("/admin/v1/auth/mfa/enroll").json()["secret"]
     wrong = "000000" if mfa._code(secret, int(time.time()) // mfa.STEP) != "000000" else "111111"
-    assert client.post("/admin/v1/auth/mfa/enroll/confirm", json={"code": wrong}).status_code != 200
+    assert client.post("/admin/v1/auth/mfa/enroll/confirm", json={"code": wrong}).status_code == 401
     assert client.get("/admin/v1/summary").status_code == 401
