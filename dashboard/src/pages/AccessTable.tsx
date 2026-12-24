@@ -180,7 +180,7 @@ export default function AccessTable({ me }: { me: Me }) {
       setDraftError('Rate limit must be a whole number of at least 1.');
       return;
     }
-    if (draft.roles.length === 0 && !items.find((r) => r.id === editId)?.public) {
+    if (draft.roles.length === 0) {
       setDraftError('Choose at least one role.');
       return;
     }
@@ -332,12 +332,13 @@ export default function AccessTable({ me }: { me: Me }) {
                       </span>
                     </td>
                     <td>
+                      {/* The server refuses edits to public operations (422). */}
                       <button
                         type="button"
                         id={`edit-${r.id}`}
                         className="btn"
                         onClick={() => startEdit(r)}
-                        disabled={!admin || busy || editId !== null}
+                        disabled={!admin || busy || editId !== null || r.public}
                         aria-label={`Edit ${r.operation}`}
                       >
                         Edit

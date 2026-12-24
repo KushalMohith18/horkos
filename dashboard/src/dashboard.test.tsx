@@ -393,6 +393,12 @@ test.each([
   expect(host.textContent).toContain("Rule saved.");
 });
 
+test("a public operation cannot be edited, as the server refuses it", async () => {
+  handler = () => ({ version: 1, items: [rule({ public: true })] });
+  await show(<AccessTable me={admin} />);
+  expect(button("Edit").disabled).toBe(true);
+});
+
 test("a rejected upload keeps the old table", async () => {
   handler = (method) =>
     method === "POST" ? refused(422, "not an OpenAPI document") : { version: 1, items: [rule()] };
