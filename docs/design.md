@@ -1,6 +1,6 @@
 # Dashboard design
 
-Scope: FR-17, FR-18, FR-19, NFR-08. API shapes are in `contracts.md` section 11. Desktop first (1280px), usable at 1024px,
+Scope: FR-17, FR-18, FR-19, NFR-08; section 7 adds the current BRD screens. API shapes are in `contracts.md` section 11. Desktop first (1280px), usable at 1024px,
 light theme only.
 
 ## 1. Rules for every screen
@@ -158,3 +158,70 @@ An `allow` event with no reason shows "No issue found."
 - Announce with `aria-live="polite"`: new-event count, save results, connection loss. Do not announce every refresh.
 - The chart has a text summary and the table toggle. Times show local time, full date in the `datetime` attribute.
 - No animation when `prefers-reduced-motion` is set.
+
+## 7. Added screens
+Sections 1, 5 and 6 apply to all of them. Endpoint shapes go into `contracts.md` with their tickets. Where a section
+above conflicts with this one, this one wins. A screen ships only when its API does: no dead navigation.
+
+### Navigation by role
+| Role | Navigation |
+|---|---|
+| viewer, company admin | Timeline, Blocks, Access table, Sharing, Reports, Discovery, Audit |
+| API owner | Specification, Access table, Import, Accounts, Audit (platform entries). No company name, mode switch, learning badge or timeline; home is Specification |
+
+The bar may wrap to two lines at 1024px.
+
+### Sign-in steps (#45)
+Same 360px card, one step at a time, server decides the next step:
+1. Forced password change (first sign-in or reset): new password twice; show the server's rule on refusal.
+2. Enrolment: setup key as selectable monospace text to type into an authenticator app (no third-party QR service),
+   then a 6-digit code (`inputmode="numeric"`, `autocomplete="one-time-code"`).
+3. Recovery codes: shown once, with "I have saved these codes" before **Continue**.
+4. Later sign-ins: code, with **Use a recovery code instead**.
+
+Wrong code: "That code is not valid." Limit: the 429 text of Login. Nothing from these steps is stored in the browser.
+The header user name opens **Change password**.
+
+**Step-up.** When a write is refused for a missing fresh code, a dialog "Enter a code to continue" appears, then the
+same action is sent once. Cancel leaves the form unchanged with "Not saved: a fresh code is needed."
+
+### Blocks
+Two tables: **Revoked sessions** and **Locked users**: User ID, Reason, Since, Until, **Unblock** (reason and
+confirmation naming the target). Empty: "Nothing is blocked." Payment or coupon claim **Release** is in the event
+drawer, with a reason.
+
+### Sharing (#46)
+Table: Record (type and ID), User, Level, Reason, Expires, Created by, **Withdraw** (confirmation naming record and
+user). **New share** form: record type, record ID, user ID, level (Read, or Read and update), expiry date and time,
+reason; all required. There is no delete level. A 404 reads "No such record or user in your company."
+Empty: "Nothing is shared."
+
+### Specification and access table (#47)
+- Specification (API owner): upload creates a draft, "Draft only. Nothing changes until you publish." Show added,
+  changed and removed operations. **Publish** lists every newly public operation and every removed record check,
+  each with its own checkbox, unchecked; the button stays disabled until all are checked.
+- Unmapped identifiers: a list above the table, per path ID: choose a record type, add one, or **Not owned**.
+  Approval is disabled with "Map every path ID first." while any remain.
+- Access table: fields the role may not change are read-only text. API owner edits specification fields; company admin
+  edits roles, admin access and rate limit (show the ceiling). Unapproved rows read "Not approved. Refused in block mode."
+
+### Import (API owner, #47)
+Users file and owners file, then **Preview** (writes nothing): rows to add, rejected rows with reason. **Import** is
+enabled only after a preview of the same files. Existing owners are never overwritten.
+
+### Accounts (API owner, #47)
+Table: Username, Company, Role, State. **New account**, **Change role**, **Disable**, **Reset** (forces a new password
+and second factor; ends sessions). Each confirms the target name. No role or disable control on your own row.
+A new or reset temporary password is shown once.
+
+### Severity and Reports (#55)
+- Timeline gets a Severity column and drawer fact: High, Medium or Low as icon plus word.
+- Reports: cards with tables: Missing rate limits; Weak endpoints (operation, refused count); Latency and false
+  positives; Before and after (labelled "Would block in alert mode" and "Blocked in block mode"). Each card loads and
+  fails on its own. Empty: "Not enough events yet." Never fill gaps with estimates.
+
+### Discovery and rule check (#56)
+- Discovery: table of suggested rules with their evidence (path parameter, body field, foreign key). The relationship
+  graph has an equivalent table, which is the default view. Nothing here approves or publishes.
+- Check rules: user, operation, record ID, **Check**. Shows Allow or Deny (icon and word) and the reason, with
+  "Simulation. Nothing was changed."
