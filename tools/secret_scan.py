@@ -31,6 +31,13 @@ LOG_PATTERNS = {
     "session-cookie": re.compile(r"__Host-horkos_(?:session|pending)=[A-Za-z0-9._~+/=-]{16,}"),
     "recovery-code": re.compile(r"(?i)recovery[_ -]?codes?[\"']?\s*[:=]\s*[\[\"' ]*[0-9a-f]{5}-[0-9a-f]{5}\b"),
     "labelled-password": re.compile(r"(?i)\b(?:password|passwd|(?:totp|otp)[_ -]?secret)[\"']?\s*[:=]\s*[\"']?\S{6,}"),
+    # Personal data in logs: client and employee addresses are not to be stored in logs.
+    "email-address": re.compile(r"\b[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}\b"),
+    # Unlabelled opaque token: 32+ url-safe characters with lower, upper and digit together.
+    # shortcut: a token shorter than 32 or without mixed case is missed, labelled ones are caught above.
+    "opaque-token": re.compile(r"\b(?=[A-Za-z0-9_-]*[a-z])(?=[A-Za-z0-9_-]*[A-Z])(?=[A-Za-z0-9_-]*\d)[A-Za-z0-9_-]{32,}\b"),
+    # Unlabelled recovery code: the 5-5 hex shape on its own, not inside a longer hex or UUID-like run.
+    "recovery-code-shape": re.compile(r"(?<![0-9a-fA-F-])[0-9a-f]{5}-[0-9a-f]{5}(?![0-9a-fA-F-])"),
 }
 MIN_VALUE = 16          # generated secrets are at least 16 characters; shorter strings give false hits
 CHECKSUM_LINE = re.compile(r"([0-9a-f]{64}) [ *]([\w.-]+)")
@@ -105,10 +112,38 @@ def tracked_files(root: Path) -> list[Path]:
     return [root / p for p in result.stdout.decode("utf-8", "surrogateescape").split("\0") if p]
 
 
+def history_hits(root: Path, values: list[str]) -> list[str]:
+    """Every line ever added to any file on any branch, so a secret committed and later removed still fails."""
+    log = subprocess.run(["git", "-C", str(root), "log", "--all", "-p", "-U0", "--no-color", "--format=COMMIT %H"],
+                         capture_output=True, check=True)
+    hits: list[str] = []
+    commit, path, added = "", "", []
+
+    def flush() -> None:
+        if added:
+            name = f"history:{commit[:12]}:{path}"
+            # shortcut: manifest lines are exempt by format only, not verified against a file (history has no file).
+            manifest = {n for n, text in enumerate(added, 1) if path.endswith("SHA256") and CHECKSUM_LINE.fullmatch(text)}
+            hits.extend(scan_text(name, "\n".join(added), values, manifest))
+
+    for line in decode(log.stdout).splitlines():
+        if line.startswith("COMMIT "):
+            flush()
+            commit, path, added = line[7:], "", []
+        elif line.startswith("+++ b/"):
+            flush()
+            path, added = line[6:], []
+        elif line.startswith("+") and not line.startswith("+++"):
+            added.append(line[1:])
+    flush()
+    return hits
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--root", default=str(Path(__file__).resolve().parents[1]))
     parser.add_argument("--logs", action="store_true", help="scan stdin instead of tracked files")
+    parser.add_argument("--history", action="store_true", help="scan every added line in git history")
     args = parser.parse_args(argv)
     root = Path(args.root).resolve()
     try:
@@ -117,6 +152,8 @@ def main(argv: list[str] | None = None) -> int:
             print("warning: no values found under secrets/, known-value check skipped", file=sys.stderr)
         if args.logs:
             hits = scan_text("<stdin>", decode(sys.stdin.buffer.read()), values, logs=True)
+        elif args.history:
+            hits = history_hits(root, values)
         else:
             hits = []
             for path in tracked_files(root):
