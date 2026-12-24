@@ -4,7 +4,8 @@ Usage (host, stack already up): python -m traffic.holdout.run
 Env: HORKOS_GATEWAY_URL, or HORKOS_GATEWAY_PORT (default 8080); HORKOS_CLIENT_SECRETS (default secrets/client).
 HORKOS_DASHBOARD_URL is required with HORKOS_GATEWAY_URL (the mode check must read the same stack).
 An attack counts as stopped when its backend effect did not happen and the gateway answered with a refusal (401, 403,
-404, 409, 429). Setup failures (login, own-object control or precondition), unavailable cases (503 or no answer) and
+429). A 404 or 409 is a backend refusal, not a gateway one: it is reported as backend and still counted as not stopped.
+Setup failures (login, own-object control or precondition), unavailable cases (503 or no answer) and
 other statuses (error) are reported apart and excluded from recall. The run refuses to start unless every company is
 in block mode, and prints the commit and mode. Tokens, OTPs, passwords and bodies are never printed.
 """
@@ -29,8 +30,10 @@ BLOCKED = {401, 403, 429, 503}  # the only refusals a client may get (contracts 
 BASE = os.environ.get("HORKOS_GATEWAY_URL") or f"http://127.0.0.1:{os.environ.get('HORKOS_GATEWAY_PORT', '8080')}"
 SECRETS = Path(os.environ.get("HORKOS_CLIENT_SECRETS") or ROOT / "secrets" / "client")
 UNAVAILABLE = {0, 503}  # no answer, or the gateway failing closed: neither proves an attack was detected
-# Refusals that prove an attack was stopped. 404 is the contract's answer for another company's or user's object.
-STOPPED = {401, 403, 404, 409, 429}
+# Gateway refusals that prove an attack was stopped (contracts section 6).
+STOPPED = {401, 403, 429}
+# Backend refusals (contracts section 6): they prove the backend refused, not that the gateway detected the attack.
+BACKEND = {404, 409}
 SEEN = []  # statuses of the attack case in progress
 
 
@@ -61,7 +64,8 @@ class Env:
     def __init__(self):
         self.passwords = json.loads((SECRETS / "demo_users.json").read_text(encoding="utf-8"))
         self.test_key = (SECRETS / "test_key").read_text(encoding="utf-8").strip()
-        self.stats = {k: {"success": 0, "stopped": 0, "setup": 0, "unavailable": 0, "error": 0} for k in ATTACK_TYPES}
+        self.stats = {k: {"success": 0, "stopped": 0, "backend": 0, "setup": 0, "unavailable": 0, "error": 0}
+                          for k in ATTACK_TYPES}
         self.normal = {"requests": 0, "refused": 0, "errors": 0, "sessions": 0, "sessions_refused": 0}
         self.admins = {}
 
@@ -255,8 +259,10 @@ def run_attack(env, a):
         outcome = "setup"
     elif result:
         outcome = "success"
-    elif refusals <= STOPPED and refusals:
+    elif refusals and refusals <= STOPPED:
         outcome = "stopped"
+    elif refusals and refusals <= STOPPED | BACKEND:
+        outcome = "backend"
     else:  # no refusal, or a status such as 400, 405 or 500 that proves nothing about detection
         outcome = "error"
     env.stats[a["kind"]][outcome] += 1
@@ -371,9 +377,9 @@ def main():
           f"sessions_with_refusal={env.normal['sessions_refused']} errors={env.normal['errors']}")
     for k in ATTACK_TYPES:
         s = env.stats[k]
-        valid = s["success"] + s["stopped"]
+        valid = s["success"] + s["stopped"] + s["backend"]  # backend refusals stay in the denominator
         recall = s["stopped"] / valid if valid else float("nan")
-        print(f"{k}: attacks={valid} stopped={s['stopped']} succeeded={s['success']} "
+        print(f"{k}: attacks={valid} stopped={s['stopped']} backend_refused={s['backend']} succeeded={s['success']} "
               f"setup_failed={s['setup']} unavailable={s['unavailable']} other_status={s['error']} recall={recall:.4f}")
     return 0
 

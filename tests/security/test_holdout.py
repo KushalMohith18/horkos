@@ -83,7 +83,7 @@ def make_env():
     env = REAL_ENV.__new__(REAL_ENV)
     env.passwords = {f"{user}@{company}.test": "stub" for company in ("acme", "globex") for user in ("c1", "c2", "a1")}
     env.test_key = "stub"
-    env.stats = {k: {"success": 0, "stopped": 0, "setup": 0, "unavailable": 0, "error": 0} for k in run.ATTACK_TYPES}
+    env.stats = {k: {"success": 0, "stopped": 0, "backend": 0, "setup": 0, "unavailable": 0, "error": 0} for k in run.ATTACK_TYPES}
     env.normal = {"requests": 0, "refused": 0, "errors": 0, "sessions": 0, "sessions_refused": 0}
     env.admins = {}
     return env
@@ -106,7 +106,7 @@ def test_all_fifty_coupon_attacks_are_judged(monkeypatch):
     env = make_env()
     for a in attacks("coupon"):
         run.run_attack(env, a)
-    assert env.stats["coupon"] == {"success": 0, "stopped": 50, "setup": 0, "unavailable": 0, "error": 0}
+    assert env.stats["coupon"] == {"success": 0, "stopped": 50, "backend": 0, "setup": 0, "unavailable": 0, "error": 0}
 
 
 @pytest.mark.parametrize("status,outcome", [(503, "unavailable"), (0, "unavailable"), (403, "setup")])
@@ -118,8 +118,9 @@ def test_gateway_refusing_everything_after_login_stops_nothing(monkeypatch, kind
     assert env.stats[kind][outcome] == 1 and env.stats[kind]["stopped"] == 0
 
 
-@pytest.mark.parametrize("status,outcome", [(404, "stopped"), (409, "stopped"), (400, "error"), (500, "error")])
-def test_only_contract_refusals_count_as_stopped(monkeypatch, status, outcome):
+@pytest.mark.parametrize("status,outcome", [(401, "stopped"), (403, "stopped"), (429, "stopped"),
+                                             (404, "backend"), (409, "backend"), (400, "error"), (500, "error")])
+def test_only_gateway_refusals_count_as_stopped(monkeypatch, status, outcome):
     # The attacker's own orders work; the victim's order answers with the given status.
     monkeypatch.setattr(run, "call", Stub(lambda m, p, token: status if token and p.startswith("/orders/ord-")
                                           else None))
