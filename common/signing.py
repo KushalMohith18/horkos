@@ -8,6 +8,7 @@ TS_HEADER = "x-horkos-timestamp"
 SIG_HEADER = "x-horkos-signature"
 PAY_TS_HEADER = "x-payment-timestamp"
 PAY_SIG_HEADER = "x-payment-signature"
+GRANT_HEADER = "x-horkos-grant"   # gateway-set JSON statement of a live explicit grant; covered by the gateway MAC
 
 
 def _mac(secret: bytes, message: bytes) -> str:
@@ -26,15 +27,17 @@ def _fresh(ts: str) -> bool:
         return False
 
 
-def gateway_signature(secret: bytes, ts: str, method: str, path: str, query: str, authorization: str, body: bytes) -> str:
-    message = "\n".join([ts, method.upper(), path, query, authorization, hashlib.sha256(body).hexdigest()])
+def gateway_signature(secret: bytes, ts: str, method: str, path: str, query: str, authorization: str, body: bytes,
+                      grant: str = "") -> str:
+    message = "\n".join([ts, method.upper(), path, query, authorization, hashlib.sha256(body).hexdigest(), grant])
     return _mac(secret, message.encode())
 
 
-def verify_gateway(secret: bytes, sig: str, ts: str, method: str, path: str, query: str, authorization: str, body: bytes) -> bool:
+def verify_gateway(secret: bytes, sig: str, ts: str, method: str, path: str, query: str, authorization: str, body: bytes,
+                   grant: str = "") -> bool:
     if not sig or not _fresh(ts):
         return False
-    return _equal(sig, gateway_signature(secret, ts, method, path, query, authorization, body))
+    return _equal(sig, gateway_signature(secret, ts, method, path, query, authorization, body, grant))
 
 
 def webhook_signature(secret: bytes, ts: str, body: bytes) -> str:
