@@ -206,6 +206,19 @@ test.each([
   expect(calls.some((c) => c.startsWith("PATCH"))).toBe(!asks);
 });
 
+test.each([
+  ["a role added", ".form-group input[type=checkbox]:not(:checked)"],
+  ["admin access to any object turned on", ".edit-form > label.check input"],
+])("4: %s asks first", async (_, selector) => {
+  handler = () => ({ version: 1, items: [rule()] });
+  await show(<AccessTable me={admin} />);
+  await click(button("Edit"));
+  await click(host.querySelector<HTMLButtonElement>(selector)!);
+  await click(button("Save"));
+  expect(host.querySelector("dialog")!.open).toBe(true);
+  expect(calls.some((c) => c.startsWith("PATCH"))).toBe(false);
+});
+
 test("4: save sends only the three editable fields and shows the rest read-only", async () => {
   let body: Record<string, unknown> = {};
   vi.stubGlobal("fetch", async (_url: string, init: RequestInit) => {
