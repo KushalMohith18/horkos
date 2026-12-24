@@ -5,7 +5,9 @@ Edits go to the draft; approval copies the draft to the approved version. Every 
 fresh second factor, runs in one transaction on the company's own rows, and is audited. Writes that touch shared
 state (the route table, owner records) are refused for company admins: only the API owner may change them.
 """
+import asyncio
 import json
+import logging
 import re
 from pathlib import Path
 from typing import Literal, Optional
@@ -18,6 +20,8 @@ from admin import drafting
 from admin.auth import User, require_step_up, require_user
 from common import keys, seed
 from common.rules import COMPANY_FIELDS, Rule
+
+log = logging.getLogger("admin.rules")
 
 router = APIRouter()
 DEMO_SPEC = Path(__file__).resolve().parent.parent / "specs" / "demo-openapi.json"
@@ -261,6 +265,35 @@ async def publish(app, company: str, actor: str, action: str, target: str) -> No
             app.state.store.audit(company, actor, f"{action}.failed", target, "publish to the gateway failed")
         raise HTTPException(503, "saved, but the gateway was not updated; the next change publishes it")
     pending.clear()
+
+
+REPAIR_SECONDS = 30  # longest a Redis key lost while the admin runs stays missing (shortcut: poll, not a Redis keyspace event)
+
+
+async def repair(app) -> None:
+    """Republishes when the gateway's keys are missing or an earlier publish failed. Healthy Redis is left alone."""
+    redis = app.state.redis
+    async with app.state.rules_lock:
+        missing = not await redis.exists(keys.routes())
+        for company in seed.COMPANIES:
+            missing = missing or not await redis.exists(keys.rules(company)) \
+                or not await redis.hexists(keys.settings(company), "mode")
+        if not (missing or app.state.pending_publish):
+            return
+        await publish_routes(app)
+        for company in sorted(set(seed.COMPANIES) | app.state.pending_publish):
+            await publish_company(app, company)
+            await _publish_mode(app, company)
+        app.state.pending_publish.clear()
+
+
+async def sweep(app) -> None:
+    while True:
+        await asyncio.sleep(REPAIR_SECONDS)
+        try:
+            await repair(app)
+        except Exception as exc:  # a Redis outage must not end the sweep
+            log.warning("rules.repair_failed error=%s", type(exc).__name__)
 
 
 async def _claim(redis, key: str, company: str, field: str, value: str) -> bool:
