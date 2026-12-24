@@ -7,3 +7,13 @@ services:
       HORKOS_OTP_ACCOUNT_REQUESTS: "100000"
       HORKOS_OTP_IP_REQUESTS: "100000"
       HORKOS_OTP_IP_TRIES: "100000"
+
+  # One-off latency run (NFR-01). Inside the internal network so the demo API is never published.
+  # Gets the signing key only, for the direct baseline. `up` does not start it.
+  latency:
+    profiles: [latency]
+    build: { context: ., dockerfile: gateway/Dockerfile }
+    command: ["python", "traffic/latency.py", "--url", "http://gateway:8000", "--direct-url", "http://demo_api:8000", "--hmac-file", "/run/horkos/gateway_hmac"]
+    volumes: ["./traffic/latency.py:/app/traffic/latency.py:ro", "./secrets/gateway/gateway_hmac:/run/horkos/gateway_hmac:ro"]
+    networks: [internal]
+    security_opt: ["no-new-privileges:true"]

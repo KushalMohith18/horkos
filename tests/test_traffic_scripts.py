@@ -6,6 +6,7 @@ import sys
 
 import httpx
 import pytest
+import yaml
 
 from tests.traffic_stack import Stack
 from traffic import latency, measure, normal, reset, setup
@@ -54,15 +55,17 @@ def measured(world, tmp_path, monkeypatch):
     monkeypatch.setattr(measure, "model_pair",
                         lambda: {"model_off": side, "model_on": {**side, "flagged": True}, "pass": True})
     monkeypatch.setattr(measure, "latency", lambda args: 5.0)
+    monkeypatch.setattr(measure, "modes", lambda: {"acme": "block", "globex": "block"})
+    monkeypatch.setattr(normal, "run", lambda sessions, seed: [False] * sessions)
     monkeypatch.setattr(measure, "RESULTS", tmp_path / "results.json")
     return tmp_path / "results.json"
 
 
-STACK = ["--latency-url", "u", "--latency-direct-url", "d", "--hmac-file", "f"]
+STACK = ["--compose-latency"]
 
 
 def test_measure_writes_the_table_and_results(measured, capsys):
-    assert measure.main(["--normal-sessions", "20", *STACK]) == 0
+    assert measure.main(STACK) == 0
     saved = json.loads(measured.read_text())
     assert saved["false_block_rate"] == 0 and saved["latency_source"] == "stack"
     assert saved["sequence_model"]["pass"] is True
@@ -70,7 +73,7 @@ def test_measure_writes_the_table_and_results(measured, capsys):
 
 
 def test_in_process_latency_never_passes_the_gate(measured):
-    assert measure.main(["--normal-sessions", "20"]) == 1
+    assert measure.main([]) == 1
     assert json.loads(measured.read_text())["latency_source"] == "in_process"
 
 
@@ -81,8 +84,59 @@ def test_latency_with_failed_requests_is_not_measured(monkeypatch, code, p99):
         return code
 
     monkeypatch.setattr(latency, "main", fake)
-    args = argparse.Namespace(latency_url=None)
+    args = argparse.Namespace(compose_latency=False)
     assert measure.latency(args) == p99
+
+
+@pytest.mark.parametrize("found", [{"acme": "block", "globex": "alert"}, None])
+def test_nothing_passes_unless_block_mode_is_verified(measured, monkeypatch, capsys, found):
+    def modes():
+        if found is None:
+            raise RuntimeError("no settings endpoint")
+        return found
+
+    monkeypatch.setattr(measure, "modes", modes)
+    assert measure.main(STACK) == 1
+    line = next(x for x in capsys.readouterr().out.splitlines() if x.startswith("false-block"))
+    assert line.endswith("FAIL")
+
+
+def test_modes_reads_each_company_from_the_admin_api():
+    class Api:
+        def dashboard(self, username):
+            def handle(request):
+                assert request.url.path == "/settings"
+                return httpx.Response(200, json={"mode": username.split("-")[0], "all_approved": True})
+
+            return httpx.Client(transport=httpx.MockTransport(handle), base_url="http://admin")
+
+    assert measure.modes(Api()) == {"acme": "acme", "globex": "globex"}
+
+
+def test_a_small_normal_set_cannot_pass(measured):
+    assert measure.main(["--normal-sessions", "1999", *STACK]) == 1
+
+
+@pytest.mark.parametrize("code,p99", [(0, 3.0), (1, None)])
+def test_compose_latency_runs_inside_the_stack(monkeypatch, code, p99):
+    def fake(command, **kwargs):
+        assert command == measure.COMPOSE_LATENCY
+        return subprocess.CompletedProcess(command, code, stdout="added overhead: p50=1.00 ms p99=3.00 ms\n")
+
+    monkeypatch.setattr(subprocess, "run", fake)
+    assert measure.latency(argparse.Namespace(compose_latency=True)) == p99
+
+
+def test_latency_container_stays_internal_and_gets_only_the_signing_key():
+    service = yaml.safe_load((measure.ROOT / "docker-compose.measure.yml").read_text())["services"]["latency"]
+    assert service["networks"] == ["internal"] and "ports" not in service and service["profiles"] == ["latency"]
+    assert [v for v in service["volumes"] if "secrets" in v] == [
+        "./secrets/gateway/gateway_hmac:/run/horkos/gateway_hmac:ro"]
+
+
+def test_latency_script_loads_without_test_only_packages():
+    code = "import sys; sys.modules['fakeredis'] = sys.modules['demo_api'] = None; import traffic.latency"
+    subprocess.run([sys.executable, "-c", code], cwd=measure.ROOT, check=True)
 
 
 def test_measure_reports_steps_that_cannot_run_and_fails(measured, monkeypatch):
