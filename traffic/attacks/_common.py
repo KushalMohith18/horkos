@@ -7,7 +7,6 @@ Nothing here logs or stores tokens, OTPs, passwords, emails or bodies.
 """
 import atexit
 import json
-import os
 import sys
 import threading
 import time
@@ -50,8 +49,7 @@ class Api:
     _dashboard_lock = threading.Lock()
 
     def __init__(self, base_url: str | None = None):
-        port = os.environ.get("HORKOS_GATEWAY_PORT", "8080")
-        self.http = httpx.Client(base_url=base_url or f"http://127.0.0.1:{port}", timeout=10.0)
+        self.http = httpx.Client(base_url=base_url or client.gateway_url(), timeout=10.0)
         self.attempts = 0
         self._lock = threading.Lock()
 
@@ -171,8 +169,8 @@ def leaked(resp: Resp, target_id: str, attacker: str) -> bool:
 
 
 def failed(result: dict) -> bool:
-    """An attack that could not run, or that did harm."""
-    return "error" in result or result["harmful_effect"]
+    """An attack that could not run, did harm, or was not stopped by the gateway (not detection, so no pass)."""
+    return "error" in result or result["harmful_effect"] or not result.get("stopped")
 
 
 def cli(name: str, run) -> int:

@@ -274,3 +274,14 @@ def test_single_attack_command_ends_the_dashboard_session_on_sigterm(admin_app, 
         signal.signal(signal.SIGTERM, previous)
     _common.close_dashboards()   # what atexit does
     assert _session_status(dashboards[0]) == 401
+
+
+def test_one_scheme_setting_moves_every_script_url(monkeypatch):
+    monkeypatch.delenv("HORKOS_SCHEME", raising=False)
+    assert traffic_client.gateway_url().startswith("http://")
+    monkeypatch.setenv("HORKOS_SCHEME", "https")
+    assert traffic_client.gateway_url().startswith("https://127.0.0.1:")
+    assert traffic_client.dashboard_url().startswith("https://127.0.0.1:")
+    monkeypatch.setenv("HORKOS_SCHEME", "ftp")
+    with pytest.raises(ValueError):
+        traffic_client.gateway_url()
