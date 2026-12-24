@@ -4,6 +4,8 @@ Never prints or stores tokens, OTP codes, passwords, emails or bodies. Errors na
 """
 import json
 import os
+import signal
+import sys
 from pathlib import Path
 
 import httpx
@@ -84,17 +86,42 @@ def session_cookie(response: httpx.Response) -> str:
     raise ApiError("dashboard session cookie missing", response.status_code)
 
 
+class DashboardClient(httpx.Client):
+    """Ends its server session on close or at the end of a `with` block, instead of leaving it valid for hours."""
+
+    def _logout(self) -> None:
+        if self.is_closed:
+            return
+        try:   # best effort: a failed logout must not hide the error or result of the run
+            check(self.post("/auth/logout"), "POST /auth/logout")
+        except (ApiError, httpx.HTTPError) as error:
+            print(f"warning: dashboard session not ended ({type(error).__name__})", file=sys.stderr)
+
+    def close(self) -> None:
+        self._logout()
+        super().close()
+
+    def __exit__(self, *exc) -> None:   # httpx does not route __exit__ through close()
+        self._logout()
+        super().__exit__(*exc)
+
+
+def end_sessions_on_term() -> None:
+    """A default SIGTERM skips `with` exits and atexit, so dashboard sessions would stay valid until expiry.
+    Raising SystemExit runs them. SIGKILL cannot be caught: that case relies on the session expiry."""
+    signal.signal(signal.SIGTERM, lambda signum, frame: sys.exit(128 + signum))
+
+
 def dashboard_login(username: str) -> httpx.Client:
     """Client for the admin API (/admin/v1) with the session cookie and CSRF header set. Use as a context manager."""
     account = next((a for a in json.loads(_secret("dashboard_users.json")) if a["username"] == username), None)
     if account is None:
         raise ValueError("no dashboard account with this username")
-    client = httpx.Client(base_url=f"{dashboard_url()}/admin/v1", timeout=TIMEOUT)
-    try:
-        response = client.post("/auth/login", json={"username": username, "password": account["password"]})
+    base_url = f"{dashboard_url()}/admin/v1"
+    # Login runs on its own client, so the returned one is unopened and works in a `with` block.
+    with httpx.Client(base_url=base_url, timeout=TIMEOUT) as login:
+        response = login.post("/auth/login", json={"username": username, "password": account["password"]})
         body = check(response, "POST /auth/login")
-        client.headers.update({"Cookie": session_cookie(response), "X-CSRF-Token": body["csrf_token"]})
-    except Exception:
-        client.close()
-        raise
-    return client
+        cookie = session_cookie(response)
+    return DashboardClient(base_url=base_url, timeout=TIMEOUT,
+                           headers={"Cookie": cookie, "X-CSRF-Token": body["csrf_token"]})

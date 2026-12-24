@@ -11,7 +11,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from common.seed import COMPANIES, ownership_import  # noqa: E402
-from traffic.client import check, dashboard_login  # noqa: E402
+from traffic.client import check, dashboard_login, end_sessions_on_term  # noqa: E402
 
 
 def setup(mode: str) -> None:
@@ -40,7 +40,9 @@ def setup(mode: str) -> None:
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--mode", choices=("alert", "block"), default="alert")
-    setup(parser.parse_args().mode)
+    mode = parser.parse_args().mode
+    end_sessions_on_term()
+    setup(mode)
 
 
 if __name__ == "__main__":
