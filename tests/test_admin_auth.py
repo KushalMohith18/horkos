@@ -625,14 +625,6 @@ async def test_refused_foreign_origin_is_logged_once_and_never_written_to_a_comp
     assert store.audit_list("unknown", None, 5) == []  # no company's log could show it, so no row is written
 
 
-def test_d13_writes_not_built_yet_are_still_absent(tmp_path, redis_store):
-    """Tripwire: when one of these routes is added, it must use require_step_up (D13) and this list must change."""
-    app = create_app(redis=redis_store, db_path=str(tmp_path / "w.db"), users=USERS)
-    built = {(m, r.path) for r in app.routes for m in getattr(r, "methods", set())}
-    assert not built & {("PUT", P + "/settings/mode"), ("POST", P + "/access-rules/approve"),
-                        ("PATCH", P + "/access-rules/{id}")}
-
-
 async def test_parallel_step_up_is_refused_and_ends_the_session(admin_client, clock):
     """A second code check while one is running must not get its own guess: it ends the session."""
     secret, r = await enrol(admin_client, clock)

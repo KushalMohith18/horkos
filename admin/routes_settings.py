@@ -1,0 +1,52 @@
+"""GET /settings and PUT /settings/mode (contracts.md section 11). Company comes only from the session."""
+import json
+from typing import Literal
+
+from fastapi import APIRouter, Depends, HTTPException, Request
+from pydantic import BaseModel
+
+from admin.auth import User, require_admin, require_step_up, require_user
+from admin.routes_rules import all_approved
+from admin.routes_timeline import _change
+from common import keys
+
+router = APIRouter()
+
+
+class ModeBody(BaseModel):
+    mode: Literal["alert", "block"]
+
+
+async def _mode(redis, company: str) -> str:
+    return await redis.hget(keys.settings(company), "mode") or "alert"
+
+
+async def _all_approved(app, company: str) -> bool:
+    """Every published rule is approved and no row waits for approval. Nothing published means not approved."""
+    raw = await app.state.redis.get(keys.rules(company))
+    rows = json.loads(raw) if raw else []
+    return bool(rows) and all(row.get("approved") is True for row in rows) and all_approved(app.state.store, company)
+
+
+@router.get("/settings")
+async def get_settings(request: Request, user: User = Depends(require_user)):
+    redis = request.app.state.redis
+    return {"mode": await _mode(redis, user.company), "all_approved": await _all_approved(request.app, user.company)}
+
+
+@router.put("/settings/mode")
+async def put_mode(body: ModeBody, request: Request, user: User = Depends(require_admin),
+                   _: User = Depends(require_step_up)):
+    redis, company = request.app.state.redis, user.company
+    if body.mode == "block" and not await _all_approved(request.app, company):
+        raise HTTPException(409, "every access row must be approved before block mode")
+
+    async def apply():
+        await redis.hset(keys.settings(company), "mode", body.mode)
+        await redis.hincrby(keys.settings(company), "config_version", 1)
+        if body.mode == "block":  # alert-mode consequences must not outlive alert mode
+            async for key in redis.scan_iter(match=f"h:{company}:shadow:*", count=500):
+                await redis.delete(key)
+
+    await _change(request, user, "settings.mode", "settings:mode", body.mode, redis_op=apply)
+    return {"mode": body.mode, "all_approved": await _all_approved(request.app, company)}
