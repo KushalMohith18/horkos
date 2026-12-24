@@ -115,7 +115,7 @@ SEQUENCE_UNUSUAL, SEQUENCE_LOOP, CHECK_FAILED.
 | h:api:demo:chal:{challenge_id} | account digest, 10 min |
 | h:api:demo:pay_company:{payment_id} | company |
 | h:api:demo:otp:{account,challenge,ip,resend}:{digest} | counters |
-| h:{company}:settings | hash mode (alert default, block), config_version |
+| h:{company}:settings | hash mode (alert or block; the publisher starts it at alert), config_version |
 | h:{company}:rules, model | JSON |
 | h:{company}:rev:{sid or jti}, lock:{user} | revocations and locks, with expiry |
 | h:{company}:rev:{session_ref} | written by risk and admin; the revocation check matches it, so it must match `session_ref(sid)` |
@@ -152,7 +152,8 @@ Never stored: tokens, OTPs, passwords, emails, bodies, raw paths.
 - Field ownership when a company row is merged onto the route row (`gateway/app.py` `load_company`):
   - From the company row: `roles`, `admin_any_object`, `approved`, and `rate_limit_per_min` (capped at the route value, never above it).
   - From the route row, always: `public`, `flow`, `object_refs`, `creates`, `sensitivity`, `prev_step`, `operation`, `method`, `path`.
-  - A missing company row, or one with `approved: false`, refuses a non-public operation with `RULE_NOT_APPROVED`: 403 in block mode, `would_block` in alert mode, where the remaining checks still run on the route row (owners are checked and recorded). A row whose `operation` differs counts as missing. Public operations use the route row.
+  - A missing company row, or one with `approved: false`, refuses a non-public operation with `RULE_NOT_APPROVED`: 403 in block mode, `would_block` in alert mode, where the remaining checks still run on the route row (owners are checked and recorded). A row whose `operation` differs counts as missing. Public operations use the route row. A missing row means the company table exists without it; a missing table is the next point.
+  - Missing data is never a default. No route table key, no `mode` of `alert` or `block` in the company settings, or no company rules key refuses a protected request with `CHECK_FAILED` 503 in every mode, and it is not forwarded. An empty list is a published table. A safe public read (public `public_read` GET with no object ref) still passes, flagged, while a route table is available. The admin service must publish the route table, every company's rules and mode before the gateway can serve signed-in requests.
   - The company-editable list is `common.rules.COMPANY_FIELDS`. A company row may widen `roles` and `admin_any_object` for its own company only, so every write to it is company admin only and audited.
   - Learning: a `would_block` event whose only reason is `RULE_NOT_APPROVED` passed every other check, so it counts as clean.
 
