@@ -3,9 +3,8 @@
 Redis: keys.history(company, user) keeps the user's last 30 steps, keys.seq(company, user, sid) the session's steps.
 A step is "op|2xx" once finished. While in flight it is "op|pending|<request_id>": scoring ignores it, the loop
 count includes it, so parallel requests see each other.
-Over the model's loop limit is flagged; a sensitive operation is blocked only over LOOP_BLOCK_FACTOR times the limit
-(the limit is a 99th percentile, so some normal sessions pass it).
-Withheld or not forwarded calls are removed, so they never count as normal history.
+Over the model's loop limit is flagged. The model never blocks, revokes or sets high severity: every result is a flag
+(advisory only). Withheld or not forwarded calls are removed, so they never count as normal history.
 """
 import functools
 import json
@@ -19,7 +18,6 @@ STATE = "sequence"
 TTL = 86400
 HISTORY_LEN = 30
 SESSION_LEN = 200
-LOOP_BLOCK_FACTOR = 2
 AFTER_LAST = True  # after() must see the final decision, including a response withheld by another check
 
 
@@ -73,20 +71,15 @@ async def check(ctx: Ctx) -> Result:
     ctx.snapshot.unusual_step = _op(history[unusual]) if unusual is not None else None
     ctx.snapshot.expected_next = _op(expected) if expected else None
 
-    sensitive = ctx.rule.sensitivity == "sensitive"
-    reasons, block = [], False
+    reasons = []
     if score > model["low"]:
         reasons.append(Reason.SEQUENCE_UNUSUAL)
-        block = block or (score > model["high"] and sensitive)
     limit = model.get("loop", {}).get(op)
     count = sum(1 for e in session if _op(e) == op)  # finished and in flight, this request included
     if limit is not None and count > limit:
         reasons.append(Reason.SEQUENCE_LOOP)
-        block = block or (sensitive and count > LOOP_BLOCK_FACTOR * limit)
     if not reasons:
         return Result.ok()
-    if block:
-        return Result(action="block", reasons=reasons, severity="high")
     return Result(action="flag", reasons=reasons)
 
 
