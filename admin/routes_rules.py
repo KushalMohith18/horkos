@@ -280,6 +280,7 @@ async def repair(app) -> None:
                 or not await redis.hexists(keys.settings(company), "mode")
         if not (missing or app.state.pending_publish):
             return
+        await _seed_owners(redis)  # as at startup: without them the demo records are refused to their owners
         await publish_routes(app)
         for company in sorted(set(seed.COMPANIES) | app.state.pending_publish):
             await publish_company(app, company)
