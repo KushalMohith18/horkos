@@ -261,6 +261,8 @@ async def step_up(body: Code, request: Request, user: User = Depends(require_use
     redis, store = request.app.state.redis, request.app.state.store
     if not await _check_code(request, user.username, body):
         store.audit(user.company, user.username, "auth.step_up_failed", f"user:{user.username}", "")
+        # One guess per session: a holder of a stolen session cannot keep trying the second factor.
+        await delete_session(redis, request.cookies[COOKIE])
         raise HTTPException(401, "code is wrong")
     await set_mfa_at(request)
     store.audit(user.company, user.username, "auth.step_up", f"user:{user.username}", "")

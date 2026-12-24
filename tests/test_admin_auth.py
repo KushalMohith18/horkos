@@ -572,3 +572,56 @@ async def test_secrets_and_codes_are_never_logged(admin_client, clock, caplog):
     assert (await login(admin_client, "acme-admin", "wrong-password-1")).status_code == 401
     for value in (secret, recovery, PW["acme-admin"], "wrong-password-1", SETUP["acme-admin"]):
         assert value not in caplog.text
+
+
+async def test_poll_does_not_undo_a_step_up_made_while_it_was_reading(admin_client, clock, redis_store, monkeypatch):
+    secret, r = await enrol(admin_client, clock)
+    csrf = {"X-CSRF-Token": r.json()["csrf_token"]}
+    clock.now += mfa.FRESH_SECONDS + 1  # the step-up is now needed
+    real_get, armed = redis_store.get, [True]
+
+    async def get_then_step_up(key, *args, **kwargs):
+        value = await real_get(key, *args, **kwargs)
+        if armed[0] and key.startswith("h:admin:sess:"):  # the poll has read the old record; a step-up lands now
+            armed[0] = False
+            clock.now += mfa.STEP
+            assert (await admin_client.post(P + "/auth/step-up", json={"code": _code(secret, clock)},
+                                            headers=csrf)).status_code == 204
+        return value
+
+    monkeypatch.setattr(redis_store, "get", get_then_step_up)
+    assert (await admin_client.get(P + "/auth/me")).status_code == 200
+    assert (await admin_client.post(P + "/_test_sensitive", headers=csrf)).status_code == 200
+
+
+async def test_wrong_step_up_code_ends_the_session(admin_client, clock):
+    _, r = await enrol(admin_client, clock)
+    csrf = {"X-CSRF-Token": r.json()["csrf_token"]}
+    clock.now += mfa.FRESH_SECONDS + 1
+    assert (await admin_client.post(P + "/auth/step-up", json={"code": "000000"}, headers=csrf)).status_code == 401
+    assert (await admin_client.get(P + "/auth/me")).status_code == 401  # one guess per session
+    assert "auth.step_up_failed" in actions(admin_client)
+
+
+async def test_wrong_recovery_code_for_step_up_also_ends_the_session(admin_client, clock):
+    _, r = await enrol(admin_client, clock)
+    csrf = {"X-CSRF-Token": r.json()["csrf_token"]}
+    bad = {"recovery_code": "aaaaa-bbbbb"}
+    assert (await admin_client.post(P + "/auth/step-up", json=bad, headers=csrf)).status_code == 401
+    assert (await admin_client.get(P + "/auth/me")).status_code == 401
+
+
+async def test_refused_foreign_origin_is_audited(admin_client):
+    r = await admin_client.post(P + "/auth/login", json={"username": "acme-admin", "password": "pw-admin-1"},
+                                headers={"Origin": "https://evil.test"})
+    assert r.status_code == 403
+    rows = admin_client._transport.app.state.store.audit_list("unknown", None, 5)
+    assert [(row["action"], row["target"]) for row in rows] == [("auth.origin_refused", f"path:{P}/auth/login")]
+
+
+def test_d13_writes_not_built_yet_are_still_absent(tmp_path, redis_store):
+    """Tripwire: when one of these routes is added, it must use require_step_up (D13) and this list must change."""
+    app = create_app(redis=redis_store, db_path=str(tmp_path / "w.db"), users=USERS)
+    built = {(m, r.path) for r in app.routes for m in getattr(r, "methods", set())}
+    assert not built & {("PUT", P + "/settings/mode"), ("POST", P + "/access-rules/approve"),
+                        ("PATCH", P + "/access-rules/{id}")}

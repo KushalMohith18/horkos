@@ -15,6 +15,7 @@ from typing import Optional
 
 from argon2 import PasswordHasher
 from fastapi import Depends, HTTPException, Request
+from redis.exceptions import WatchError
 
 from admin import accounts, mfa
 from common import config, keys
@@ -119,6 +120,31 @@ def _current(request: Request, record: dict) -> bool:
         and accounts.get(request.app.state.store, record["username"])["version"] == record["acct_version"]
 
 
+async def _update_session(redis, token: str, **fields) -> Optional[dict]:
+    """Sets only `fields` on the stored record. Returns None if the session is gone (logged out, voided).
+
+    Watches the key and retries on a clash, so a request that read the record before another request changed
+    a field (for example a step-up) cannot write the old value back.
+    """
+    key = _key(token)
+    async with redis.pipeline() as pipe:
+        while True:
+            try:
+                await pipe.watch(key)
+                raw = await pipe.get(key)
+                if not raw:
+                    await pipe.unwatch()
+                    return None
+                record = json.loads(raw)
+                record.update(fields)
+                pipe.multi()
+                pipe.set(key, json.dumps(record), keepttl=True)  # the key exists: never revives a logged-out session
+                await pipe.execute()
+                return record
+            except WatchError:
+                continue
+
+
 async def load_session(request: Request) -> dict:
     token = request.cookies.get(COOKIE)
     redis = request.app.state.redis
@@ -131,19 +157,20 @@ async def load_session(request: Request) -> dict:
         await delete_session(redis, token)
         raise HTTPException(401, "unauthorized")
     # The dashboard polls, so it marks reads made with nobody at the screen. The header can only shorten a session.
-    if "x-horkos-idle" not in request.headers:
-        record["last_seen"] = now
-    await redis.set(_key(token), json.dumps(record), keepttl=True, xx=True)  # xx: never revive a logged-out session
-    request.state.session = record
-    return record
+    fields = {} if "x-horkos-idle" in request.headers else {"last_seen": now}
+    stored = await _update_session(redis, token, **fields)
+    if stored is None:
+        raise HTTPException(401, "unauthorized")
+    request.state.session = stored
+    return stored
 
 
 async def set_mfa_at(request: Request) -> None:
     """Called after a fresh code passed on an existing session (step-up)."""
-    token = request.cookies[COOKIE]
-    record = request.state.session
-    record["mfa_at"] = int(time.time())
-    await request.app.state.redis.set(_key(token), json.dumps(record), keepttl=True, xx=True)
+    stored = await _update_session(request.app.state.redis, request.cookies[COOKIE], mfa_at=int(time.time()))
+    if stored is None:
+        raise HTTPException(401, "unauthorized")
+    request.state.session = stored
 
 
 async def require_user(request: Request) -> User:

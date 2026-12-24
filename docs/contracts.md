@@ -166,7 +166,7 @@ role changes. Pending sign-in cookie `__Host-horkos_pending` (5 min, valid only 
 Password, setup code, TOTP secret (encrypted) and session version are kept in the admin database, never in Redis.
 Operator reset: `python -m admin.reset_account <username>` forces a new password and a new second factor.
 Every response carries `Cache-Control: no-store` and HSTS. A write whose `Origin` host differs from `Host` is 403
-(extra CSRF layer only). Limits, per username and client address with a higher ceiling per username: password 5 and 30
+(extra CSRF layer only) and audited under company `unknown`. Limits, per username and client address with a higher ceiling per username: password 5 and 30
 a minute (and 30 a minute per address); wrong codes 10 and 30 in 15 min. The first refusal of a window and every
 refused step-up are audited.
 Writes need header `X-CSRF-Token`. Password alone gives no data access: a session needs a second factor. Company and role come only from the server session; a foreign ID is 404; viewer write is 403;
@@ -179,7 +179,7 @@ no session is 401. Times are unix seconds. Errors: {error}.
 | POST /auth/mfa/enroll | pending, after the password change -> {secret, otpauth_uri} (secret shown once) |
 | POST /auth/mfa/enroll/confirm | {code} -> {username,company,role,csrf_token,recovery_codes} (10 codes, shown once); session cookie |
 | POST /auth/mfa/verify | {code} or {recovery_code} -> {username,company,role,csrf_token}; session cookie. 5 wrong = sign-in dropped |
-| POST /auth/step-up | {code} or {recovery_code} -> 204; sets fresh mfa time (5 min). Every write listed in decision D13 uses `require_step_up` (403 "fresh code required"); a test fails for a new admin write that neither uses it nor is listed as exempt |
+| POST /auth/step-up | {code} or {recovery_code} -> 204; sets fresh mfa time (5 min). A wrong code is 401 and ends the session. Every write listed in decision D13 uses `require_step_up` (403 "fresh code required"); a test fails for a new admin write that neither uses it nor is listed as exempt |
 | POST /auth/logout; GET /auth/me | 204; same body as verify |
 | GET /summary?minutes=60 | {mode, learning, totals:{allow,flag,would_block,block,revoke}, open_incidents} |
 | GET /timeline?minutes=60&bucket=10 | {buckets:[{ts,allow,flag,would_block,block,revoke}]} |

@@ -68,6 +68,8 @@ def create_app(redis=None, db_path=None, users=None) -> FastAPI:
         origin = request.headers.get("origin")
         if request.method not in ("GET", "HEAD", "OPTIONS") and origin is not None \
                 and urlsplit(origin).netloc != request.headers.get("host"):
+            # No actor is known here, so the row goes under "unknown", which no company's log shows.
+            request.app.state.store.audit("unknown", "unknown", "auth.origin_refused", f"path:{request.url.path}", "")
             response = JSONResponse({"error": "origin not allowed"}, status_code=403)
         else:
             response = await call_next(request)
