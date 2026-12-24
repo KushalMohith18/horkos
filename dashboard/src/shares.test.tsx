@@ -143,11 +143,40 @@ test("the user column is labelled as a user ID, since the list has no email", as
   expect(host.querySelectorAll("th")[1].textContent).toBe("User ID");
 });
 
-test("a share that has already expired is not listed", async () => {
+test("a share past its expiry is labelled and can still be withdrawn", async () => {
   handler = () => json({ items: [share({ expires_at: 1 })] });
   await render();
-  expect(host.querySelector("table")).toBeNull();
-  expect(host.textContent).toContain("Nothing is shared.");
+  expect(host.querySelector("tbody")?.textContent).toContain("(expired)");
+  expect(host.querySelector<HTMLButtonElement>("tbody button")?.disabled).toBe(false);
+});
+
+test("a gateway timeout on create is an unknown outcome, not a refusal", async () => {
+  handler = (method) => (method === "POST" ? new Response("<html>504</html>", { status: 504 }) : json({ items: [] }));
+  await render();
+  fill({ "Record ID": "o-1", "Grantee email": "a@example.com", Expires: "2027-06-01T10:00", Reason: "support ticket" });
+  await act(async () => host.querySelector("form")!.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true })));
+  await settle();
+  expect(host.textContent).toContain("No answer from the server");
+  expect(calls[calls.length - 1].method).toBe("GET");
+});
+
+test("focus moves to the heading when a withdraw finds the share already gone", async () => {
+  let gone = false;
+  handler = (method) => {
+    if (method === "DELETE") {
+      gone = true;
+      return json({ error: "not found" }, 404);
+    }
+    return json({ items: gone ? [] : [share()] });
+  };
+  await render();
+  await act(async () => host.querySelector<HTMLButtonElement>('button[aria-label^="Withdraw order o-42"]')!.click());
+  await settle();
+  const confirm = [...host.querySelectorAll("button")].find((b) => b.textContent === "Withdraw" && !b.getAttribute("aria-label"))!;
+  await act(async () => confirm.click());
+  await settle();
+  expect(host.textContent).toContain("This share no longer exists.");
+  expect(document.activeElement?.id).toBe("shares-title");
 });
 
 test("a create that got no answer does not claim it failed, and reloads the list", async () => {

@@ -20,9 +20,10 @@ interface ShareList {
 const RECORD_TYPES = ['order'];
 const LEVEL_LABEL: Record<ShareLevel, string> = { read: 'Read', update: 'Read and update' };
 const NOT_FOUND = 'No such record or user in your company.';
-// No response means the write may have gone through; the list is reloaded so the admin can see which.
+// No response (or a proxy 502/504) means the write may have gone through; the list is reloaded so the admin can see which.
 const UNKNOWN_OUTCOME = 'No answer from the server. The change may have gone through: check the list before you retry.';
 const MAX_REASON = 200;
+const unknownOutcome = (e: unknown) => !(e instanceof ApiError) || e.status === 502 || e.status === 504;
 
 // A viewer gets 403 from GET /shares; that is shown as a refusal, not as a load error.
 const FORBIDDEN = 'forbidden';
@@ -49,14 +50,15 @@ export default function Shares({ me }: { me: Me }) {
   const formId = useId();
 
   const forbidden = data === FORBIDDEN;
-  // shortcut: expiry is checked on render only, so a row lapses on the next render, not at the exact second; add a timer if the page must update itself.
+  // Expired rows are labelled, never hidden: a wrong browser clock must not take away Withdraw.
+  // shortcut: checked on render only; add a timer if the label must appear at the exact second.
   const now = Date.now() / 1000;
-  const items = data && data !== FORBIDDEN ? data.items.filter((s) => s.expires_at > now) : [];
+  const items = data && data !== FORBIDDEN ? data.items : [];
 
   // A withdrawn row takes the focused button with it; give keyboard users a place to continue from.
   useEffect(() => {
-    if (notice && document.activeElement === document.body) document.getElementById('shares-title')?.focus();
-  }, [notice, data]);
+    if ((notice || actionError) && document.activeElement === document.body) document.getElementById('shares-title')?.focus();
+  }, [notice, actionError, data]);
 
   async function create(ev: FormEvent) {
     ev.preventDefault();
@@ -92,7 +94,7 @@ export default function Shares({ me }: { me: Me }) {
       // The input stays so the admin can correct it.
       if (isAdminRefusal(e)) setFormError(ADMIN_REQUIRED);
       else if (e instanceof ApiError && e.status === 404) setFormError(NOT_FOUND);
-      else if (e instanceof ApiError) setFormError(`Not saved: ${messageOf(e)}`);
+      else if (!unknownOutcome(e)) setFormError(`Not saved: ${messageOf(e)}`);
       else {
         setFormError(UNKNOWN_OUTCOME);
         reload();
@@ -117,7 +119,7 @@ export default function Shares({ me }: { me: Me }) {
       if (e instanceof ApiError && e.status === 404) {
         setActionError('This share no longer exists.');
         reload();
-      } else if (e instanceof ApiError) {
+      } else if (!unknownOutcome(e)) {
         setActionError(isAdminRefusal(e) ? ADMIN_REQUIRED : `Not saved: ${messageOf(e)}`);
       } else {
         setActionError(UNKNOWN_OUTCOME);
@@ -162,7 +164,10 @@ export default function Shares({ me }: { me: Me }) {
                   <td className="mono">{s.type} {s.record_id}</td>
                   <td className="mono">{s.user_id}</td>
                   <td>{LEVEL_LABEL[s.level]}</td>
-                  <td><Time ts={s.expires_at} /></td>
+                  <td>
+                    <Time ts={s.expires_at} />
+                    {s.expires_at <= now && ' (expired)'}
+                  </td>
                   <td>
                     <button
                       type="button"
