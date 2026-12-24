@@ -126,7 +126,11 @@ SEQUENCE_UNUSUAL, SEQUENCE_LOOP, CHECK_FAILED.
 | h:{company}:coupon:{code digest}:{user} | reserved or committed |
 | h:{company}:shadow:... | alert-mode consequences (`keys.shadow`) |
 | h:admin:sess:{token hash} | dashboard session, 8 h, void after an admin restart |
-| h:admin:login:{user or ip}:{digest} | login attempts per minute |
+| h:admin:login:{user, ip or mfa}:{digest} | login attempts per minute; `mfa` counts wrong codes for 15 min |
+| h:admin:pending:{token hash} | sign-in waiting for its second factor, 5 min |
+| h:admin:mfa:{digest of username} | TOTP secret (Fernet, key file `admin_mfa_key`), last used step, recovery code hashes |
+| h:admin:mfa_used:{user digest}:{code digest} | spent TOTP step (2 min) or recovery code (kept) |
+| h:admin:acct_ver:{digest of username} | session version; a session stores the value it was created with |
 | h:events | stream, field `e` = event JSON; the admin writer trims what it has stored |
 
 ## 9. Event record (`common/events.py`)
@@ -151,14 +155,19 @@ Never stored: tokens, OTPs, passwords, emails, bodies, raw paths.
 - Object types: user, order, invoice, account, card, payment.
 
 ## 11. Admin API, `/admin/v1` (port 8081, same origin as dashboard, no CORS)
-Cookie `horkos_session` (HttpOnly, Secure, SameSite=Strict; browsers accept Secure on localhost). Writes need
-header `X-CSRF-Token`. Company and role come only from the server session; a foreign ID is 404; viewer write is 403;
+Cookie `__Host-horkos_session` (HttpOnly, Secure, Path=/, SameSite=Strict; 8 h absolute, 30 min idle, void after
+a `session version` bump). Pending sign-in cookie `__Host-horkos_pending` (5 min, valid only on the MFA endpoints).
+Writes need header `X-CSRF-Token`. Password alone gives no data access: a session needs a second factor. Company and role come only from the server session; a foreign ID is 404; viewer write is 403;
 no session is 401. Times are unix seconds. Errors: {error}.
 
 | Endpoint | Request -> response |
 |---|---|
-| POST /auth/login | {username,password} -> {username,company,role:"admin"/"viewer",csrf_token} (rate limited) |
-| POST /auth/logout; GET /auth/me | 204; same body as login |
+| POST /auth/login | {username,password} -> 202 {next:"enroll"/"verify"} + pending cookie (rate limited) |
+| POST /auth/mfa/enroll | pending, first sign-in -> {secret, otpauth_uri} (secret shown once) |
+| POST /auth/mfa/enroll/confirm | {code} -> {username,company,role,csrf_token,recovery_codes} (10 codes, shown once); session cookie |
+| POST /auth/mfa/verify | {code} or {recovery_code} -> {username,company,role,csrf_token}; session cookie. 5 wrong = sign-in dropped; 10 wrong per account = locked 15 min |
+| POST /auth/step-up | {code} or {recovery_code} -> 204; sets fresh mfa time (5 min). Needed for mode change, rule approval and unblock (`require_step_up`) |
+| POST /auth/logout; GET /auth/me | 204; same body as verify |
 | GET /summary?minutes=60 | {mode, learning, totals:{allow,flag,would_block,block,revoke}, open_incidents} |
 | GET /timeline?minutes=60&bucket=10 | {buckets:[{ts,allow,flag,would_block,block,revoke}]} |
 | GET /events?decision=&user=&before=&limit=50 | {items:[{id,ts,user_id,role,operation,decision,reasons,status,count}], next}; `next` is an opaque string, pass it back as `before` |
