@@ -91,11 +91,11 @@ async def test_missing_token_on_protected_route_is_refused_and_not_forwarded(gat
     assert app.state.hits == []
 
 
-async def test_app_failure_gives_503_with_no_details(gate, redis):
+async def test_app_failure_gives_upstream_500_with_no_details(gate, redis):
     gw, _ = gate
     status, body, _ = await call(gw, "/boom")
-    assert status == 503
-    assert b"app failed" not in body and b"Traceback" not in body
+    assert status == 500
+    assert b"app failed" not in body and b"Traceback" not in body and b"RuntimeError" not in body
 
 
 async def test_duplicate_header_is_refused_with_400_and_recorded(gate, redis):

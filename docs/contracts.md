@@ -235,7 +235,8 @@ The app is called only on a forward. Identity comes only from the verified beare
 | Duplicate request header | 400 `{"error":"duplicate header"}` | decision, status 400, BAD_REQUEST, mode block |
 | Path with `%`, `\`, `//`, `/./`, `/../` (decoded path) | 400 `{"error":"bad path"}` | decision, status 400, BAD_REQUEST, mode block |
 | `#` in the raw query | 400 `{"error":"bad query"}` | decision, status 400, BAD_REQUEST, mode block |
-| Gateway or app raises | 503 `{"error":"unavailable"}` | decision, status 503, CHECK_FAILED, mode block |
+| App raises before its response starts | upstream 500 with no detail (the gateway's after-checks run on it) | gateway decision and outcome |
+| App raises after its response started, or gateway raises (no answer) | 503 `{"error":"unavailable"}` | decision, status 503, CHECK_FAILED, mode block |
 | websocket | close code 1008, nothing forwarded | none |
 | Other ASGI scope types | RuntimeError (fail closed) | none |
 

@@ -67,11 +67,12 @@ async def put_mode(body: ModeBody, request: Request, user: User = Depends(requir
                 raise
         await redis.hincrby(keys.settings(company), "config_version", 1)
 
-    # the gate check and the write share one critical section, so no rule edit can land between them
-    async with request.app.state.rules_lock:
+    async def gate():
         if body.mode == "block" and not await _all_approved(request.app, company):
             raise HTTPException(409, "every access row must be approved before block mode")
-        await _change(request, user, "settings.mode", "settings:mode", body.mode, redis_op=apply)
+
+    # gate and write share _change's rules_lock critical section: no rule edit can land between them
+    await _change(request, user, "settings.mode", "settings:mode", body.mode, redis_op=apply, gate=gate)
     return {"mode": body.mode, "all_approved": await _all_approved(request.app, company)}
 
 

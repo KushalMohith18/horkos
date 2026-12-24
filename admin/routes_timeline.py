@@ -40,11 +40,14 @@ class FeedbackBody(BaseModel):
 
 
 async def _change(request: Request, user: User, action: str, target: str, detail: str, redis_op=None,
-                  event_id: Optional[str] = None) -> None:
+                  event_id: Optional[str] = None, gate=None) -> None:
     """Commits the audit row (and feedback row), then makes the Redis change. Holds rules_lock, so a repair sweep
-    never restores a revocation between the commit and the Redis change and undoes it."""
+    never restores a revocation between the commit and the Redis change and undoes it. The caller must not hold
+    rules_lock (it is not re-entrant); a gate check that must share the critical section is passed as gate."""
     store = request.app.state.store
     async with request.app.state.rules_lock:
+        if gate is not None:
+            await gate()  # raises to refuse the change: nothing is audited or written
         try:
             with store.transaction():
                 store.audit(user.company, user.username, action, target, detail)
