@@ -1,31 +1,38 @@
 """ASGI middleware: the gateway's own checks in front of any ASGI app (issue #60).
 
-Each HTTP request runs through gateway.app.create_app in process, so the verdicts are the gateway's verdicts.
-The wrapped app is called only when the gateway would forward the request. Identity comes only from the
-verified bearer token, checked by the gateway. Errors and unsupported protocols fail closed.
+Each HTTP request runs through gateway.app.create_app in process. The wrapped app is the gateway's upstream, so
+the after-checks see the app's real status and body. The app is called only when the gateway forwards the request.
+Identity comes only from the verified bearer token, checked by the gateway. Errors and unsupported protocols fail closed.
 
-Limits: response checks are not run (the middleware does not see the response before it is sent); the
-request body is buffered up to the gateway's size cap; websockets are refused; alert mode forwards what
-block mode would refuse, as the gateway does; the wrapped app must not be reachable except through this
-middleware, because it trusts the forwarded request.
+Refusals made here (400 duplicate header, bad path or '#' in the query, 413, 503) write a decision event, as the gateway does.
+
+Limits: the app receives only the gateway's forward allow-list of request headers, and the client gets only the
+response content-type back; the request body is buffered up to the gateway's size cap; websockets are refused;
+alert mode forwards what block mode would refuse, as the gateway does; the wrapped app must not be reachable except
+through this middleware, because it trusts the forwarded request.
 """
+import json
+import logging
 import uuid
 from urllib.parse import quote
 
 import httpx
 
+from common import keys
+from common.events import Event
+from common.reasons import Reason
 from gateway.app import create_app
 from gateway.checks import hygiene
 
-ALLOWED = f"horkos-forwarded:{uuid.uuid4().hex}".encode()    # only the gateway's forward path returns this body
+log = logging.getLogger("horkos.integrations")
 
 
 class Gate:
     def __init__(self, app, *, redis, public_key: bytes, hmac_key: bytes):
         self.app = app
-        self.upstream = httpx.AsyncClient(transport=httpx.MockTransport(lambda _: httpx.Response(200, content=ALLOWED)),
-                                          base_url="http://horkos-upstream")
-        self.gateway = create_app(redis=redis, upstream=self.upstream, public_key=public_key, hmac_key=hmac_key)
+        self.redis = redis
+        upstream = httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://horkos-app")
+        self.gateway = create_app(redis=redis, upstream=upstream, public_key=public_key, hmac_key=hmac_key)
 
     async def __call__(self, scope, receive, send):
         if scope["type"] == "lifespan":
@@ -40,13 +47,20 @@ class Gate:
             message = await receive()
             body += message.get("body", b"")
             if len(body) > hygiene.MAX_BODY:
-                return await _respond(send, 413, b'{"error":"payload too large"}', [])
+                return await self._refuse(send, 413, Reason.BAD_REQUEST, "payload too large")
             if not message.get("more_body", False):
                 break
 
         names = [k.decode("latin-1").lower() for k, _ in scope["headers"]]
         if len(names) != len(set(names)):           # the gateway would read one copy, the app another: refuse
-            return await _respond(send, 400, b'{"error":"duplicate header"}', [])
+            return await self._refuse(send, 400, Reason.BAD_REQUEST, "duplicate header")
+        # The app routes on the decoded path. Refuse dot segments, "//" and the rest before httpx rewrites them.
+        if hygiene._BAD_PATH.search(scope["path"]):
+            return await self._refuse(send, 400, Reason.BAD_REQUEST, "bad path")
+        # A raw '#' ends the query for httpx and the gateway, but the app reads past it.
+        if b"#" in scope.get("query_string", b""):
+            return await self._refuse(send, 400, Reason.BAD_REQUEST, "bad query")
+
         headers = {k.decode("latin-1").lower(): v.decode("latin-1") for k, v in scope["headers"]}
         headers.pop("host", None)
         headers.pop("content-length", None)
@@ -59,27 +73,25 @@ class Gate:
             async with httpx.AsyncClient(transport=httpx.ASGITransport(app=self.gateway, client=client),
                                          base_url="http://horkos-gateway") as gw:
                 verdict = await gw.request(scope["method"], url, content=body, headers=headers)
-        except Exception:                           # gateway unavailable or broken: fail closed, no details
-            return await _respond(send, 503, b'{"error":"unavailable"}', [])
+        except Exception:                           # gateway unavailable, broken or app failed: fail closed, no details
+            return await self._refuse(send, 503, Reason.CHECK_FAILED, "unavailable")
 
-        if verdict.content != ALLOWED:              # refused by the gateway, or withheld after the upstream call
-            return await _respond(send, verdict.status_code, verdict.content,
-                                  [(k.encode(), v.encode()) for k, v in verdict.headers.items()
-                                   if k.lower() not in ("content-length", "transfer-encoding")])
+        keep = [(k.encode(), v.encode()) for k, v in verdict.headers.items()
+                if k.lower() in ("content-type", "x-request-id")]
+        await send({"type": "http.response.start", "status": verdict.status_code,
+                    "headers": keep + [(b"content-length", str(len(verdict.content)).encode())]})
+        await send({"type": "http.response.body", "body": verdict.content})
 
-        replayed = False
-
-        async def replay():
-            nonlocal replayed
-            if not replayed:
-                replayed = True
-                return {"type": "http.request", "body": body, "more_body": False}
-            return await receive()
-
-        await self.app(scope, replay, send)
-
-
-async def _respond(send, status: int, body: bytes, headers: list) -> None:
-    await send({"type": "http.response.start", "status": status,
-                "headers": headers + [(b"content-type", b"application/json"), (b"content-length", str(len(body)).encode())]})
-    await send({"type": "http.response.body", "body": body})
+    async def _refuse(self, send, status: int, reason: Reason, error: str) -> None:
+        request_id = uuid.uuid4().hex
+        event = Event(request_id=request_id, operation="UNKNOWN", status=status, decision="block",
+                      reasons=[reason.value], mode="block")
+        try:
+            await self.redis.xadd(keys.EVENTS, {"e": event.model_dump_json()})
+        except Exception as exc:                    # the refusal still goes out; the event is lost
+            log.error("refusal event not stored: %s", type(exc).__name__)
+        body = json.dumps({"error": error, "request_id": request_id}).encode()
+        await send({"type": "http.response.start", "status": status,
+                    "headers": [(b"content-type", b"application/json"), (b"content-length", str(len(body)).encode()),
+                                (b"x-request-id", request_id.encode())]})
+        await send({"type": "http.response.body", "body": body})
