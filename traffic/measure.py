@@ -6,10 +6,12 @@ Order (README "Measure" has the compose commands):
     python traffic/setup.py
     python traffic/normal.py                 # learning data, alert mode
     python traffic/setup.py --mode block
-    python -m traffic.measure [--latency-url http://127.0.0.1:18080 --latency-direct-url http://127.0.0.1:19000 --hmac-file PATH]
+    python -m traffic.measure --compose-latency
 
 Model off and on: globex is never trained (off), acme is trained here (on).
-Without the latency options, latency is measured in process (no Docker) and results.json says so.
+--compose-latency runs traffic/latency.py inside the compose internal network, so nothing extra is published.
+Without it, latency is measured in process (no Docker), results.json says so and it never passes.
+Nothing passes unless both companies are in block mode, and the false-block line needs the full normal set.
 Recall per type = share of its variants the gateway refused or flagged for a fitting reason. Harm is judged
 from the backend; any harm fails the type.
 """
@@ -18,20 +20,26 @@ import contextlib
 import io
 import json
 import re
+import subprocess
 import sys
 from pathlib import Path
 
+from common.seed import COMPANIES
 from traffic import normal
 from traffic.attacks import abuse_sequence, run_all
 from traffic.attacks._common import ATTACKER, Api
 from traffic.client import check
 
 RESULTS = Path(__file__).with_name("results.json")
+ROOT = Path(__file__).resolve().parents[1]      # the compose files live here
 MODEL_OFF_USER = "u-globex-c2"
 RECALL_TARGET = {"abuse_sequence": 0.8}          # all other types: 100 percent
 DEFAULT_RECALL = 1.0
 FALSE_BLOCK_MAX = 0.02
 P99_OVERHEAD_MAX_MS = 20.0
+MIN_NORMAL_SESSIONS = 2000                       # fewer cannot show a rate under 2 percent
+COMPOSE_LATENCY = ["docker", "compose", "-f", "docker-compose.yml", "-f", "docker-compose.measure.yml",
+                   "run", "--rm", "-T", "--build", "--no-deps", "latency"]
 
 
 def recall(result: dict) -> float | None:
@@ -62,6 +70,12 @@ def false_block(sessions: int, seed: int) -> tuple[float | None, int]:
     return (sum(judged) / len(judged) if judged else None), len(flags) - len(judged)
 
 
+def modes(api: Api | None = None) -> dict:
+    """Enforcement mode per company, read from the admin API."""
+    api = api or Api()
+    return {c: check(api.dashboard(f"{c}-viewer").get("/settings"), "GET /settings")["mode"] for c in COMPANIES}
+
+
 def model_pair(api: Api | None = None) -> dict:
     """Success criterion 3: the same abuse and its normal twin with the model off (globex) and on (acme)."""
     api = api or Api()
@@ -87,36 +101,36 @@ def attempt(step, *args):
 
 
 def latency(args) -> float | None:
-    from traffic import latency as lat
-    argv = []
-    if args.latency_url:
-        argv = ["--url", args.latency_url, "--direct-url", args.latency_direct_url, "--hmac-file", args.hmac_file]
-    buf = io.StringIO()
-    with contextlib.redirect_stdout(buf):
-        lat.main(argv)
-    print(buf.getvalue(), end="")
-    m = re.search(r"added overhead: p50=(-?[\d.]+) ms p99=(-?[\d.]+) ms", buf.getvalue())
-    return float(m.group(2)) if m else None
+    if args.compose_latency:
+        done = subprocess.run(COMPOSE_LATENCY, cwd=ROOT, capture_output=True, text=True, timeout=900)
+        output, failed = done.stdout, done.returncode
+    else:
+        from traffic import latency as lat
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            failed = lat.main([])
+        output = buf.getvalue()
+    print(output, end="")
+    m = re.search(r"added overhead: p50=(-?[\d.]+) ms p99=(-?[\d.]+) ms", output)
+    return float(m.group(2)) if m and not failed else None      # a p99 of only the successful requests is not one
 
 
 def main(argv=None) -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--normal-sessions", type=int, default=2000)
     parser.add_argument("--seed", type=int, default=1)
-    parser.add_argument("--latency-url")
-    parser.add_argument("--latency-direct-url")
-    parser.add_argument("--hmac-file")
+    parser.add_argument("--compose-latency", action="store_true", help="measure latency inside the compose stack")
     args = parser.parse_args(argv)
-    if bool(args.latency_url) != bool(args.latency_direct_url) or (args.latency_url and not args.hmac_file):
-        parser.error("--latency-url, --latency-direct-url and --hmac-file go together")
 
+    mode, mode_error = attempt(modes)
+    block = mode is not None and set(mode.values()) == {"block"}
     pair, pair_error = attempt(model_pair)          # first: it trains acme
     normal_result, normal_error = attempt(false_block, args.normal_sessions, args.seed)
     fb, broken = normal_result or (None, 0)
     results = run_all()
     rows = attack_rows(results)
-    p99 = latency(args)
-    source = "stack" if args.latency_url else "in_process"
+    p99, latency_error = attempt(latency, args)
+    source = "stack" if args.compose_latency else "in_process"
 
     lines = [f"{'attack':<16}{'variants':>9}{'recall':>9}{'target':>8}{'harmful':>9}  result"]
     for r in rows:
@@ -133,16 +147,22 @@ def main(argv=None) -> int:
         lines.append(f"sequence model off/on: flagged {off['flagged']}/{on['flagged']}, normal twin blocked "
                      f"{off['twin_blocked']}/{on['twin_blocked']}, rule reasons {off['rule_reasons']}/"
                      f"{on['rule_reasons']}  {'PASS' if pair_ok else 'FAIL'}")
-    fb_ok = fb is not None and fb < FALSE_BLOCK_MAX and not broken
+    lines.append(f"gateway mode: {f'not verified ({mode_error})' if mode is None else mode} (need block)  "
+                 f"{'PASS' if block else 'FAIL'}")
+    full = args.normal_sessions >= MIN_NORMAL_SESSIONS
+    fb_ok = block and full and fb is not None and fb < FALSE_BLOCK_MAX and not broken
     lines.append(f"false-block rate: {f'not measured ({normal_error})' if fb is None else f'{fb:.2%}'} "
-                 f"(target < {FALSE_BLOCK_MAX:.0%}), sessions failed for other reasons: {broken}  "
+                 f"(target < {FALSE_BLOCK_MAX:.0%}), sessions: {args.normal_sessions} (need {MIN_NORMAL_SESSIONS}), "
+                 f"sessions failed for other reasons: {broken}  "
                  f"{'PASS' if fb_ok else 'FAIL'}")
-    lat_ok = p99 is not None and p99 <= P99_OVERHEAD_MAX_MS
-    lines.append(f"p99 overhead ({source}): {'not measured' if p99 is None else f'{p99:.2f} ms'} "
+    lat_ok = source == "stack" and p99 is not None and p99 <= P99_OVERHEAD_MAX_MS
+    shown = f"{p99:.2f} ms" if p99 is not None else f"not measured ({latency_error})" if latency_error else "not measured"
+    lines.append(f"p99 overhead ({source}): {shown} "
                  f"(target <= {P99_OVERHEAD_MAX_MS:.0f} ms)  {'PASS' if lat_ok else 'FAIL'}")
     print("\n".join(lines))
 
     RESULTS.write_text(json.dumps({"attacks": results, "sequence_model": pair or {"error": pair_error},
+                                   "modes": mode or {"error": mode_error},
                                    "false_block_rate": fb, "normal_sessions_failed": broken,
                                    "p99_overhead_ms": p99, "latency_source": source,
                                    "normal_sessions": args.normal_sessions, "seed": args.seed},

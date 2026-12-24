@@ -71,10 +71,11 @@ The OTP attack locks its two accounts for 10 minutes.
 After step 4. Trains the sequence model for `acme` (leave `globex` untrained: it is the model-off side), then
 prints recall per attack type, model off and on, false-block rate and latency, and writes `traffic/results.json`:
 
-    .venv/Scripts/python -m traffic.measure
+    .venv/Scripts/python -m traffic.measure --compose-latency
 
-Latency is measured in process unless `--latency-url`, `--latency-direct-url` and `--hmac-file` are given;
-`results.json` records which. The command exits 1 if any target is missed.
+`--compose-latency` measures latency in a one-off container on the internal network, so the demo API is not published.
+Without it latency is measured in process and never passes; `results.json` records which. The run also fails unless
+both companies are in block mode and the normal set has at least 2000 sessions. It exits 1 if any target is missed.
 
 ## Sealed run
 Once, on the frozen build, on a freshly reset and set up stack in block mode, started from `docker-compose.yml`
