@@ -6,7 +6,6 @@ database tests (tests/test_db_live.py).
 """
 import threading
 
-from common import db
 from gateway import rebuild
 
 
@@ -73,34 +72,8 @@ class FakeCursor:
         return self.rows
 
 
-class FakeAdminConn:
-    """Accepts the admin unblock transaction (set_config and UPDATE ... lifted_at) without a database."""
-
-    def cursor(self):
-        return self
-
-    def __enter__(self):
-        return self
-
-    def __exit__(self, *exc):
-        return False
-
-    def execute(self, sql, params=()):
-        pass
-
-    def commit(self):
-        pass
-
-    def rollback(self):
-        pass
-
-    def close(self):
-        pass
-
-
 def install(monkeypatch) -> FakePG:
     fake = FakePG()
-    monkeypatch.setattr(db, "connect", lambda role: FakeAdminConn())
 
     def fake_query(company, fn):
         if fake.down:

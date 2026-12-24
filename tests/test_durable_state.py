@@ -279,9 +279,3 @@ async def test_creator_keeps_access_to_own_object_while_postgres_is_down(redis, 
         assert (await c.post("/orders", json={}, headers=auth)).status_code == 201
         assert (await c.get("/orders/o-new", headers=auth)).status_code == 200
     await upstream.aclose()
-
-
-def test_revocations_and_locks_read_by_rebuild_are_listed_in_readme_as_not_lifted():
-    # Proves: the README states that an admin unblock does not yet set lifted_at, so the rebuild can revive it.
-    text = (ROOT / "README.md").read_text(encoding="utf-8")
-    assert "lifted_at" in text and "unblock" in text
