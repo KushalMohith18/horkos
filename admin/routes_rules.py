@@ -6,6 +6,7 @@ fresh second factor, runs in one transaction on the company's own rows, and is a
 state (the route table, owner records) are refused for company admins: only the API owner may change them.
 """
 import json
+import re
 from pathlib import Path
 from typing import Literal, Optional
 
@@ -52,6 +53,12 @@ CREATE TABLE IF NOT EXISTS access_rows (
 CREATE TABLE IF NOT EXISTS route_table (
     id INTEGER PRIMARY KEY CHECK (id = 1),
     routes TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS id_names (
+    company TEXT NOT NULL,
+    name TEXT NOT NULL,
+    type TEXT,  -- NULL: marked as not owned
+    PRIMARY KEY (company, name)
 );
 """
 
@@ -117,6 +124,20 @@ def _rows(c, company: str) -> list:
 def _row(c, company: str, rule_id: int):
     return c.execute("SELECT id, operation, draft, approved, change FROM access_rows WHERE company = ? AND id = ?",
                      (company, rule_id)).fetchone()
+
+
+def id_names(c, company: str) -> dict:
+    """ID name -> record type, or None when marked unowned (routes_identifiers writes these)."""
+    return dict(c.execute("SELECT name, type FROM id_names WHERE company = ?", (company,)).fetchall())
+
+
+def _unmapped(rule: Rule, names: dict) -> list[str]:
+    """Path IDs of a signed-in operation with no ownership check and no unowned mark (D25). A public operation has no
+    caller to compare an owner with, and the gateway ignores the company's row for it."""
+    if rule.public:
+        return []
+    checked = {r.name for r in rule.object_refs if r.location == "path"} | {n for n, t in names.items() if t is None}
+    return [n for n in re.findall(r"{([^}]+)}", rule.path) if n not in checked]
 
 
 def all_approved(store, company: str) -> bool:
@@ -336,6 +357,14 @@ async def approve_rules(body: Approve, request: Request, user: User = Depends(re
             rows = [_row(c, user.company, rule_id) for rule_id in ids]
             if any(row is None for row in rows):
                 return {"applied": False}  # all or nothing: a foreign or missing id applies none
+            names = id_names(c, user.company)
+            unmapped = sorted({n for row in rows for n in _unmapped(Rule.model_validate_json(row[2]), names)})
+        if unmapped:
+            with store.transaction():
+                store.audit(user.company, user.username, "access_rule.approve.refused", "access_rules",
+                            f"unmapped: {', '.join(unmapped)}"[:500])
+            raise HTTPException(422, f"map these path IDs or mark them unowned first: {', '.join(unmapped)}")
+        with store.transaction() as c:  # rules_lock is held, so the rows read above have not changed
             for row in rows:
                 approved = Rule.model_validate_json(row[2]).model_copy(update={"approved": True})
                 c.execute("UPDATE access_rows SET approved = ?, change = 'unchanged' WHERE id = ?",
