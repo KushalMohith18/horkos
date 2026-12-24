@@ -11,6 +11,7 @@ import time
 from common import keys
 from common.reasons import Reason
 from common.rules import Creates
+from gateway import rebuild
 from gateway.checks.risk import REVOKE_AFTER
 from gateway.context import Ctx, Result, Upstream
 
@@ -164,7 +165,9 @@ async def check(ctx: Ctx) -> Result:
 async def _record_owner(ctx: Ctx, creates: Creates, data) -> None:
     """HSETNX inside MULTI: an existing owner is never overwritten. The response is kept on failure."""
     try:
-        key = keys.owner(creates.type, data[creates.response_field])
+        id_ = data[creates.response_field]
+        key = keys.owner(creates.type, id_)                 # validates the ID before it is stored
+        await rebuild.record_owner(ctx.claims.company, creates.type, id_, ctx.claims.sub)   # durable first
         pipe = ctx.redis.pipeline(transaction=True)
         pipe.hsetnx(key, "company", ctx.claims.company).hsetnx(key, "owner", ctx.claims.sub)
         await pipe.execute()

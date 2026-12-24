@@ -11,6 +11,7 @@ import time
 from common import config, keys
 from common.events import session_ref
 from common.reasons import Reason
+from gateway import rebuild
 from gateway.context import Ctx, Result, Upstream
 
 STATE = __name__
@@ -90,8 +91,12 @@ async def after(ctx: Ctx, up: Upstream) -> Result | None:
         ctx.decision = "revoke"
     if not newly:                               # parallel denials from one session are one revocation
         return None
+    if ctx.mode == "block":                     # durable: a Redis loss must not revive the session (rebuild.py)
+        await rebuild.record_revocation(c.company, ref, c.sub, REVOKE_TTL)
     revocations = await r.eval(INCR_WINDOW, 1, _scoped(ctx, keys.revocations(c.company, c.sub)),
                                REVOCATION_COUNT_TTL)
     if int(revocations) >= LOCK_AFTER:
         await r.set(_scoped(ctx, keys.lock(c.company, c.sub)), "1", ex=LOCK_TTL)
+        if ctx.mode == "block":
+            await rebuild.record_lock(c.company, c.sub, LOCK_TTL)
     return None
