@@ -295,3 +295,13 @@ async def test_parallel_correct_logins_from_many_addresses_stay_within_twice_the
     assert (await login(client)).status_code == 429          # the limit holds afterwards
     for c in clients:
         await c.aclose()
+
+
+async def test_resend_shares_the_room_with_logins_in_flight(gw, publish, redis):
+    client, state = gw
+    await publish(RULES, company="acme", mode="block")
+    await seed(redis, "c-1")
+    await redis.set(keys.otp("resend", f"pending:{keys.digest(EMAIL)}"), 10, ex=600)   # ten logins not answered yet
+    response = await client.post("/auth/otp/resend", json={"challenge_id": "c-1"})
+    assert response.status_code == 429 and state["hits"] == 0
+    assert await redis.get(keys.otp("resend", keys.digest(EMAIL))) is None

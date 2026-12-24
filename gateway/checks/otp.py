@@ -50,6 +50,16 @@ end
 return 0
 """
 
+# Resend, in one step: the code limit, and the same twice-the-limit room shared with logins in flight.
+# KEYS: code requests, logins in flight. ARGV: window, the code limit.
+_RESEND = """
+local sent = tonumber(redis.call('GET', KEYS[1]) or '0')
+local limit = tonumber(ARGV[2])
+if sent >= limit or sent + tonumber(redis.call('GET', KEYS[2]) or '0') >= 2 * limit then return 1 end
+if redis.call('INCR', KEYS[1]) == 1 then redis.call('EXPIRE', KEYS[1], ARGV[1]) end
+return 0
+"""
+
 # KEYS[1] is the code-request count, added to if ARGV[2] = '1'. The rest are reservations to give back; that never
 # creates a key or goes below zero, so an expired window stays expired.
 _SETTLE = """
@@ -100,12 +110,10 @@ async def _check_request(ctx: Ctx, body: dict) -> Result:
     ctx.state["otp"] = {"account": account}
     login = ctx.rule.flow == "login"
     pairs = [(keys.otp("resend", f"ip:{ctx.client_ip}"), int(config.env("HORKOS_OTP_IP_REQUESTS", "100")))]
-    if account and not login:   # login counts its code requests after a correct password, not before
-        pairs.append((keys.otp("resend", account), int(config.env("HORKOS_OTP_ACCOUNT_REQUESTS", "5"))))
     if await _over_limit(ctx, pairs, lock=False):
         return Result.block(Reason.OTP_REQUEST_FLOOD, 429, always=True)
-    if login and account:
-        reason = await _login_refused(ctx, account)
+    if account:
+        reason = await (_login_refused if login else _resend_refused)(ctx, account)
         if reason:
             return Result.block(reason, 429, always=True)
     return Result.ok()
@@ -125,6 +133,13 @@ async def _login_refused(ctx: Ctx, account: str) -> Reason | None:
         return Reason.OTP_REQUEST_FLOOD if over == 2 else Reason.OTP_LOCKED
     ctx.state["otp"]["reserved"] = True
     return None
+
+
+async def _resend_refused(ctx: Ctx, account: str) -> Reason | None:
+    _, _, sent, pending = _login_keys(ctx, account)
+    over = await ctx.redis.eval(_RESEND, 2, sent, pending, WINDOW,
+                                int(config.env("HORKOS_OTP_ACCOUNT_REQUESTS", "5")))
+    return Reason.OTP_REQUEST_FLOOD if over else None
 
 
 async def _settle_login(ctx: Ctx, account: str, up: Upstream) -> None:
