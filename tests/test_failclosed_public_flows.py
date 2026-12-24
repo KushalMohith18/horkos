@@ -46,7 +46,9 @@ async def gw(redis, keypair, publish, monkeypatch):
 async def post_flow(client, redis, flow):
     if flow == "payment_webhook":
         await redis.set(keys.payment_company("pay-1"), "acme")     # checkout recorded the payment's company
-        raw =json.dumps({"event_id": "e1", "payment_id": "pay-1", "order_id": "ord-1", "amount": 500,
+        await redis.hset(keys.payment("acme", "pay-1"),
+                         mapping={"state": "created", "order_id": "ord-1", "amount": "500"})
+        raw = json.dumps({"event_id": "e1", "payment_id": "pay-1", "order_id": "ord-1", "amount": 500,
                           "status": "succeeded"}).encode()
         ts = str(int(time.time()))
         headers = {"content-type": "application/json", signing.PAY_TS_HEADER: ts,
@@ -70,3 +72,16 @@ async def test_public_flow_refuses_when_company_data_is_missing(gw, redis, publi
 
     assert r.status_code == 503
     assert hits == []
+
+
+@pytest.mark.parametrize("flow", ["otp", "otp_resend", "payment_webhook"])
+async def test_public_flow_is_forwarded_when_company_data_is_present(gw, redis, publish, flow):
+    """Control: proves the 503 above comes from the missing data, not from the request itself."""
+    client, hits = gw
+    rule = {"otp": OTP, "otp_resend": RESEND, "payment_webhook": HOOK}[flow]
+    await publish([rule], company="acme", mode="block")
+
+    r = await post_flow(client, redis, flow)
+
+    assert r.status_code == 200
+    assert len(hits) == 1
