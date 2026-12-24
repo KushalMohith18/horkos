@@ -1,10 +1,13 @@
 """Explicit sharing grants, /admin/v1/shares (docs/contracts.md sections 8 and 11, BRD FR-09, D11).
 
 A grant is the Redis key the gateway reads (section 8). The SQLite `grants` table is the durable record: a live grant
-and a withdrawn one are both kept there, and reconcile() at admin start makes the Redis keys match it, so a restored
-or failed-over Redis cannot bring back a withdrawn grant. Every write is a company admin action with a fresh second
+and a withdrawn one are both kept there, and reconcile() at admin start and every SWEEP_SECONDS makes the Redis keys
+match it, so a restored or failed-over Redis does not keep a withdrawn grant. Every write is a company admin action
+with a fresh second
 factor. Its audit line commits before the grant takes effect, and a refused or failed attempt is audited too.
 """
+import asyncio
+import logging
 import time
 import uuid
 from typing import Literal
@@ -18,6 +21,8 @@ from admin.routes_rules import EMAIL_PATTERN, ID_PATTERN, require_admin_step_up
 from common import keys
 
 router = APIRouter()
+log = logging.getLogger("admin.shares")
+SWEEP_SECONDS = 30  # longest a grant restored into Redis stays honoured while the admin service runs
 TYPE_PATTERN = r"^[a-z][a-z0-9_]{0,30}$"
 MAX_GRANT_SECONDS = 365 * 24 * 3600  # a grant has a bounded life; the gateway honours whatever TTL it is given
 
@@ -56,26 +61,39 @@ async def _find(redis, company: str, grant_id: str) -> str | None:
 
 
 async def reconcile(app) -> None:
-    """Makes the gateway's grant keys match the store. Runs at admin start.
+    """Makes the gateway's grant keys match the store. The lock keeps a create or withdraw from interleaving."""
+    redis, store = app.state.redis, app.state.store
+    async with app.state.grant_lock:
+        rows = store.conn.execute(
+            "SELECT grant_id, company, type, record_id, user_id, level, expires_at, withdrawn_at FROM grants "
+            "WHERE expires_at > ?", (time.time(),)).fetchall()
+        for grant_id, company, type_, record, grantee, level, expires_at, withdrawn_at in rows:
+            key = keys.grant(company, type_, record, grantee)
+            current = await redis.hget(key, "grant_id")
+            detail = f"{type_}:{record} user:{grantee}"
+            if withdrawn_at is not None:
+                if current == grant_id:
+                    with store.transaction():
+                        store.audit(company, "system", "share.reconcile.removed", f"grant:{grant_id}", detail)
+                    await redis.delete(key)
+            elif current != grant_id:
+                with store.transaction():
+                    store.audit(company, "system", "share.reconcile.restored", f"grant:{grant_id}", detail)
+                async with redis.pipeline(transaction=True) as pipe:
+                    pipe.hset(key, mapping={"company": company, "user": grantee, "level": level,
+                                            "expires_at": str(expires_at), "grant_id": grant_id})
+                    pipe.expireat(key, expires_at)
+                    await pipe.execute()
 
-    shortcut: a Redis restore while the admin service keeps running is corrected at its next start, upgrade to a periodic sweep.
-    """
-    redis = app.state.redis
-    rows = app.state.store.conn.execute(
-        "SELECT grant_id, company, type, record_id, user_id, level, expires_at, withdrawn_at FROM grants "
-        "WHERE expires_at > ?", (time.time(),)).fetchall()
-    for grant_id, company, type_, record, grantee, level, expires_at, withdrawn_at in rows:
-        key = keys.grant(company, type_, record, grantee)
-        current = await redis.hget(key, "grant_id")
-        if withdrawn_at is not None:
-            if current == grant_id:
-                await redis.delete(key)
-        elif current != grant_id:
-            async with redis.pipeline(transaction=True) as pipe:
-                pipe.hset(key, mapping={"company": company, "user": grantee, "level": level,
-                                        "expires_at": str(expires_at), "grant_id": grant_id})
-                pipe.expireat(key, expires_at)
-                await pipe.execute()
+
+async def sweep(app) -> None:
+    """shortcut: a restored Redis is honoured for up to SWEEP_SECONDS, shorten it or check the store in the gateway."""
+    while True:
+        await asyncio.sleep(SWEEP_SECONDS)
+        try:
+            await reconcile(app)
+        except Exception as exc:  # a Redis outage must not end the sweep
+            log.warning("share.reconcile_failed error=%s", type(exc).__name__)
 
 
 @router.get("/shares")
@@ -94,7 +112,11 @@ async def list_shares(request: Request, user: User = Depends(require_admin)):
 
 @router.post("/shares", status_code=201)
 async def create_share(body: GrantIn, request: Request, user: User = Depends(require_admin_step_up)):
-    redis, store = request.app.state.redis, request.app.state.store
+    async with request.app.state.grant_lock:
+        return await _create(request.app.state.redis, request.app.state.store, user, body)
+
+
+async def _create(redis, store, user: User, body: GrantIn) -> dict:
     now = time.time()
     if body.expires_at <= now:
         raise HTTPException(422, "expires_at must be in the future")
@@ -119,6 +141,9 @@ async def create_share(body: GrantIn, request: Request, user: User = Depends(req
         with store.transaction() as c:  # audit commits before the grant takes effect
             store.audit(user.company, user.username, "share.create", f"grant:{grant_id}",
                         f"{target} user:{grantee} level:{body.level} expires:{body.expires_at} reason:{body.reason}")
+            # An older stored grant on this key (Redis lost it) is superseded, or the sweep could bring it back.
+            c.execute("UPDATE grants SET withdrawn_at = ? WHERE company = ? AND type = ? AND record_id = ? "
+                      "AND user_id = ? AND withdrawn_at IS NULL", (now, user.company, body.type, body.id, grantee))
             c.execute("INSERT INTO grants (grant_id, company, type, record_id, user_id, level, expires_at, withdrawn_at) "
                       "VALUES (?, ?, ?, ?, ?, ?, ?, NULL)",
                       (grant_id, user.company, body.type, body.id, grantee, body.level, body.expires_at))
@@ -129,23 +154,37 @@ async def create_share(body: GrantIn, request: Request, user: User = Depends(req
             pipe.expireat(key, body.expires_at)
             await pipe.execute()
         except (WatchError, RedisError) as exc:
-            # The grant never reached the gateway: the log says so and the stored grant is marked withdrawn.
+            # Not confirmed: marking the stored grant withdrawn makes the sweep remove the key if the write did land.
             with store.transaction() as c:
                 store.audit(user.company, user.username, "share.create.aborted", f"grant:{grant_id}",
-                            f"{target} user:{grantee} not written: {type(exc).__name__}")
+                            f"{target} user:{grantee} write not confirmed: {type(exc).__name__}")
                 c.execute("UPDATE grants SET withdrawn_at = ? WHERE grant_id = ?", (time.time(), grant_id))
-            raise HTTPException(409 if isinstance(exc, WatchError) else 503, "grant not written, nothing was granted")
+            raise HTTPException(409 if isinstance(exc, WatchError) else 503, "grant not confirmed, try again")
     return {"id": grant_id, "type": body.type, "record_id": body.id, "user_id": grantee,
             "level": body.level, "expires_at": body.expires_at}
 
 
 @router.delete("/shares/{grant_id}", status_code=204)
 async def withdraw_share(grant_id: str, request: Request, user: User = Depends(require_admin_step_up)):
-    redis, store = request.app.state.redis, request.app.state.store
+    async with request.app.state.grant_lock:
+        return await _withdraw(request.app.state.redis, request.app.state.store, user, grant_id)
+
+
+async def _withdraw(redis, store, user: User, grant_id: str) -> Response:
     key = await _find(redis, user.company, grant_id)
     if key is None:
-        _log(store, user, "share.withdraw.refused", f"grant:{grant_id}", "no such grant")
-        raise HTTPException(404, "not found")
+        # Redis may have lost the key; the stored grant must still be withdrawable or the sweep would restore it.
+        row = store.conn.execute(
+            "SELECT type, record_id, user_id FROM grants WHERE grant_id = ? AND company = ? AND withdrawn_at IS NULL "
+            "AND expires_at > ?", (grant_id, user.company, time.time())).fetchone()
+        if row is None:
+            _log(store, user, "share.withdraw.refused", f"grant:{grant_id[:64]}", "no such grant")
+            raise HTTPException(404, "not found")
+        with store.transaction() as c:
+            store.audit(user.company, user.username, "share.withdraw", f"grant:{grant_id}",
+                        f"{row[0]}:{row[1]} user:{row[2]}")
+            c.execute("UPDATE grants SET withdrawn_at = ? WHERE grant_id = ?", (time.time(), grant_id))
+        return Response(status_code=204)
     type_, record, grantee = _grant_key_parts(key)
     async with redis.pipeline(transaction=True) as pipe:
         await pipe.watch(key)

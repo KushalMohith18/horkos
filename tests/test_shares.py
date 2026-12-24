@@ -1,4 +1,5 @@
 """Explicit sharing API, /admin/v1/shares (admin/routes_shares.py). In process, fakeredis."""
+import asyncio
 import json
 import time
 
@@ -289,3 +290,48 @@ async def test_withdraw_without_csrf_token_is_refused(client, app, admin):
     grant_id = (await client.post(P, json=body(), headers=admin)).json()["id"]
     assert (await client.delete(f"{P}/{grant_id}", headers={"Cookie": admin["Cookie"]})).status_code == 403
     assert (await client.get(P, headers=admin)).json()["items"][0]["id"] == grant_id
+
+
+async def test_grant_lost_from_redis_can_still_be_withdrawn(client, app, redis, admin):
+    grant_id = (await client.post(P, json=body(), headers=admin)).json()["id"]
+    await redis.delete(keys.grant("acme", "order", "ord-1", GRANTEE))
+    assert (await client.delete(f"{P}/{grant_id}", headers=admin)).status_code == 204
+    await routes_shares.reconcile(app)
+    assert await redis.keys("h:*:grant:*") == []
+
+
+async def test_superseded_grant_is_never_restored(client, app, redis, admin):
+    key = keys.grant("acme", "order", "ord-1", GRANTEE)
+    await client.post(P, json=body(level="update"), headers=admin)
+    await redis.delete(key)  # lost by Redis, then granted again at a lower level
+    second = (await client.post(P, json=body(), headers=admin)).json()["id"]
+    await client.delete(f"{P}/{second}", headers=admin)
+    await routes_shares.reconcile(app)
+    assert await redis.exists(key) == 0
+
+
+async def test_sweep_removes_a_restored_grant_while_running_and_survives_errors(
+        client, app, redis, admin, monkeypatch):
+    grant_id = (await client.post(P, json=body(), headers=admin)).json()["id"]
+    key = keys.grant("acme", "order", "ord-1", GRANTEE)
+    snapshot = await redis.hgetall(key)
+    await client.delete(f"{P}/{grant_id}", headers=admin)
+    await redis.hset(key, mapping=snapshot)
+    real, calls = routes_shares.reconcile, []
+
+    async def flaky(app_):
+        calls.append(1)
+        if len(calls) == 1:
+            raise RedisError("connection lost")
+        await real(app_)
+
+    monkeypatch.setattr(routes_shares, "SWEEP_SECONDS", 0.01)
+    monkeypatch.setattr(routes_shares, "reconcile", flaky)
+    task = asyncio.create_task(routes_shares.sweep(app))
+    for _ in range(200):
+        if not await redis.exists(key):
+            break
+        await asyncio.sleep(0.01)
+    task.cancel()
+    assert await redis.exists(key) == 0
+    assert "share.reconcile.removed" in actions(app)

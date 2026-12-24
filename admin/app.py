@@ -44,6 +44,7 @@ def create_app(redis=None, db_path=None, users=None) -> FastAPI:
             await rules.on_startup(app)
         shares = importlib.import_module("admin.routes_shares")
         await shares.reconcile(app)  # gateway grant keys follow the durable grants table
+        tasks.append(asyncio.create_task(shares.sweep(app)))
         try:
             yield
         finally:
@@ -56,6 +57,7 @@ def create_app(redis=None, db_path=None, users=None) -> FastAPI:
     accounts.init(app.state.store)
     app.state.users = auth.load_users(users)
     app.state.rules_lock = asyncio.Lock()  # one writer at a time for the rule rows, the mode gate and their publishing
+    app.state.grant_lock = asyncio.Lock()  # grant writes and the grant sweep
     app.state.pending_publish = set()  # companies whose last publish to the gateway failed
 
     @app.exception_handler(HTTPException)
