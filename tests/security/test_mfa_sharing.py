@@ -28,8 +28,8 @@ def dashboard(monkeypatch, tmp_path, redis):
     return client, {u["username"]: u["password"] for u in users}
 
 
-def _enrol(dashboard, username: str) -> tuple[TestClient, str, str]:
-    """Signs in, sets the password, enrols the second factor. Returns (client, csrf token, TOTP secret)."""
+def _enrol(dashboard, username: str) -> tuple[TestClient, str, str, str]:
+    """Signs in, sets the password, enrols the second factor. Returns (client, csrf token, TOTP secret, enrolment code)."""
     client, passwords = dashboard
     assert client.post("/admin/v1/auth/login", json={"username": username,
                                                      "password": passwords[username]}).status_code == 202
@@ -40,23 +40,22 @@ def _enrol(dashboard, username: str) -> tuple[TestClient, str, str]:
     code = mfa._code(secret, int(time.time()) // mfa.STEP)
     response = client.post("/admin/v1/auth/mfa/enroll/confirm", json={"code": code})
     assert response.status_code == 200, f"enrolment returned {response.status_code}"
-    return client, response.json()["csrf_token"], secret
+    return client, response.json()["csrf_token"], secret, code
 
 
-def _grant(expires_in: int = 3600) -> dict:
-    return {"type": "order", "id": GRANT_ORDER, "email": "c1@globex.test", "level": "read",
+def _grant(expires_in: int = 3600, email: str = "c1@globex.test") -> dict:
+    return {"type": "order", "id": GRANT_ORDER, "email": email, "level": "read",
             "reason": "security test", "expires_at": int(time.time()) + expires_in}
 
 
 # --- second factor -----------------------------------------------------------------------------------------------
 
 def test_enrolment_code_cannot_be_replayed_at_sign_in(dashboard):
-    client, _, secret = _enrol(dashboard, "acme-admin")
+    client, _, _, used = _enrol(dashboard, "acme-admin")
     client.cookies.clear()  # end the session; the next sign-in needs the second factor
     assert client.post("/admin/v1/auth/login", json={"username": "acme-admin",
                                                      "password": PASSWORD}).json() == {"next": "verify"}
-    used = mfa._code(secret, int(time.time()) // mfa.STEP)  # same time step as the enrolment code
-    assert client.post("/admin/v1/auth/mfa/verify", json={"code": used}).status_code == 401
+    assert client.post("/admin/v1/auth/mfa/verify", json={"code": used}).status_code == 401  # the exact enrolment code
     assert client.get("/admin/v1/summary").status_code == 401
 
 
@@ -74,24 +73,26 @@ def test_grant_without_a_session_is_401(dashboard):
 
 
 def test_grant_needs_the_csrf_token(dashboard):
-    client, _, _ = _enrol(dashboard, "acme-admin")
+    client, _, _, _ = _enrol(dashboard, "acme-admin")
     assert client.post("/admin/v1/shares", json=_grant()).status_code == 403
 
 
 def test_grant_needs_a_fresh_second_factor(dashboard, monkeypatch):
-    client, csrf, _ = _enrol(dashboard, "acme-admin")
+    client, csrf, _, _ = _enrol(dashboard, "acme-admin")
     monkeypatch.setattr("admin.mfa.FRESH_SECONDS", -1)  # every second factor is now stale
     response = client.post("/admin/v1/shares", json=_grant(), headers={"X-CSRF-Token": csrf})
     assert response.status_code == 403 and "fresh" in response.json()["error"]
 
 
 def test_viewer_cannot_grant_even_with_a_fresh_second_factor(dashboard):
-    client, csrf, _ = _enrol(dashboard, "acme-viewer")
+    client, csrf, _, _ = _enrol(dashboard, "acme-viewer")
     assert client.post("/admin/v1/shares", json=_grant(), headers={"X-CSRF-Token": csrf}).status_code == 403
 
 
-def test_grant_to_another_company_is_refused(dashboard):
-    client, csrf, _ = _enrol(dashboard, "acme-admin")
-    response = client.post("/admin/v1/shares", json=_grant(), headers={"X-CSRF-Token": csrf})
-    # Control: the request passes session, CSRF and fresh second factor; only the grantee check refuses it.
-    assert response.status_code in (404, 422), response.status_code
+def test_grant_to_another_company_is_refused(dashboard, seed_ownership):
+    client, csrf, _, _ = _enrol(dashboard, "acme-admin")
+    headers = {"X-CSRF-Token": csrf}
+    # Record ord-1001 is acme's and the admin is acme, so the only difference from the control below is the grantee.
+    assert client.post("/admin/v1/shares", json=_grant(email="c1@globex.test"), headers=headers).status_code == 404
+    # Control: a same-company grantee passes every check, so the 404 above comes from the grantee check alone.
+    assert client.post("/admin/v1/shares", json=_grant(email="c1@acme.test"), headers=headers).status_code == 201
