@@ -79,12 +79,16 @@ async def test_missing_route_table_refuses_in_every_mode(gw, redis, token, hits,
     assert hits == []
 
 
-async def test_missing_settings_refuses_protected_request(gw, redis, token, hits):
-    await seed(redis, companies=("acme",))
+async def test_missing_settings_refuses_only_that_company(gw, redis, token, hits):
+    await seed(redis, companies=("acme", "globex"))
     await redis.delete(keys.settings("acme"))
     r = await gw.get("/cart", headers=auth(token))
     assert r.status_code == 503
     assert hits == []
+
+    served = await gw.get("/cart", headers=auth(token, user="u-globex-c1", company="globex"))
+    assert served.status_code == 200
+    assert hits == ["/cart"]
 
 
 async def test_missing_rules_refuses_only_that_company(gw, redis, token, hits):
