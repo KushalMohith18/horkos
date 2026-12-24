@@ -13,6 +13,7 @@ from admin.trainer import train as train_company
 from common import keys
 from common.events import Event
 from gateway import model as m
+from tests.admin_signin import sign_in, use_mfa_key
 
 LOGIN, LIST, VIEW, BUY = "login|2xx", "list|2xx", "view|2xx", "buy|2xx"
 FLOWS = [
@@ -169,8 +170,9 @@ LEARNING = "/admin/v1/learning"
 
 
 @pytest.fixture
-def admin_app(redis, tmp_path):
+def admin_app(redis, tmp_path, monkeypatch):
     """The real admin service and store."""
+    use_mfa_key(monkeypatch, tmp_path)
     app = create_app(redis=redis, db_path=str(tmp_path / "a.db"), users=USERS)
     events = [Event(id=f"e{n}", ts=n + 1, request_id="r", company=r["company"], role=r["role"],
                     session_ref=r["session_ref"], operation=r["operation"], status=r["status"],
@@ -185,7 +187,7 @@ def browser(app):
 
 
 async def login(c, name="a1", password="pw-admin-1") -> dict:
-    r = await c.post("/admin/v1/auth/login", json={"username": name, "password": password})
+    r = await sign_in(c, name, password)
     return {"X-CSRF-Token": r.json()["csrf_token"]}
 
 

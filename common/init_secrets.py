@@ -7,6 +7,7 @@ import secrets
 import sys
 from pathlib import Path
 
+from cryptography.fernet import Fernet
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric import rsa
 
@@ -23,6 +24,7 @@ LAYOUT = {
     "demo_users.json": ["demo_api", "client"],
     "test_key": ["demo_api", "client"],
     "dashboard_users.json": ["admin", "client"],
+    "admin_mfa_key": ["admin"],  # encrypts TOTP secrets, kept outside the database
 }
 
 
@@ -39,6 +41,8 @@ def _new(name: str) -> bytes:
     if name == "dashboard_users.json":
         return json.dumps([{"username": f"{c}-{role}", "company": c, "role": role, "password": secrets.token_urlsafe(12)}
                            for c in COMPANIES for role in ("admin", "viewer")], indent=2).encode()
+    if name == "admin_mfa_key":
+        return Fernet.generate_key()
     return secrets.token_hex(32).encode()
 
 

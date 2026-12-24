@@ -15,6 +15,7 @@ from demo_api.app import create_app as demo_app
 from gateway import checks as gateway_checks
 from gateway.app import create_app as gateway_app
 from gateway.checks import risk
+from admin import mfa
 
 REPO = Path(__file__).resolve().parents[2]
 PRODUCTS = Rule(operation="GET /products", method="GET", path="/products", public=True,
@@ -145,6 +146,11 @@ def dashboard(monkeypatch, tmp_path, redis):
 def _login(dashboard, username: str):
     client, passwords = dashboard
     response = client.post("/admin/v1/auth/login", json={"username": username, "password": passwords[username]})
+    assert response.status_code == 202, f"dashboard login returned {response.status_code}"
+    assert client.get("/admin/v1/summary").status_code == 401  # password alone opens nothing
+    secret = client.post("/admin/v1/auth/mfa/enroll").json()["secret"]
+    code = mfa._code(secret, int(time.time()) // mfa.STEP)
+    response = client.post("/admin/v1/auth/mfa/enroll/confirm", json={"code": code})
     assert response.status_code == 200, f"dashboard login returned {response.status_code}"
     return client, response.json()["csrf_token"]
 
