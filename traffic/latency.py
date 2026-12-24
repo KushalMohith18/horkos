@@ -28,8 +28,13 @@ from common.rules import Rule  # noqa: E402
 PROTECTED_EMAIL = "c1@acme.test"  # seeded acme customer: the protected GET /me is sent as this user
 PRODUCTS = Rule(operation="GET /products", method="GET", path="/products", public=True,
                 sensitivity="public_read", approved=True)
+# The protected run keeps the stack's real per-user limit (default 120 per minute): 1 rps is 60 per minute, so the
+# gateway never answers 429. No raised limit, no bypass.
 ME = Rule(operation="GET /me", method="GET", path="/me", public=False, roles=["customer"], sensitivity="normal",
-            approved=True, rate_limit_per_min=6000)  # above 50 rps: the probe measures latency, not the limiter
+          approved=True)
+ME_RATE = 1.0    # requests per second for GET /me
+ME_N = 300       # requests for GET /me (a 300 s run)
+ME_RATE_MAX = 2.0  # 120 per minute: the default limit; above it the run would be refused
 
 
 def percentile(values: list[float], p: float) -> float:
@@ -121,11 +126,11 @@ async def through_stack(args) -> int:
         direct_lat, gateway_lat = await run_paired(direct, gw, args.n, args.rate, signed_headers, lambda: {})
         # protected route: GET /me with the bearer token the gateway verifies (NFR-01)
         me_direct, me_gateway = await run_paired(
-            direct, gw, args.n, args.rate,
+            direct, gw, args.me_n, args.me_rate,
             lambda: signed_headers("/me", authorization), lambda: {"Authorization": authorization}, path="/me")
-    code = summarise("direct to demo API", direct_lat, "through gateway", gateway_lat, args)
+    code = summarise("direct to demo API", direct_lat, "through gateway", gateway_lat, args.rate, args.n)
     protected = summarise("protected GET /me direct to demo API", me_direct,
-                          "protected GET /me through gateway", me_gateway, args)
+                          "protected GET /me through gateway", me_gateway, args.me_rate, args.me_n)
     return 1 if code or protected else 0
 
 
@@ -170,22 +175,22 @@ async def in_process(args) -> int:
             httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://gateway") as gw:
         direct_lat, gateway_lat = await run_paired(direct, gw, args.n, args.rate, signed_headers, lambda: {})
         code = summarise("direct to demo API (in process)", direct_lat,
-                         "through gateway (in process)", gateway_lat, args)
+                         "through gateway (in process)", gateway_lat, args.rate, args.n)
         # protected route: GET /me with a verified JWT, so the probe measures the identity path too (NFR-01)
         me_direct, me_gateway = await run_paired(
-            direct, gw, args.n, args.rate,
+            direct, gw, args.me_n, args.me_rate,
             lambda: signed_headers("/me", authorization), lambda: {"Authorization": authorization}, path="/me")
     await upstream.aclose()
     await redis.aclose()
     protected = summarise("protected GET /me direct to demo API (in process)", me_direct,
-                          "protected GET /me through gateway (in process)", me_gateway, args)
+                          "protected GET /me through gateway (in process)", me_gateway, args.me_rate, args.me_n)
     return 1 if code or protected else 0
 
 
-def summarise(d_label, d_lat, g_label, g_lat, args) -> int:
-    print(f"rate={args.rate}/s requests per run={args.n}")
-    report(d_label, d_lat, args.n)
-    report(g_label, g_lat, args.n)
+def summarise(d_label, d_lat, g_label, g_lat, rate: float, n: int) -> int:
+    print(f"rate={rate}/s requests per run={n}")
+    report(d_label, d_lat, n)
+    report(g_label, g_lat, n)
     added = [g - d for d, g in zip(d_lat, g_lat) if d is not None and g is not None]
     if added:
         print(f"added overhead: p50={percentile(added, 50):.2f} ms p99={percentile(added, 99):.2f} ms "
@@ -202,7 +207,12 @@ def main(argv=None) -> int:
     parser.add_argument("--test-key-file", help="test key for the OTP test route, required with --direct-url")
     parser.add_argument("--n", type=int, default=10000, help="requests per run (default 10000)")
     parser.add_argument("--rate", type=float, default=50.0, help="requests per second (default 50)")
+    parser.add_argument("--me-n", type=int, default=ME_N, help=f"protected GET /me requests per run (default {ME_N})")
+    parser.add_argument("--me-rate", type=float, default=ME_RATE,
+                        help=f"protected GET /me requests per second (default {ME_RATE}, at most {ME_RATE_MAX})")
     args = parser.parse_args(argv)
+    if not 0 < args.me_rate <= ME_RATE_MAX or args.me_n < 1:
+        parser.error(f"--me-rate must be above 0 and at most {ME_RATE_MAX:g} (the default 120 per minute limit)")
     if bool(args.url) != bool(args.direct_url):
         parser.error("--url and --direct-url must be given together (omit both to measure in process)")
     if args.direct_url and not (args.hmac_file and Path(args.hmac_file).is_file()):

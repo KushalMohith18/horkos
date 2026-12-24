@@ -1,5 +1,6 @@
 """Normal journeys, measure, setup and reset, in process."""
 import argparse
+import asyncio
 import base64
 import contextlib
 import json
@@ -146,15 +147,14 @@ def test_added_overhead_is_the_p99_of_paired_differences(capsys):
     gw = httpx.AsyncClient(transport=slow, base_url="http://g")
     d, g = asyncio.run(latency.run_paired(direct, gw, 20, 1000.0, lambda: {}, lambda: {}))
     assert len(d) == 20 and all(x is not None for x in d) and all(x is not None for x in g)
-    args = argparse.Namespace(rate=1000.0, n=20)
-    assert latency.summarise("d", d, "g", g, args) == 0
+    assert latency.summarise("d", d, "g", g, 1000.0, 20) == 0
     assert "(paired, n=20)" in capsys.readouterr().out
 
 
 def test_a_failed_gateway_request_is_an_error_and_drops_only_its_pair(capsys):
     d = [10.0, 11.0, 12.0]
     g = [15.0, None, 14.0]
-    assert latency.summarise("d", d, "g", g, argparse.Namespace(rate=1.0, n=3)) == 1
+    assert latency.summarise("d", d, "g", g, 1.0, 3) == 1
     assert "(paired, n=2)" in capsys.readouterr().out
 
 
@@ -173,9 +173,16 @@ def test_latency_script_loads_without_test_only_packages():
     subprocess.run([sys.executable, "-c", code], cwd=measure.ROOT, check=True)
 
 
-def _stack_latency_run(tmp_path, monkeypatch, *, fail_me: bool = False):
+FAST_ME = ("--me-n", "3", "--me-rate", "2")
+
+
+def _stack_latency_run(tmp_path, monkeypatch, *, fail_me: bool = False, me: tuple = FAST_ME):
     """Runs latency.main through the stack path with a fake gateway (sign-in, /products, /me) and a fake demo API
-    that verifies the gateway signature, the way the real one does. Returns (exit code, demo API verdicts)."""
+    that verifies the gateway signature, the way the real one does. The gateway limits GET /me like the real stack:
+    120 per rolling minute per user and operation, answering 429 past that. Time is a fake clock, so pacing is instant.
+    Returns (exit code, demo API verdicts, GET /me statuses through the gateway)."""
+    import types
+    import time
     from common import signing
     secret = b"gateway-test-secret"
     hmac_file = tmp_path / "gateway_hmac"
@@ -186,6 +193,24 @@ def _stack_latency_run(tmp_path, monkeypatch, *, fail_me: bool = False):
     test_key.write_text("test-key\n")
     real = httpx.AsyncClient
     verified = []
+    me_statuses = []
+    clock = [0.0]
+    hits = []
+
+    async def fake_sleep(seconds):
+        clock[0] += seconds
+        await asyncio.sleep(0)
+
+    monkeypatch.setattr(latency, "asyncio", types.SimpleNamespace(
+        run=asyncio.run, gather=asyncio.gather, create_task=asyncio.create_task, sleep=fake_sleep))
+    monkeypatch.setattr(latency, "time", types.SimpleNamespace(perf_counter=lambda: clock[0], time=time.time))
+
+    def limited() -> bool:
+        hits[:] = [t for t in hits if clock[0] - t < 60]
+        if len(hits) >= 120:
+            return False
+        hits.append(clock[0])
+        return True
 
     def gateway(request):
         path = request.url.path
@@ -196,8 +221,13 @@ def _stack_latency_run(tmp_path, monkeypatch, *, fail_me: bool = False):
             return httpx.Response(200 if request.headers.get("X-Test-Key") == "test-key" else 403, json={"code": "1"})
         if path == "/auth/otp":
             return httpx.Response(200, json={"access_token": "tok-abc"})
-        if path == "/me" and (fail_me or request.headers.get("Authorization") != "Bearer tok-abc"):
-            return httpx.Response(500)
+        if path == "/me":
+            if not limited():
+                me_statuses.append(429)
+                return httpx.Response(429, json={"error": "RATE_LIMITED"})
+            me_statuses.append(200)
+            if fail_me or request.headers.get("Authorization") != "Bearer tok-abc":
+                return httpx.Response(500)
         return httpx.Response(200)
 
     def demo_api(request):           # only the demo API checks the HMAC, the bearer token included in the signature
@@ -215,12 +245,12 @@ def _stack_latency_run(tmp_path, monkeypatch, *, fail_me: bool = False):
     monkeypatch.setattr(latency.httpx, "AsyncClient", client)
     code = latency.main(["--url", "http://gateway", "--direct-url", "http://direct", "--hmac-file", str(hmac_file),
                          "--demo-users-file", str(users), "--test-key-file", str(test_key),
-                         "--n", "3", "--rate", "1000"])
-    return code, verified
+                         "--n", "3", "--rate", "1000", *me])
+    return code, verified, me_statuses
 
 
 def test_stack_latency_signs_the_direct_baseline_the_demo_api_verifies(tmp_path, monkeypatch, capsys):
-    code, verified = _stack_latency_run(tmp_path, monkeypatch)
+    code, verified, _ = _stack_latency_run(tmp_path, monkeypatch)
     out = capsys.readouterr().out
     assert code == 0 and verified == [True] * 6          # GET /products and GET /me, all signed
     assert "direct to demo API: sent=3 ok=3" in out and "protected GET /me direct to demo API: sent=3 ok=3" in out
@@ -229,11 +259,37 @@ def test_stack_latency_signs_the_direct_baseline_the_demo_api_verifies(tmp_path,
 
 
 def test_stack_latency_fails_when_the_protected_route_errors(tmp_path, monkeypatch, capsys):
-    code, _ = _stack_latency_run(tmp_path, monkeypatch, fail_me=True)
+    code, _, _ = _stack_latency_run(tmp_path, monkeypatch, fail_me=True)
     out = capsys.readouterr().out
     assert code == 1
     assert "protected GET /me through gateway: sent=3 ok=0 errors=3" in out
     assert out.count("added overhead:") == 1             # the public route still reports its own line
+
+
+def test_protected_run_at_default_settings_stays_under_the_gateway_limit(tmp_path, monkeypatch, capsys):
+    # The gateway's default per-user limit is 120 per minute. The default protected run must never reach it.
+    assert latency.ME.rate_limit_per_min == 120           # no raised limit on the probe's route
+    code, _, statuses = _stack_latency_run(tmp_path, monkeypatch, me=())
+    out = capsys.readouterr().out
+    assert code == 0 and statuses == [200] * latency.ME_N and 429 not in statuses
+    assert f"protected GET /me through gateway: sent={latency.ME_N} ok={latency.ME_N} errors=0" in out
+
+
+def test_a_protected_run_above_the_gateway_limit_is_refused_by_the_gateway(tmp_path, monkeypatch, capsys):
+    # The 50 rps run the gate used before. The CLI cap is lifted here only, so the limiter itself is what refuses:
+    # 429 after 120, the run fails as it did on the stack.
+    monkeypatch.setattr(latency, "ME_RATE_MAX", 50.0)
+    code, _, statuses = _stack_latency_run(tmp_path, monkeypatch, me=("--me-n", "300", "--me-rate", "50"))
+    out = capsys.readouterr().out
+    assert code == 1 and statuses.count(429) > 0
+    assert "protected GET /me through gateway: sent=300 ok=120 errors=180" in out
+
+
+def test_protected_rate_cannot_be_set_above_the_default_limit(tmp_path, monkeypatch):
+    with pytest.raises(SystemExit):
+        latency.main(["--url", "http://gateway", "--direct-url", "http://direct", "--hmac-file", str(tmp_path / "h"),
+                      "--demo-users-file", str(tmp_path / "u"), "--test-key-file", str(tmp_path / "k"),
+                      "--me-rate", "50"])
 
 
 def test_dashboard_sessions_do_not_count_toward_the_normal_set(measured, monkeypatch, capsys):
