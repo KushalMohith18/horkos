@@ -122,6 +122,18 @@ async def test_table_deleted_after_it_was_cached_refuses(gw, redis, token, hits,
     assert hits == ["/cart"]
 
 
+async def test_settings_deleted_then_restored_serves_again(gw, redis, token, hits):
+    # Compose check sequence from #28: serve, delete the settings key (503), restore it (served again).
+    await seed(redis)
+    assert (await gw.get("/cart", headers=auth(token))).status_code == 200
+    saved = await redis.hgetall(keys.settings("acme"))
+    await redis.delete(keys.settings("acme"))
+    assert (await gw.get("/cart", headers=auth(token))).status_code == 503
+    await redis.hset(keys.settings("acme"), mapping=saved)
+    assert (await gw.get("/cart", headers=auth(token))).status_code == 200
+    assert hits == ["/cart", "/cart"]
+
+
 async def test_cross_user_order_read_refused_when_settings_missing(gw, redis, token, hits):
     # Reported on main f51fd81: deleting the settings key let a customer read another customer's order (200).
     order = Rule(operation="GET /orders/{order_id}", method="GET", path="/orders/{order_id}", roles=["customer"],
