@@ -4,6 +4,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import App from "./App";
 import AccessTable from "./pages/AccessTable";
+import Shares from "./pages/Shares";
 import Audit from "./pages/Audit";
 import Drawer from "./pages/Drawer";
 import LearningBadge from "./pages/LearningBadge";
@@ -803,4 +804,116 @@ test("4: a newly stored event is on screen within one second", async () => {
   items = [event("u2"), event("u1")];
   await tick(1000);
   expect(host.querySelectorAll("tbody .link-btn")).toHaveLength(2);
+});
+
+// Sharing (#46). Texts follow docs/design.md section 7 (Sharing) and the corrected form in the ticket.
+const share = (extra = {}) => ({
+  id: "s1", type: "order", record_id: "o-42", user_id: "u-7", level: "read", expires_at: 1900000000, ...extra,
+});
+const labelled = (text: string) => {
+  const label = [...host.querySelectorAll("label")].find((l) => l.textContent?.trim().startsWith(text));
+  if (!label) throw new Error(`no label ${text}`);
+  return (label.htmlFor ? document.getElementById(label.htmlFor) : label.querySelector("input, select")) as HTMLInputElement | HTMLSelectElement;
+};
+const formButton = () => {
+  const found = host.querySelector<HTMLButtonElement>("form button[type=submit]");
+  if (!found) throw new Error("no submit button in the share form");
+  return found;
+};
+
+test("sharing: the list shows record and user as text, not markup", async () => {
+  handler = (_, path) => (path === "/shares" ? { items: [share({ record_id: "<img src=x>" })] } : {});
+  await show(<Shares me={admin} />);
+  expect(host.querySelector("tbody img")).toBeNull();
+  expect(host.textContent).toContain("<img src=x>");
+  expect(host.textContent).toContain("u-7");
+});
+
+test("sharing: Withdraw asks for confirmation naming the record and user before it sends DELETE", async () => {
+  handler = (_, path) => (path === "/shares" ? { items: [share()] } : {});
+  await show(<Shares me={admin} />);
+  await click(button("Withdraw"));
+  expect(calls).not.toContain("DELETE /shares/s1");
+  const dialog = host.querySelector("dialog, [role=dialog]");
+  expect(dialog?.textContent).toContain("o-42");
+  expect(dialog?.textContent).toContain("u-7");
+  await click([...dialog!.querySelectorAll("button")].find((b) => b.textContent === "Withdraw")!);
+  expect(calls).toContain("DELETE /shares/s1");
+});
+
+test("sharing: an empty list says Nothing is shared.", async () => {
+  handler = (_, path) => (path === "/shares" ? { items: [] } : {});
+  await show(<Shares me={admin} />);
+  expect(host.textContent).toContain("Nothing is shared.");
+});
+
+test("sharing: a viewer sees Admin role required, with no New share or Withdraw control", async () => {
+  const viewer = { ...admin, role: "viewer" as const };
+  handler = (_, path) => (path === "/shares" ? new Response(JSON.stringify({ error: "admin role required" }), { status: 403 }) : {});
+  await show(<Shares me={viewer} />);
+  expect(host.textContent).toContain("Admin role required");
+  const controls = [...host.querySelectorAll<HTMLElement>("form input, form select, form button, tbody button")];
+  expect(controls.length).toBeGreaterThan(3);
+  expect(controls.every((c) => (c as HTMLInputElement).disabled)).toBe(true);
+});
+
+test("sharing: the form sends the grantee's email, level, reason and expiry as unix seconds", async () => {
+  let body: Record<string, unknown> | undefined;
+  const base = globalThis.fetch;
+  handler = (_, path) => (path === "/shares" ? { items: [] } : {});
+  await show(<Shares me={admin} />);
+  vi.stubGlobal("fetch", (url: string, init: RequestInit) => {
+    if (init.method === "POST") body = JSON.parse(String(init.body));
+    return base(url, init);
+  });
+  await type(labelled("Record type"), "order");
+  await type(labelled("Record ID"), "o-1");
+  await type(labelled("Grantee email (same company)"), "bob@example.com");
+  await type(labelled("Level"), "update");
+  await type(labelled("Reason (max"), "support ticket 9");
+  await type(labelled("Expires"), "2027-06-01T10:00");
+  await click(formButton());
+  expect(calls).toContain("POST /shares");
+  expect(body).toEqual({
+    type: "order",
+    id: "o-1",
+    email: "bob@example.com",
+    level: "update",
+    reason: "support ticket 9",
+    expires_at: Math.floor(new Date("2027-06-01T10:00").getTime() / 1000),
+  });
+});
+
+test("sharing: a 404 on create reads as a message", async () => {
+  handler = (method, path) => {
+    if (method === "POST") return new Response(JSON.stringify({ error: "not found" }), { status: 404 });
+    return path === "/shares" ? { items: [] } : {};
+  };
+  await show(<Shares me={admin} />);
+  await type(labelled("Record type"), "order");
+  await type(labelled("Record ID"), "o-404");
+  await type(labelled("Grantee email (same company)"), "nobody@example.com");
+  await type(labelled("Reason (max"), "test");
+  await type(labelled("Expires"), "2027-06-01T10:00");
+  await click(formButton());
+  expect(host.textContent).toContain("No such record or user in your company.");
+});
+
+test("sharing: the Sharing link sits between Access table and Audit and opens the sharing screen", async () => {
+  window.location.hash = "#/sharing";
+  handler = (_, path) => {
+    if (path === "/auth/me") return { ...admin, csrf_token: "t" };
+    if (path === "/shares") return { items: [] };
+    if (path.startsWith("/summary")) return never();
+    return never();
+  };
+  try {
+    await show(<App />);
+    const links = [...host.querySelectorAll("nav[aria-label='Main'] a")].map((a) => a.textContent);
+    expect(links).toEqual(["Timeline", "Access table", "Sharing", "Audit"]);
+    expect(host.querySelector("h1#shares-title")?.textContent).toBe("Sharing");
+    expect(host.querySelector("a[href='#/sharing']")?.getAttribute("aria-current")).toBe("page");
+  } finally {
+    window.location.hash = "";
+  }
 });
