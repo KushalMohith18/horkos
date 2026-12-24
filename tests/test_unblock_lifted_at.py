@@ -3,6 +3,7 @@
 In process with fakeredis and SQLite. The PostgreSQL connection is a recording fake, so the statements are checked
 without a database. The live-database part is in test_unblock_lifted_at_live.py.
 """
+import asyncio
 import time
 
 import httpx
@@ -79,6 +80,7 @@ def app(redis, store):
     app.include_router(routes_timeline.router, prefix=PREFIX)
     app.state.redis = redis
     app.state.store = store
+    app.state.rules_lock = asyncio.Lock()
     return app
 
 

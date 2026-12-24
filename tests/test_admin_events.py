@@ -121,7 +121,8 @@ async def test_viewer_cannot_change_anything(store, app, client, redis):
     assert not await redis.exists(keys.revoked("acme", ref))
 
 
-async def test_user_unblock_clears_lock_risk_and_misses(store, app, client, redis):
+async def test_user_unblock_clears_lock_risk_and_misses(store, app, client, redis, monkeypatch):
+    monkeypatch.setattr("admin.routes_timeline._lift", lambda *a: None)  # PostgreSQL part: test_unblock_lifted_at.py
     store.ingest([ev(id="e1", company="acme", user="u-acme-c1")], "9-0")
     for key in (keys.lock("acme", "u-acme-c1"), keys.risk("acme", "u-acme-c1"), keys.object_miss("acme", "u-acme-c1")):
         await redis.set(key, "1")
