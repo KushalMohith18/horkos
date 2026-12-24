@@ -472,6 +472,14 @@ test.each([
   expect(button(label).disabled).toBe(disabled);
 });
 
+test("model panel: a refused train request says the admin role is required", async () => {
+  handler = (method) => (method === "POST" ? refused(403, "admin only") : { status: "not_trained", counts: {} });
+  await show(<LearningBadge me={admin} />);
+  await click(host.querySelector(".learning-badge")!);
+  await click(button("Train"));
+  expect(host.querySelector('[role="alert"]')!.textContent).toBe("Admin role required");
+});
+
 const hostile = '<img src=x onerror="alert(1)">';
 const detail = {
   ...event("u1"), user_id: hostile, operation: hostile, session_ref: "s1", mode: "block", request_id: hostile,
