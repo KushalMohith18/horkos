@@ -1,3 +1,4 @@
+import importlib
 import json
 import random
 import signal
@@ -285,3 +286,16 @@ def test_one_scheme_setting_moves_every_script_url(monkeypatch):
     monkeypatch.setenv("HORKOS_SCHEME", "ftp")
     with pytest.raises(ValueError):
         traffic_client.gateway_url()
+
+
+def test_dashboard_and_secrets_follow_the_same_env_as_the_runner(monkeypatch, tmp_path):
+    monkeypatch.setenv("HORKOS_DASHBOARD_URL", "https://stack.example.test:9443")
+    assert traffic_client.dashboard_url() == "https://stack.example.test:9443"
+    monkeypatch.delenv("HORKOS_DASHBOARD_URL")
+    monkeypatch.setenv("HORKOS_CLIENT_SECRETS", str(tmp_path))
+    try:
+        importlib.reload(traffic_client)
+        assert traffic_client.CLIENT_SECRETS == tmp_path
+    finally:
+        monkeypatch.delenv("HORKOS_CLIENT_SECRETS")
+        importlib.reload(traffic_client)
