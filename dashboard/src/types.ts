@@ -11,6 +11,8 @@ export interface Me {
   role: Role;
 }
 
+export type NextStep = "password" | "enroll" | "verify";
+
 export interface LoginResponse extends Me {
   csrf_token: string;
 }
@@ -63,7 +65,9 @@ export interface EventSnapshot {
   recent_ops: string[];
   expected_next: string | null;
   unusual_step: string | null;
+  unusual_index?: number | null;
   owner_match: boolean | null;
+  grant_id?: string | null;
 }
 
 export interface EventDetail {
@@ -176,13 +180,17 @@ export const REASON_INFO: Record<string, { label: string; check: string }> = {
   CHECK_FAILED: { label: "Check failed", check: "System fault: check gateway and Redis health." },
 };
 
+export type IconName =
+  | "check" | "check-circle" | "flag" | "eye" | "ban" | "broken-link" | "warning" | "plus" | "tilde" | "minus" | "bang"
+  | "empty" | "half" | "filled" | "help";
+
 // Label, icon (aria-hidden, always shown with the word) and CSS class for each decision (design.md section 3).
-export const DECISION_INFO: Record<Decision, { label: string; icon: string; cls: string }> = {
-  allow: { label: "Allowed", icon: "\u2713", cls: "d-allow" },
-  flag: { label: "Flagged", icon: "\u2691", cls: "d-flag" },
-  would_block: { label: "Would block", icon: "\u25C9", cls: "d-would" },
-  block: { label: "Blocked", icon: "\u2298", cls: "d-block" },
-  revoke: { label: "Session revoked", icon: "\u2715", cls: "d-revoke" },
+export const DECISION_INFO: Record<Decision, { label: string; icon: IconName; cls: string }> = {
+  allow: { label: "Allowed", icon: "check-circle", cls: "d-allow" },
+  flag: { label: "Flagged", icon: "flag", cls: "d-flag" },
+  would_block: { label: "Would block", icon: "eye", cls: "d-would" },
+  block: { label: "Blocked", icon: "ban", cls: "d-block" },
+  revoke: { label: "Session revoked", icon: "broken-link", cls: "d-revoke" },
 };
 
 export function formatTime(unixSeconds: number): string {

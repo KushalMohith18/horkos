@@ -156,15 +156,13 @@ def test_setup_with_no_access_rows_fails_and_leaves_the_mode(monkeypatch):
 
     def handle(request):
         calls.append(request.url.path)
-        if request.url.path == "/ownership/import":
-            return httpx.Response(200, json={"imported": 1, "rejected": []})
         return httpx.Response(200, json={"version": 1, "items": []})
 
     monkeypatch.setattr(setup, "dashboard_login",
                         lambda name: httpx.Client(transport=httpx.MockTransport(handle), base_url="http://admin"))
     with pytest.raises(SystemExit):
         setup.setup("block")
-    assert calls == ["/ownership/import", "/access-rules"]
+    assert calls == ["/access-rules"]
 
 
 def test_reset_needs_yes(monkeypatch):

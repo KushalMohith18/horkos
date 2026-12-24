@@ -1,5 +1,6 @@
-"""Dashboard login: argon2 passwords, server-side sessions, CSRF on writes, admin/viewer roles.
+"""Dashboard login: argon2 passwords, TOTP second factor, server-side sessions, CSRF on writes, admin/viewer roles.
 
+A password alone gives only a pending sign-in (PENDING_COOKIE), valid on the MFA endpoints and nowhere else.
 Session record lives in Redis under a hash of the cookie value, so the raw token is never stored.
 Company and role come only from this record; the client never sends them.
 """
@@ -7,17 +8,23 @@ import asyncio
 import hashlib
 import json
 import secrets
+import time
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from typing import Optional
 
 from argon2 import PasswordHasher
 from fastapi import Depends, HTTPException, Request
+from redis.exceptions import WatchError
 
+from admin import accounts, mfa
 from common import config, keys
 
-COOKIE = "horkos_session"
-SESSION_TTL = 8 * 60 * 60
+COOKIE = "__Host-horkos_session"
+PENDING_COOKIE = "__Host-horkos_pending"
+SESSION_TTL = 8 * 60 * 60  # absolute
+IDLE_TTL = 30 * 60
+PENDING_TTL = 5 * 60
 ROLES = ("admin", "viewer")
 
 # argon2 takes about 90 ms and 64 MB, so it runs off the event loop and at most two at a time.
@@ -35,41 +42,64 @@ class User:
 
 
 def load_users(entries: Optional[list[dict]] = None) -> dict[str, dict]:
-    """Hashes passwords once at startup. Entries: {username, company, role, password}."""
+    """Hashes passwords once at startup. Entries: {username, company, role, password, setup_code}.
+
+    An account without a setup code cannot complete its first sign-in.
+    """
     if entries is None:
-        entries = json.loads(config.secret("dashboard_users.json"))
+        codes = json.loads(config.secret("dashboard_setup_codes.json"))
+        entries = [{**e, "setup_code": codes.get(e["username"])}
+                   for e in json.loads(config.secret("dashboard_users.json"))]
     users = {}
     for entry in entries:
         if entry["role"] not in ROLES:
             raise ValueError("invalid dashboard role")
         users[entry["username"]] = {
             "hash": _hasher.hash(entry["password"]), "company": entry["company"], "role": entry["role"],
+            "setup": accounts.hash_code(entry["setup_code"]) if entry.get("setup_code") else None,
         }
     return users
 
 
-async def check_password(users: dict[str, dict], username: str, password: str) -> Optional[dict]:
-    return await asyncio.get_running_loop().run_in_executor(_hashing, _verify, users, username, password)
+def hash_password(password: str) -> str:
+    return _hasher.hash(password)
 
 
-def _verify(users: dict[str, dict], username: str, password: str) -> Optional[dict]:
+async def new_hash(password: str) -> str:
+    return await asyncio.get_running_loop().run_in_executor(_hashing, hash_password, password)
+
+
+async def check_password(users: dict[str, dict], store, username: str, password: str) -> Optional[dict]:
+    """A password set by the user or a reset replaces the seeded one."""
     user = users.get(username)
-    try:
-        ok = _hasher.verify(user["hash"] if user else _DUMMY_HASH, password)
-    except Exception:  # mismatch or a malformed stored hash: deny
-        ok = False
+    stored = accounts.get(store, username)["password_hash"] or (user["hash"] if user else _DUMMY_HASH)
+    ok = await asyncio.get_running_loop().run_in_executor(_hashing, _verify, stored, password)
     return user if (user and ok) else None
 
 
+def _verify(stored: str, password: str) -> bool:
+    try:
+        return _hasher.verify(stored, password)
+    except Exception:  # mismatch or a malformed stored hash: deny
+        return False
+
+
+def _hash(token: str) -> str:
+    return hashlib.sha256(token.encode()).hexdigest()
+
+
 def _key(token: str) -> str:
-    return keys.admin_session(hashlib.sha256(token.encode()).hexdigest())
+    return keys.admin_session(_hash(token))
 
 
-async def create_session(redis, user: dict, username: str, boot: str) -> dict:
+async def create_session(redis, pending: dict) -> dict:
+    """Only called after the second factor has passed. Sets mfa_at, so the user may act at once."""
     token = secrets.token_urlsafe(32)
     csrf = secrets.token_urlsafe(32)
-    record = {"username": username, "company": user["company"], "role": user["role"], "csrf": csrf,
-              "boot": boot}
+    now = int(time.time())
+    # acct_version is the one the password was checked at: a reset during sign-in voids this session.
+    record = {"username": pending["username"], "company": pending["company"], "role": pending["role"], "csrf": csrf,
+              "created": now, "last_seen": now, "mfa_at": now, "acct_version": pending["acct_version"]}
     await redis.set(_key(token), json.dumps(record), ex=SESSION_TTL)
     return {"token": token, "record": record}
 
@@ -78,14 +108,99 @@ async def delete_session(redis, token: str) -> None:
     await redis.delete(_key(token))
 
 
+def bump_session_version(store, username: str) -> None:
+    """Voids every session of the account at its next request (password change, lost device)."""
+    accounts.bump_version(store, username)
+
+
+def _current(request: Request, record: dict) -> bool:
+    """The account still exists with the same company and role, and nothing voided it since."""
+    user = request.app.state.users.get(record["username"])
+    return bool(user) and (user["company"], user["role"]) == (record["company"], record["role"]) \
+        and accounts.get(request.app.state.store, record["username"])["version"] == record["acct_version"]
+
+
+async def _update_session(redis, token: str, **fields) -> Optional[dict]:
+    """Sets only `fields` on the stored record. Returns None if the session is gone (logged out, voided).
+
+    Watches the key and retries on a clash, so a request that read the record before another request changed
+    a field (for example a step-up) cannot write the old value back.
+    """
+    key = _key(token)
+    async with redis.pipeline() as pipe:
+        while True:
+            try:
+                await pipe.watch(key)
+                raw = await pipe.get(key)
+                if not raw:
+                    await pipe.unwatch()
+                    return None
+                record = json.loads(raw)
+                record.update(fields)
+                pipe.multi()
+                pipe.set(key, json.dumps(record), keepttl=True)  # the key exists: never revives a logged-out session
+                await pipe.execute()
+                return record
+            except WatchError:
+                continue
+
+
 async def load_session(request: Request) -> dict:
     token = request.cookies.get(COOKIE)
-    raw = await request.app.state.redis.get(_key(token)) if token else None
-    record = json.loads(raw) if raw else {}
-    # Users only change on restart, so a session from an earlier process (removed, demoted, new password) is void.
-    if record.get("boot") != request.app.state.boot:
+    redis = request.app.state.redis
+    raw = await redis.get(_key(token)) if token else None
+    if not raw:
         raise HTTPException(401, "unauthorized")
-    return record
+    record = json.loads(raw)
+    now = int(time.time())
+    if now - record["created"] > SESSION_TTL or now - record["last_seen"] > IDLE_TTL or not _current(request, record):
+        await delete_session(redis, token)
+        raise HTTPException(401, "unauthorized")
+    # The dashboard polls, so it marks reads made with nobody at the screen. The header can only shorten a session.
+    fields = {} if "x-horkos-idle" in request.headers else {"last_seen": now}
+    stored = await _update_session(redis, token, **fields)
+    if stored is None:
+        raise HTTPException(401, "unauthorized")
+    request.state.session = stored
+    return stored
+
+
+async def claim_step_up(redis, token: str) -> bool:
+    """Marks a code check as in progress on the session. False if another one already holds the mark.
+
+    Atomic (watch and retry), so parallel step-up requests cannot each check a code before the first wrong one
+    ends the session. The mark is cleared by set_mfa_at or release_step_up.
+    """
+    key = _key(token)
+    async with redis.pipeline() as pipe:
+        while True:
+            try:
+                await pipe.watch(key)
+                raw = await pipe.get(key)
+                record = json.loads(raw) if raw else None
+                if record is None or record.get("step_up_inflight"):
+                    await pipe.unwatch()
+                    return False
+                record["step_up_inflight"] = True
+                pipe.multi()
+                pipe.set(key, json.dumps(record), keepttl=True)
+                await pipe.execute()
+                return True
+            except WatchError:
+                continue
+
+
+async def release_step_up(redis, token: str) -> None:
+    await _update_session(redis, token, step_up_inflight=False)
+
+
+async def set_mfa_at(request: Request) -> None:
+    """Called after a fresh code passed on an existing session (step-up). Clears the in-progress mark."""
+    stored = await _update_session(request.app.state.redis, request.cookies[COOKIE], mfa_at=int(time.time()),
+                                   step_up_inflight=False)
+    if stored is None:
+        raise HTTPException(401, "unauthorized")
+    request.state.session = stored
 
 
 async def require_user(request: Request) -> User:
@@ -97,7 +212,48 @@ async def require_user(request: Request) -> User:
     return User(record["username"], record["company"], record["role"])
 
 
-async def require_admin(user: User = Depends(require_user)) -> User:
+async def require_admin(request: Request, user: User = Depends(require_user)) -> User:
     if user.role != "admin":
+        request.app.state.store.audit(user.company, user.username, "auth.role_refused", f"path:{request.url.path}", "")
         raise HTTPException(403, "admin role required")
     return user
+
+
+async def require_step_up(request: Request, user: User = Depends(require_user)) -> User:
+    """For the actions in decision D13: a code from the last FRESH_SECONDS must have passed."""
+    if int(time.time()) - request.state.session.get("mfa_at", 0) > mfa.FRESH_SECONDS:
+        request.app.state.store.audit(user.company, user.username, "auth.step_up_required",
+                                      f"path:{request.url.path}", "")
+        raise HTTPException(403, "fresh code required")
+    return user
+
+
+# Pending sign-in: password passed, second factor not yet. Only the MFA endpoints in routes_auth read it.
+
+def _pending_key(token: str) -> str:
+    return keys.admin_pending(_hash(token))
+
+
+async def create_pending(redis, username: str, company: str, role: str, state: str, version: int) -> str:
+    token = secrets.token_urlsafe(32)
+    record = {"username": username, "company": company, "role": role, "state": state, "wrong": 0,
+              "acct_version": version}
+    await redis.set(_pending_key(token), json.dumps(record), ex=PENDING_TTL)
+    return token
+
+
+async def load_pending(request: Request) -> tuple[str, dict]:
+    token = request.cookies.get(PENDING_COOKIE)
+    raw = await request.app.state.redis.get(_pending_key(token)) if token else None
+    record = json.loads(raw) if raw else {}
+    if not record or not _current(request, record):
+        raise HTTPException(401, "sign in again")
+    return token, record
+
+
+async def save_pending(redis, token: str, record: dict) -> None:
+    await redis.set(_pending_key(token), json.dumps(record), keepttl=True, xx=True)
+
+
+async def drop_pending(redis, token: str) -> None:
+    await redis.delete(_pending_key(token))

@@ -48,8 +48,23 @@ Run these from the repository root, in this order. On Linux and macOS use `.venv
        docker compose -f docker-compose.yml -f docker-compose.measure.yml up -d
        .venv/Scripts/python traffic/setup.py --mode block
 
-Open the dashboard at http://127.0.0.1:8081 and sign in with a dashboard account from `secrets/client/dashboard_users.json`
-(usernames `acme-admin`, `acme-viewer`, `globex-admin`, `globex-viewer`). Sessions and events appear there.
+Open the dashboard at http://127.0.0.1:8081. Accounts are `acme-admin`, `acme-viewer`, `globex-admin` and
+`globex-viewer`; sessions and events appear there.
+
+### Dashboard sign-in
+- First sign-in: the password from `secrets/client/dashboard_users.json`, then a new password (at least 12 characters)
+  with that account's code from `secrets/client/dashboard_setup_codes.json`, then an authenticator app (TOTP) and
+  ten single-use recovery codes. Later: password and code.
+- The scripts above do this themselves for the accounts they use and keep the new password and TOTP secret in
+  `secrets/client/dashboard_state.json`, encrypted with `dashboard_state.key` beside it. To use one of those accounts
+  in the browser, read its password and secret (test accounts only; this prints them, so do not copy the output into
+  logs or chat), sign in with that password and add the secret to your authenticator:
+  `.venv/Scripts/python -c "from traffic import client; print(client._state()['acme-admin'])"`
+- Lost device or exposed password: `docker compose exec admin python -m admin.reset_account <username>` prints a
+  temporary password and setup code. Hand them over separately.
+- After such a reset the scripts cannot sign in with the seeded or saved values. Pass the printed values for one run:
+  `HORKOS_RESET_PASSWORD=... HORKOS_RESET_SETUP_CODE=... .venv/Scripts/python traffic/setup.py`. They are used only for
+  that sign-in; the script then keeps the new password and TOTP secret as above.
 
 ## Attacks
 With the stack from step 4. Each command prints one JSON line and exits 1 if the attack errors or does harm.

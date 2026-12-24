@@ -1,15 +1,12 @@
 import { useEffect, useId, useRef, useState, type ChangeEvent } from 'react';
 import { api, ApiError } from '../api';
-import type { AccessItem, AccessList, ObjectRef, Sensitivity, SpecResult } from '../types';
-import { ADMIN_REQUIRED, ConfirmDialog, LoadError, Skeleton, messageOf, useLoad, type Me } from './ui';
+import type { AccessItem, AccessList, IconName, Sensitivity, SpecResult } from '../types';
+import { ADMIN_REQUIRED, ConfirmDialog, ConnectionLost, LoadError, Skeleton, messageOf, useLoad, type Me } from './ui';
+import { Icon } from './Icon';
 
 // Role names follow docs/contracts.md section 10.
 const ROLES: string[] = ['customer', 'admin'];
-const SENSITIVITIES: Sensitivity[] = ['public_read', 'normal', 'sensitive'];
-const RANK: Record<string, number> = { public_read: 0, normal: 1, sensitive: 2 };
-const OBJECT_TYPES: string[] = ['user', 'order', 'invoice', 'account', 'card', 'payment'];
-const LOCATIONS: ObjectRef['location'][] = ['path', 'query', 'body', 'response'];
-const CREATES = ['order', 'payment', 'invoice'];
+const SENSITIVITY_LABEL: Record<Sensitivity, string> = { public_read: 'Public read', normal: 'Normal', sensitive: 'Sensitive' };
 const MAX_SPEC_BYTES = 1024 * 1024;
 const CONFLICT = 'Someone else changed this table. Check the latest version, then save again.';
 const ROW_CHANGED = 'Someone else changed this rule. The form now shows the latest values: make your change again.';
@@ -18,20 +15,16 @@ type Draft = {
   version: number; // table version the admin was looking at when editing started
   base: string; // the rule as it was then
   roles: string[];
-  sensitivity: Sensitivity;
-  object_refs: ObjectRef[];
-  creates: string;
-  prev_step: string | null;
   admin_any_object: boolean;
   rate_limit_per_min: string;
 };
 
-const STATUS: Record<string, { icon: string; word: string }> = {
-  approved: { icon: '\u2713', word: 'Approved' },
-  needs: { icon: '!', word: 'Needs approval' },
-  new: { icon: '+', word: 'New' },
-  changed: { icon: '~', word: 'Changed' },
-  removed: { icon: '\u2212', word: 'Removed' },
+const STATUS: Record<string, { icon: IconName; word: string }> = {
+  approved: { icon: 'check', word: 'Approved' },
+  needs: { icon: 'bang', word: 'Needs approval' },
+  new: { icon: 'plus', word: 'New' },
+  changed: { icon: 'tilde', word: 'Changed' },
+  removed: { icon: 'minus', word: 'Removed' },
 };
 
 function statusOf(r: AccessItem) {
@@ -41,16 +34,10 @@ function statusOf(r: AccessItem) {
 }
 
 function weakens(orig: AccessItem, d: Draft): boolean {
-  const refKey = (o: ObjectRef) => `${o.type}/${o.location}/${o.name}`;
-  const kept = new Set(d.object_refs.map(refKey));
   return (
     (d.admin_any_object && !orig.admin_any_object) ||
-    RANK[d.sensitivity] < RANK[orig.sensitivity] ||
     d.roles.some((role) => !orig.roles.includes(role)) ||
-    Number(d.rate_limit_per_min) > orig.rate_limit_per_min ||
-    (!!orig.prev_step && d.prev_step?.trim() !== orig.prev_step) ||
-    (!!orig.creates && d.creates !== orig.creates.type) ||
-    orig.object_refs.some((o) => !kept.has(refKey(o)))
+    Number(d.rate_limit_per_min) > orig.rate_limit_per_min
   );
 }
 
@@ -63,10 +50,6 @@ function toDraft(r: AccessItem, version: number): Draft {
     version,
     base: ruleKey(r),
     roles: [...r.roles],
-    sensitivity: r.sensitivity,
-    object_refs: r.object_refs.map((o) => ({ ...o })),
-    creates: r.creates?.type ?? '',
-    prev_step: r.prev_step,
     admin_any_object: r.admin_any_object,
     rate_limit_per_min: String(r.rate_limit_per_min),
   };
@@ -201,10 +184,6 @@ export default function AccessTable({ me }: { me: Me }) {
       setDraftError('Choose at least one role.');
       return;
     }
-    if (draft.object_refs.some((o) => o.name.trim() === '')) {
-      setDraftError('Every ID field needs a name.');
-      return;
-    }
     setDraftError(null);
     const orig = items.find((r) => r.id === editId);
     if (orig && weakens(orig, draft)) {
@@ -220,20 +199,11 @@ export default function AccessTable({ me }: { me: Me }) {
     setBusy(true);
     setDraftError(null);
     setNotice(null);
-    const original = items.find((r) => r.id === editId);
     try {
+      // The server accepts only these fields (docs/contracts.md section 11).
       await api<AccessItem>('PATCH', `/access-rules/${editId}`, {
         version: draft.version,
         roles: draft.roles,
-        sensitivity: draft.sensitivity,
-        object_refs: draft.object_refs,
-        creates:
-          draft.creates === ''
-            ? null
-            : original?.creates?.type === draft.creates
-              ? original.creates
-              : { type: draft.creates, response_field: draft.creates === 'payment' ? 'payment_id' : draft.creates === 'invoice' ? 'invoice_id' : 'id' },
-        prev_step: draft.prev_step && draft.prev_step.trim() !== '' ? draft.prev_step.trim() : null,
         admin_any_object: draft.admin_any_object,
         rate_limit_per_min: Number(draft.rate_limit_per_min),
       });
@@ -305,11 +275,7 @@ export default function AccessTable({ me }: { me: Me }) {
 
       {loading && !data && <Skeleton label="Loading access rules..." />}
       {error && !data && <LoadError message="Could not load the access table." onRetry={reload} />}
-      {error && data && (
-        <p className="banner error" role="alert">
-          Connection lost. Showing data from {updatedAt ? new Date(updatedAt * 1000).toLocaleTimeString() : 'earlier'}.
-        </p>
-      )}
+      <ConnectionLost since={error && data ? (updatedAt ? new Date(updatedAt * 1000).toLocaleTimeString() : 'earlier') : null} />
       {data && items.length === 0 && <p>No rules yet. Upload an OpenAPI specification.</p>}
 
       {items.length > 0 && (
@@ -352,7 +318,7 @@ export default function AccessTable({ me }: { me: Me }) {
                       </div>
                     </td>
                     <td>{r.roles.join(', ')}</td>
-                    <td>{r.sensitivity}</td>
+                    <td>{SENSITIVITY_LABEL[r.sensitivity]}</td>
                     <td className="mono">
                       {r.object_refs.length
                         ? r.object_refs.map((o) => `${o.name} (${o.type}, ${o.location})`).join('; ')
@@ -362,7 +328,7 @@ export default function AccessTable({ me }: { me: Me }) {
                     <td>{r.rate_limit_per_min}</td>
                     <td>
                       <span className={`status status-${st.word.toLowerCase().replace(/\s+/g, '-')}`}>
-                        <span aria-hidden="true">{st.icon}</span> {st.word}
+                        <Icon name={st.icon} /> {st.word}
                       </span>
                     </td>
                     <td>
@@ -439,10 +405,6 @@ function EditForm({
     if (!busy && error && document.activeElement === document.body) headingRef.current?.focus();
   }, [busy, error]);
 
-  function setRef(i: number, patch: Partial<ObjectRef>) {
-    setDraft({ object_refs: draft.object_refs.map((o, j) => (j === i ? { ...o, ...patch } : o)) });
-  }
-
   return (
     <form
       className="card edit-form"
@@ -475,98 +437,19 @@ function EditForm({
         ))}
       </fieldset>
 
-      <div className="form-group">
-        <label htmlFor={`${id}-sens`}>Sensitivity</label>
-        <select
-          id={`${id}-sens`}
-          value={draft.sensitivity}
-          onChange={(e) => setDraft({ sensitivity: e.target.value as Sensitivity })}
-        >
-          {SENSITIVITIES.map((s) => (
-            <option key={s} value={s}>
-              {s}
-            </option>
-          ))}
-        </select>
-      </div>
-
-      <fieldset className="form-group">
-        <legend>ID fields</legend>
-        {draft.object_refs.map((o, i) => (
-          <div className="id-row" key={i}>
-            <label>
-              <span className="visually-hidden">Type</span>
-              <select value={o.type} onChange={(e) => setRef(i, { type: e.target.value })}>
-                {(OBJECT_TYPES.includes(o.type) ? OBJECT_TYPES : [o.type, ...OBJECT_TYPES]).map((t) => (
-                  <option key={t} value={t}>
-                    {t}
-                  </option>
-                ))}
-              </select>
-            </label>
-            <label>
-              <span className="visually-hidden">Location</span>
-              <select value={o.location} onChange={(e) => setRef(i, { location: e.target.value as ObjectRef['location'] })}>
-                {LOCATIONS.map((l) => (
-                  <option key={l} value={l}>
-                    {l}
-                  </option>
-                ))}
-              </select>
-            </label>
-            <label>
-              <span className="visually-hidden">Name</span>
-              <input
-                className="mono"
-                value={o.name}
-                maxLength={100}
-                onChange={(e) => setRef(i, { name: e.target.value })}
-              />
-            </label>
-            <button
-              type="button"
-              className="btn"
-              onClick={() => setDraft({ object_refs: draft.object_refs.filter((_, j) => j !== i) })}
-            >
-              Remove
-            </button>
-          </div>
-        ))}
-        <button
-          type="button"
-          className="btn"
-          onClick={() => setDraft({ object_refs: [...draft.object_refs, { type: 'order', location: 'path', name: '' }] })}
-        >
-          Add ID field
-        </button>
-      </fieldset>
-
-      <div className="form-group">
-        <label htmlFor={`${id}-creates`}>Creates</label>
-        <select
-          id={`${id}-creates`}
-          value={draft.creates}
-          onChange={(e) => setDraft({ creates: e.target.value })}
-        >
-          <option value="">None</option>
-          {CREATES.map((c) => (
-            <option key={c} value={c}>
-              {c}
-            </option>
-          ))}
-        </select>
-      </div>
-
-      <div className="form-group">
-        <label htmlFor={`${id}-prev`}>Previous step</label>
-        <input
-          id={`${id}-prev`}
-          className="mono"
-          value={draft.prev_step ?? ''}
-          maxLength={200}
-          onChange={(e) => setDraft({ prev_step: e.target.value })}
-        />
-      </div>
+      <dl className="facts">
+        <dt>Sensitivity</dt>
+        <dd>{SENSITIVITY_LABEL[rule.sensitivity]}</dd>
+        <dt>ID fields</dt>
+        <dd className="mono">
+          {rule.object_refs.length ? rule.object_refs.map((o) => `${o.name} (${o.type}, ${o.location})`).join('; ') : 'None'}
+        </dd>
+        <dt>Creates</dt>
+        <dd>{rule.creates?.type ?? 'None'}</dd>
+        <dt>Previous step</dt>
+        <dd className="mono">{rule.prev_step ?? 'None'}</dd>
+      </dl>
+      <p className="muted">These four fields are read-only here.</p>
 
       <div className="form-group">
         <label htmlFor={`${id}-rate`}>Limit per min</label>

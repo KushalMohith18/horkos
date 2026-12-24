@@ -35,7 +35,8 @@ def otp(kind: str, value: str) -> str: return f"h:api:{API}:otp:{safe(kind)}:{di
 
 # Admin service only
 def admin_session(token_hash: str) -> str: return f"h:admin:sess:{safe(token_hash)}"
-def admin_login(kind: str, value: str) -> str: return f"h:admin:login:{safe(kind)}:{digest(value)}"  # kind: user|ip
+def admin_login(kind: str, value: str) -> str: return f"h:admin:login:{safe(kind)}:{digest(value)}"  # attempt counters
+def admin_pending(token_hash: str) -> str: return f"h:admin:pending:{safe(token_hash)}"  # sign-in before MFA, 5 min
 
 
 # Per company
@@ -52,6 +53,8 @@ def history(company: str, user: str) -> str: return f"h:{safe(company)}:hist:{sa
 def object_miss(company: str, user: str) -> str: return f"h:{safe(company)}:objmiss:{safe(user)}"
 def payment(company: str, payment_id: str) -> str: return f"h:{safe(company)}:pay:{safe(payment_id)}"  # hash order_id, amount, user, state
 def coupon(company: str, code: str, user: str) -> str: return f"h:{safe(company)}:coupon:{digest(code)}:{safe(user)}"
+def grant(company: str, type_: str, id_: str, user: str) -> str:  # hash company, user, level, expires_at, grant_id; absent = no grant
+    return f"h:{safe(company)}:grant:{safe(type_)}:{safe(id_)}:{safe(user)}"
 
 
 def shadow(key: str) -> str:

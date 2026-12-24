@@ -16,7 +16,9 @@ class Snapshot(BaseModel):
     recent_ops: list[str] = []          # last 30 operations
     expected_next: Optional[str] = None
     unusual_step: Optional[str] = None
+    unusual_index: Optional[int] = None  # position of unusual_step in recent_ops
     owner_match: Optional[bool] = None
+    grant_id: Optional[str] = None       # grant that satisfied the ownership check
 
 
 class Event(BaseModel):

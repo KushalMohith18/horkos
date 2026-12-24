@@ -11,7 +11,7 @@ import ModeSwitch from "./pages/ModeSwitch";
 import Timeline from "./pages/Timeline";
 import { api } from "./api";
 import { usePoll } from "./usePoll";
-import { formatTime } from "./types";
+import { DECISION_INFO, formatTime } from "./types";
 
 type Handler = (method: string, path: string) => unknown;
 let handler: Handler;
@@ -195,10 +195,7 @@ test("1: a failing chart reports the age of the chart, not of the events", async
 
 test.each([
   ["rate limit raised", 'input[type="number"]', "11", true],
-  ["previous step cleared", 'input[maxlength="200"]', "", true],
-  ["previous step changed", 'input[maxlength="200"]', "GET /y", true],
   ["rate limit lowered", 'input[type="number"]', "9", false],
-  ["creates cleared", 'select[id$="-creates"]', "", true],
 ])("4: %s", async (_, selector, value, asks) => {
   handler = () => ({ version: 1, items: [rule()] });
   await show(<AccessTable me={admin} />);
@@ -207,6 +204,35 @@ test.each([
   await click(button("Save"));
   expect(host.querySelector("dialog")!.open).toBe(asks);
   expect(calls.some((c) => c.startsWith("PATCH"))).toBe(!asks);
+});
+
+test.each([
+  ["a role added", ".form-group input[type=checkbox]:not(:checked)"],
+  ["admin access to any object turned on", ".edit-form > label.check input"],
+])("4: %s asks first", async (_, selector) => {
+  handler = () => ({ version: 1, items: [rule()] });
+  await show(<AccessTable me={admin} />);
+  await click(button("Edit"));
+  await click(host.querySelector<HTMLButtonElement>(selector)!);
+  await click(button("Save"));
+  expect(host.querySelector("dialog")!.open).toBe(true);
+  expect(calls.some((c) => c.startsWith("PATCH"))).toBe(false);
+});
+
+test("4: save sends only the three editable fields and shows the rest read-only", async () => {
+  let body: Record<string, unknown> = {};
+  vi.stubGlobal("fetch", async (_url: string, init: RequestInit) => {
+    if (init.method !== "PATCH") return json({ version: 1, items: [rule()] });
+    body = JSON.parse(init.body as string);
+    return json({});
+  });
+  await show(<AccessTable me={admin} />);
+  await click(button("Edit"));
+  expect(host.querySelector('select[id$="-creates"]')).toBeNull();
+  expect(host.querySelector('input[maxlength="200"]')).toBeNull();
+  expect(host.querySelector("dl")!.textContent).toContain("GET /cart");
+  await click(button("Save"));
+  expect(Object.keys(body).sort()).toEqual(["admin_any_object", "rate_limit_per_min", "roles", "version"]);
 });
 
 test("5: Edit works again when the edited row disappears", async () => {
@@ -459,6 +485,24 @@ test("event strings render as text, in the list and the drawer", async () => {
   expect(host.querySelector("img")).toBeNull();
 });
 
+test("drawer: the unusual step is named in the warning and marked in the call chain", async () => {
+  handler = (_, path) =>
+    path === "/events/u1"
+      ? {
+          ...detail,
+          operation: "GET /b",
+          call_chain: ["GET /a", "GET /b", "GET /a", "GET /b"],
+          snapshot: { unusual_step: "GET /b", unusual_index: 1 },
+        }
+      : { items: [], next: null };
+  await show(<Drawer id="u1" me={admin} onClose={() => {}} />);
+  expect(host.textContent).toContain("Unusual step: GET /b");
+  const items = [...host.querySelectorAll("ol li")].map((li) => li.textContent);
+  expect(items[1]).toContain("(unusual step)");
+  expect(items[3]).not.toContain("(unusual step)");
+  expect(items.filter((t) => t?.includes("(unusual step)"))).toHaveLength(1);
+});
+
 test("drawer: revoke needs a reason, then posts it; feedback is posted", async () => {
   handler = (method) => (method === "POST" ? new Response(null, { status: 204 }) : detail);
   await show(<Drawer id="u1" me={admin} onClose={() => {}} />);
@@ -475,6 +519,17 @@ test("drawer: revoke needs a reason, then posts it; feedback is posted", async (
   await click(confirm());
   await click(button("Mark false positive"));
   expect(calls.filter((c) => c.startsWith("POST"))).toEqual(["POST /sessions/s1/revoke", "POST /events/u1/feedback"]);
+});
+
+test("drawer: the recorded-only note is linked to Confirm and Mark false positive, not to revoke or unblock", async () => {
+  await show(<Drawer id="u1" me={admin} onClose={() => {}} />);
+  const note = host.querySelector("#feedback-note")!;
+  expect(note.textContent).toBe("Recorded only. Does not allow or train.");
+  const described = [...host.querySelectorAll("button[aria-describedby]")].map((b) => b.textContent);
+  expect(described).toEqual(["Confirm", "Mark false positive"]);
+  for (const label of ["Revoke session", "Unblock session", "Unblock user"]) {
+    expect(button(label).hasAttribute("aria-describedby")).toBe(false);
+  }
 });
 
 test("drawer: a viewer has no usable admin action", async () => {
@@ -508,6 +563,18 @@ test("access table and audit have a top level heading", async () => {
   expect(host.querySelector("h1")!.textContent).toBe("Audit");
 });
 
+test("chart shows the first and last bucket time and the maximum count as text", async () => {
+  const first = { ts: 1_700_000_000, allow: 2, flag: 0, would_block: 0, block: 0, revoke: 0 };
+  const last = { ts: 1_700_000_600, allow: 1, flag: 5, would_block: 0, block: 0, revoke: 0 };
+  handler = (_, path) =>
+    path.startsWith("/timeline") ? { buckets: [first, last] } : path.startsWith("/summary") ? never() : { items: [], next: null };
+  await show(<Timeline me={admin} />);
+  const axis = host.querySelector(".chart-axis")!;
+  expect(axis.querySelectorAll("time")[0].textContent).toBe(formatTime(first.ts));
+  expect(axis.querySelectorAll("time")[1].textContent).toBe(formatTime(last.ts));
+  expect(axis.textContent).toContain("Max 6 per 10 minutes");
+});
+
 test("chart segments differ by pattern, not colour alone, and the legend shows the same patterns", async () => {
   const bucket = { ts: 1, allow: 1, flag: 1, would_block: 1, block: 1, revoke: 1 };
   handler = (_, path) =>
@@ -518,4 +585,176 @@ test("chart segments differ by pattern, not colour alone, and the legend shows t
   expect(new Set(segments).size).toBe(5);
   expect(fills(".legend rect:nth-child(2)")).toEqual(segments);
   for (const fill of segments.filter((f) => f !== "none")) expect(host.querySelector(fill!.slice(4, -1))).not.toBeNull();
+});
+
+test("failed loads show the shared error banner with Retry", async () => {
+  handler = () => Promise.reject(new Error("down"));
+  await show(<Timeline me={admin} />);
+  const alerts = [...host.querySelectorAll('.banner.error[role="alert"]')];
+  expect(alerts.length).toBeGreaterThan(0);
+  for (const a of alerts) expect(a.textContent).toBe("Could not load events. Retry");
+});
+
+test("status icons are inline SVG hidden from assistive tech, and the open incidents count has no decision colour", async () => {
+  handler = (_, path) =>
+    path.startsWith("/timeline") ? { buckets: [] } : path.startsWith("/summary") ? never() : { items: [], next: null };
+  await show(<Timeline me={admin} />);
+  const cards = host.querySelector(".cards")!;
+  expect(cards.querySelectorAll("svg.icon[aria-hidden='true'][focusable='false']").length).toBe(6);
+  expect(cards.textContent).not.toMatch(/[\u2691\u2713\u25C9\u2298\u2715\u26A0]/);
+  const incidents = [...cards.querySelectorAll(".tag")].find((t) => t.textContent!.includes("Open incidents"))!;
+  expect(incidents.classList.contains("d-neutral")).toBe(true);
+  expect(incidents.classList.contains("d-flag")).toBe(false);
+});
+
+test("access table shows sensitivity as words, not stored values", async () => {
+  handler = () => ({ version: 1, items: [rule({ sensitivity: "public_read" })] });
+  await show(<AccessTable me={admin} />);
+  expect(host.querySelector("tbody")!.textContent).toContain("Public read");
+  expect(host.querySelector("tbody")!.textContent).not.toContain("public_read");
+});
+
+test("a failed refresh keeps the table and reports 'Connection lost' as a status, not an alert", async () => {
+  let down = false;
+  handler = (method) => {
+    if (method === "POST") {
+      down = true;
+      return { applied: true };
+    }
+    return down ? new Response("{}", { status: 500 }) : { version: 1, items: [rule({ approved: false })] };
+  };
+  await show(<AccessTable me={admin} />);
+  await click(host.querySelector('tbody input[type="checkbox"]')!);
+  await click(button("Approve selected (1)"));
+  const banner = [...host.querySelectorAll(".banner")].find((b) => b.textContent!.startsWith("Connection lost"))!;
+  expect(banner).toBeDefined();
+  expect(banner.closest("[role]")!.getAttribute("role")).toBe("status");
+  expect(host.querySelector("tbody")!.textContent).toContain("GET /x");
+});
+
+test("the mode group's legend is its first child, so it names the group for screen readers", async () => {
+  handler = () => ({ mode: "alert", all_approved: true });
+  await show(<ModeSwitch me={admin} />);
+  const group = host.querySelector("fieldset.mode-group")!;
+  expect(group.firstElementChild!.tagName).toBe("LEGEND");
+  expect(group.querySelector("legend")!.textContent).toBe("Mode: alert");
+});
+
+test("the connection-lost live region is mounted before there is anything to announce", async () => {
+  handler = () => ({ items: [], next: null });
+  await show(<Audit me={admin} />);
+  const regions = [...host.querySelectorAll('[role="status"]')];
+  expect(regions.some((r) => r.textContent === "")).toBe(true);
+});
+
+test("the chart sizing rule does not stretch the legend icons", async () => {
+  handler = (_, path) =>
+    path.startsWith("/timeline")
+      ? { buckets: [{ ts: 0, allow: 1, flag: 0, would_block: 0, block: 0, revoke: 0 }] }
+      : path.startsWith("/summary") ? never() : { items: [], next: null };
+  await show(<Timeline me={admin} />);
+  // @ts-expect-error node types are not part of the dashboard build
+  const css: string = (await import("node:fs")).readFileSync("src/styles.css", "utf8");
+  const selector = /^([^{\n]+?)\s*\{ width: 100%; height: 200px/m.exec(css)![1];
+  expect(host.querySelectorAll(selector).length).toBe(1);
+  expect(host.querySelector(".legend svg.icon")!.matches(selector)).toBe(false);
+});
+
+test("sign-in: a wrong password shows one message and clears the password field", async () => {
+  handler = (_, path) => {
+    if (path === "/auth/me") return refused(401, "no session");
+    if (path === "/auth/login") return refused(401, "username or password is wrong");
+    return never();
+  };
+  await show(<App />);
+  const form = host.querySelector("form")!;
+  await type(form.querySelector<HTMLInputElement>("input[name=username]")!, "a");
+  await type(form.querySelector<HTMLInputElement>("input[name=password]")!, "wrong");
+  await click(button("Sign in"));
+  expect(host.querySelector("[role=alert]")?.textContent).toBe("Username or password is wrong.");
+  expect(form.querySelector<HTMLInputElement>("input[name=password]")!.value).toBe("");
+});
+
+test("sign-in: a rate-limited attempt says to wait, not that the password is wrong", async () => {
+  handler = (_, path) => {
+    if (path === "/auth/me") return refused(401, "no session");
+    if (path === "/auth/login") return refused(429, "too many attempts");
+    return never();
+  };
+  await show(<App />);
+  const form = host.querySelector("form")!;
+  await type(form.querySelector<HTMLInputElement>("input[name=username]")!, "a");
+  await type(form.querySelector<HTMLInputElement>("input[name=password]")!, "x");
+  await click(button("Sign in"));
+  expect(host.querySelector("[role=alert]")?.textContent).toContain("Too many attempts");
+});
+
+test("a 401 on a poll ends the session and returns to sign-in", async () => {
+  handler = (_, path) => {
+    if (path === "/auth/me") return { ...admin, csrf_token: "t" };
+    if (path.startsWith("/summary")) return refused(401, "no session");
+    return never();
+  };
+  await show(<App />);
+  await tick(2000);
+  expect(host.textContent).toContain("Your session ended. Sign in again.");
+});
+
+test("every status tag on the access table and timeline pairs an icon with a word", async () => {
+  handler = (_, path) => {
+    if (path.startsWith("/access-rules")) {
+      return {
+        version: 1,
+        items: [
+          rule({ id: 1, approved: true }),
+          rule({ id: 2, approved: false }),
+          rule({ id: 3, approved: false, change: "new" }),
+          rule({ id: 4, approved: false, change: "changed" }),
+          rule({ id: 5, approved: false, change: "removed" }),
+        ],
+      };
+    }
+    if (path.startsWith("/timeline")) return { buckets: [] };
+    if (path.startsWith("/summary")) return never();
+    return { items: [event("e1"), { ...event("e2"), decision: "block" }], next: null };
+  };
+  const expectIconAndWord = (nodes: Element[]) => {
+    expect(nodes.length).toBeGreaterThan(0);
+    for (const n of nodes) {
+      expect(n.querySelector("svg.icon[aria-hidden='true']")).not.toBeNull();
+      expect(n.textContent!.replace(/\s+/g, " ").trim()).toMatch(/[A-Za-z]{3}/);
+    }
+  };
+  await show(<AccessTable me={admin} />);
+  const access = [...host.querySelectorAll(".status")];
+  expectIconAndWord(access);
+  expect(access.map((n) => n.textContent!.trim())).toEqual(["Approved", "Needs approval", "New", "Changed", "Removed"]);
+  await show(<Timeline me={admin} />);
+  expectIconAndWord([...host.querySelectorAll(".tag")]);
+  const words = [...host.querySelectorAll(".tag")].map((n) => n.textContent!.trim());
+  expect(words).toEqual(expect.arrayContaining(Object.values(DECISION_INFO).map((d) => d.label)));
+});
+
+test("access table and timeline render without console warnings or errors", async () => {
+  const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+  const error = vi.spyOn(console, "error").mockImplementation(() => {});
+  handler = (_, path) =>
+    path.startsWith("/access-rules")
+      ? { version: 1, items: [rule({ approved: false, change: "new" })] }
+      : path.startsWith("/timeline") ? { buckets: [] } : path.startsWith("/summary") ? never() : { items: [event("e1")], next: null };
+  await show(<AccessTable me={admin} />);
+  await show(<Timeline me={admin} />);
+  expect(warn).not.toHaveBeenCalled();
+  expect(error).not.toHaveBeenCalled();
+});
+
+test("access table controls are native buttons and checkboxes, so keyboard users reach them with Tab", async () => {
+  handler = () => ({ version: 1, items: [rule({ approved: false })] });
+  await show(<AccessTable me={admin} />);
+  const box = host.querySelector<HTMLInputElement>('tbody input[type="checkbox"]')!;
+  const edit = host.querySelector<HTMLButtonElement>("tbody button")!;
+  expect(box.tagName).toBe("INPUT");
+  expect(edit.tagName).toBe("BUTTON");
+  expect(box.tabIndex).toBeGreaterThanOrEqual(0);
+  expect(edit.tabIndex).toBeGreaterThanOrEqual(0);
 });

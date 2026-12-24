@@ -13,6 +13,7 @@
   --flag-bg: #fff2d6;
   --would: #5b3fa8;
   --would-bg: #efeafb;
+  --changed-bg: #e4e9f0;
   --block: #b3261e;
   --block-bg: #fce8e6;
   --revoke: #ffffff;
@@ -37,7 +38,7 @@ h1, h2, h3 {
   margin: 0 0 8px;
   font-weight: 600;
 }
-h1.page-title { font-size: 22px; }
+h1.page-title { font-size: 22px; margin-bottom: 16px; }
 h2.section-title, h2 { font-size: 18px; }
 h3 { font-size: 14px; }
 
@@ -90,7 +91,7 @@ a { color: var(--primary); }
 .company { color: var(--muted); }
 .topbar nav { display: flex; gap: 12px; }
 .topbar nav a { color: var(--text); text-decoration: none; padding: 4px 0; }
-.topbar nav a[aria-current="page"] { font-weight: 600; border-bottom: 2px solid var(--primary); }
+.topbar nav a[aria-current="page"] { font-weight: 500; border-bottom: 2px solid var(--primary); }
 .topbar-right { margin-left: auto; display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
 .who { color: var(--muted); }
 
@@ -114,11 +115,11 @@ a { color: var(--primary); }
 .cards {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(160px, 1fr));
-  gap: 12px;
+  gap: 16px;
   margin-bottom: 16px;
 }
 .cards .card { margin-bottom: 0; }
-.count-value { font-size: 22px; font-weight: 600; margin: 8px 0 0; }
+.count-value { font-size: 22px; font-weight: 600; margin: 8px 0 0; font-variant-numeric: tabular-nums; }
 
 /* Buttons and fields */
 .btn {
@@ -132,7 +133,8 @@ a { color: var(--primary); }
   cursor: pointer;
 }
 .btn:disabled { opacity: 0.55; cursor: not-allowed; }
-.btn-primary { background: var(--primary); border-color: var(--primary); color: #ffffff; }
+.btn:not(:disabled, .btn-primary, .btn-danger):hover { background: var(--bg); }
+.btn-primary { background: var(--primary); border-color: var(--primary); color: var(--surface); }
 .link-btn {
   background: none;
   border: 0;
@@ -144,7 +146,7 @@ a { color: var(--primary); }
 }
 
 .field { display: flex; flex-direction: column; gap: 4px; margin-bottom: 12px; }
-.field > span { font-weight: 600; }
+.field > span { font-weight: 500; }
 input, select, textarea {
   min-height: 32px;
   padding: 4px 8px;
@@ -175,16 +177,16 @@ textarea { min-height: 72px; }
   color: var(--block);
   border: 1px solid var(--block);
 }
-.warn { color: var(--flag); font-weight: 600; }
+.warn { color: var(--flag); font-weight: 500; }
 
-/* Tags: icon plus word, never colour alone */
+/* Tags: icon plus word, never colour alone. Small radius, not a pill, so they read as status text */
 .tag {
   display: inline-flex;
   align-items: center;
   gap: 4px;
   padding: 2px 8px;
-  border-radius: 999px;
-  font-weight: 600;
+  border-radius: 4px;
+  font-weight: 500;
   white-space: nowrap;
 }
 .d-allow { color: var(--allow); background: var(--allow-bg); }
@@ -192,29 +194,46 @@ textarea { min-height: 72px; }
 .d-would { color: var(--would); background: var(--would-bg); }
 .d-block { color: var(--block); background: var(--block-bg); }
 .d-revoke { color: var(--revoke); background: var(--revoke-bg); }
+/* Counts that are not a decision or rule status (open incidents): no decision colour. */
+.d-neutral { color: var(--text); background: var(--changed-bg); }
+
+.icon {
+  flex: none;
+  width: 1em;
+  height: 1em;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 2;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  vertical-align: -0.125em;
+}
 
 /* Chart segments: text colour of each decision; revoke uses its background colour */
-.seg { stroke: #ffffff; stroke-width: 1; }
+.seg { stroke: var(--surface); stroke-width: 1; }
 .seg-allow { fill: var(--allow); }
 .seg-flag { fill: var(--flag); }
 .seg-would_block { fill: var(--would); }
 .seg-block { fill: var(--block); }
 .seg-revoke { fill: var(--revoke-bg); }
-.chart .swatch { display: inline-block; width: 16px; height: 16px; background: none; border-radius: 2px; vertical-align: -1px; }
+.chart .swatch { display: inline-block; width: 16px; height: 16px; background: none; border-radius: 4px; vertical-align: -1px; }
 .chart { margin: 0; }
-.chart svg { width: 100%; height: 200px; display: block; background: var(--bg); }
+.chart-axis { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 8px; margin: 8px 0 0; font-variant-numeric: tabular-nums; }
+/* Full row, so the last time stays at the right end under the last bar. */
+.chart-axis span { flex-basis: 100%; }
+.chart > svg { width: 100%; height: 200px; display: block; background: var(--bg); }
 .legend { list-style: none; padding: 0; display: flex; flex-wrap: wrap; gap: 16px; margin: 8px 0; }
 
 /* Tables */
 .table-wrap { overflow-x: auto; }
-.table { width: 100%; border-collapse: collapse; font-size: 13px; }
+.table { width: 100%; border-collapse: collapse; font-size: 13px; font-variant-numeric: tabular-nums; }
 .table th, .table td {
   text-align: left;
-  padding: 6px 8px;
+  padding: 8px;
   border-bottom: 1px solid var(--line);
   vertical-align: top;
 }
-.table th { color: var(--muted); font-weight: 600; }
+.table th { color: var(--muted); font-weight: 500; }
 .table tbody tr:hover { background: var(--bg); }
 
 /* Drawer and dialogs */
@@ -259,6 +278,7 @@ textarea { min-height: 72px; }
 /* Login */
 .login-wrap { display: flex; justify-content: center; padding: 64px 16px; }
 .login { width: 360px; max-width: 100%; }
+.secret { overflow-wrap: anywhere; user-select: all; }
 
 /* Respect reduced motion */
 @media (prefers-reduced-motion: reduce) {

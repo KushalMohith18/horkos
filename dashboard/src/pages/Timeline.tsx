@@ -15,7 +15,8 @@ import {
   type TimelineBucket,
 } from "../types";
 import Drawer, { DecisionTag } from "./Drawer";
-import { Skeleton } from "./ui";
+import { ConnectionLost, LoadError, Skeleton } from "./ui";
+import { Icon } from "./Icon";
 
 const ORDER: Decision[] = ["allow", "flag", "would_block", "block", "revoke"];
 const POLL_MS = 2000;
@@ -77,13 +78,23 @@ function StackedChart({ buckets }: { buckets: TimelineBucket[] }) {
           });
         })}
       </svg>
+      {/* HTML text, not SVG text: the SVG is stretched to the container width. */}
+      <p className="chart-axis muted">
+        {buckets.length > 0 ? (
+          <>
+            <time dateTime={isoTime(buckets[0].ts)}>{formatTime(buckets[0].ts)}</time>
+            <time dateTime={isoTime(buckets[buckets.length - 1].ts)}>{formatTime(buckets[buckets.length - 1].ts)}</time>
+          </>
+        ) : null}
+        <span>Max {Math.max(0, ...buckets.map(bucketTotal))} per 10 minutes</span>
+      </p>
       <ul className="legend">
         {ORDER.map((key) => (
           <li key={key}>
             <svg className="swatch" aria-hidden="true">
               <rect className={`seg-${key}`} width="100%" height="100%" />
               <rect fill={patternFill(key)} width="100%" height="100%" />
-            </svg> <span aria-hidden="true">{DECISION_INFO[key].icon}</span>{" "}
+            </svg> <Icon name={DECISION_INFO[key].icon} />{" "}
             {DECISION_INFO[key].label}
           </li>
         ))}
@@ -134,8 +145,8 @@ function CountCards({ summary, loading }: { summary: Summary | null; loading: bo
         </div>
       ))}
       <div className="card count">
-        <span className="tag d-flag">
-          <span aria-hidden="true">{"\u26A0"}</span> Open incidents
+        <span className="tag d-neutral">
+          <Icon name="warning" /> Open incidents
         </span>
         <p className="count-value">{value(summary?.open_incidents)}</p>
       </div>
@@ -284,19 +295,10 @@ export default function Timeline({ me }: { me: Me }) {
       </h1>
 
       {summary.error != null && summary.data == null ? (
-        <p className="error" role="alert">
-          Could not load events.{" "}
-          <button type="button" className="btn" onClick={() => void summary.reload()}>
-            Retry
-          </button>
-        </p>
+        <LoadError message="Could not load events." onRetry={() => void summary.reload()} />
       ) : null}
 
-      {staleSince.length > 0 && (
-        <p className="banner" role="status">
-          Connection lost. Showing data from {formatTime(Math.floor(Math.min(...staleSince) / 1000))}.
-        </p>
-      )}
+      <ConnectionLost since={staleSince.length > 0 ? formatTime(Math.floor(Math.min(...staleSince) / 1000)) : null} />
 
       <CountCards summary={summary.data} loading={!summary.data && !summary.error} />
 
@@ -319,12 +321,7 @@ export default function Timeline({ me }: { me: Me }) {
             <StackedChart buckets={timeline.data.buckets} />
           )
         ) : timeline.error != null ? (
-          <p className="error" role="alert">
-            Could not load events.{" "}
-            <button type="button" className="btn" onClick={() => void timeline.reload()}>
-              Retry
-            </button>
-          </p>
+          <LoadError message="Could not load events." onRetry={() => void timeline.reload()} />
         ) : (
           <Skeleton label="Loading chart..." />
         )}
@@ -369,12 +366,7 @@ export default function Timeline({ me }: { me: Me }) {
         )}
 
         {eventsFailed ? (
-          <p className="error" role="alert">
-            Could not load events.{" "}
-            <button type="button" className="btn" onClick={() => void events.reload()}>
-              Retry
-            </button>
-          </p>
+          <LoadError message="Could not load events." onRetry={() => void events.reload()} />
         ) : current == null ? (
           <Skeleton label="Loading events..." />
         ) : visible.length === 0 ? (

@@ -124,15 +124,17 @@ SEQUENCE_UNUSUAL, SEQUENCE_LOOP, CHECK_FAILED.
 | h:{company}:seq:{user}:{sid}, hist:{user}, objmiss:{user} | history and denied IDs |
 | h:{company}:pay:{payment_id} | hash order_id, amount, user, state (created, paid, used) |
 | h:{company}:coupon:{code digest}:{user} | reserved or committed |
+| h:{company}:grant:{type}:{id}:{user} | explicit share on one record, hash company, user, level (read or update), expires_at, grant_id; absent means no grant; withdraw deletes it; expiry also set as key TTL |
 | h:{company}:shadow:... | alert-mode consequences (`keys.shadow`) |
-| h:admin:sess:{token hash} | dashboard session, 8 h, void after an admin restart |
-| h:admin:login:{user or ip}:{digest} | login attempts per minute |
+| h:admin:sess:{token hash} | dashboard session, 8 h absolute, 30 min idle |
+| h:admin:login:{user, ip or mfa}:{digest} | login attempts per minute; `mfa` counts wrong codes for 15 min |
+| h:admin:pending:{token hash} | sign-in waiting for its second factor, 5 min |
 | h:events | stream, field `e` = event JSON; the admin writer trims what it has stored |
 
 ## 9. Event record (`common/events.py`)
 {kind: decision|outcome, id, ts, request_id, company|null, user_id, role, session_ref, operation (template or
 "UNKNOWN"), status, decision: allow|flag|would_block|block|revoke, reasons:[code], score, mode: alert|block,
-latency_ms, snapshot:{recent_ops, expected_next, unusual_step, owner_match}}
+latency_ms, snapshot:{recent_ops, expected_next, unusual_step, unusual_index, owner_match, grant_id}}; unusual_step is set only when the score is above the model's low threshold, unusual_index is its position in recent_ops; grant_id is the ID of the grant that satisfied the ownership check, null when none was used; a grant never covers DELETE, export or share operations
 
 A `decision` is appended before forwarding; the `outcome` with the same `id` carries status, latency and the final
 decision. A refused request has a single `decision`. `company: null` events appear in no dashboard.
@@ -158,25 +160,40 @@ Never stored: tokens, OTPs, passwords, emails, bodies, raw paths.
   - Learning: a `would_block` event whose only reason is `RULE_NOT_APPROVED` passed every other check, so it counts as clean.
 
 ## 11. Admin API, `/admin/v1` (port 8081, same origin as dashboard, no CORS)
-Cookie `horkos_session` (HttpOnly, Secure, SameSite=Strict; browsers accept Secure on localhost). Writes need
-header `X-CSRF-Token`. Company and role come only from the server session; a foreign ID is 404; viewer write is 403;
+Cookie `__Host-horkos_session` (HttpOnly, Secure, Path=/, SameSite=Strict; 8 h absolute, 30 min idle). A request with
+`X-Horkos-Idle: 1` (the dashboard sends it on reads after a minute without input, so polling is not activity) does not
+restart the idle time. A session is
+void once the account's session version changes (password change, reset) or the account is removed or its company or
+role changes. Pending sign-in cookie `__Host-horkos_pending` (5 min, valid only on the sign-in endpoints).
+Password, setup code, TOTP secret (encrypted) and session version are kept in the admin database, never in Redis.
+Operator reset: `python -m admin.reset_account <username>` forces a new password and a new second factor.
+Every response carries `Cache-Control: no-store` and HSTS. A write whose `Origin` host differs from `Host` is 403
+(extra CSRF layer only) and written to the service log, not to a company audit log (once per address and minute). Limits, per username and client address with a higher ceiling per username: password 5 and 30
+a minute (and 30 a minute per address); wrong codes 10 and 30 in 15 min. The first refusal of a window and every
+refused step-up are audited.
+Writes need header `X-CSRF-Token`. Password alone gives no data access: a session needs a second factor. Company and role come only from the server session; a foreign ID is 404; viewer write is 403;
 no session is 401. Times are unix seconds. Errors: {error}.
 
 | Endpoint | Request -> response |
 |---|---|
-| POST /auth/login | {username,password} -> {username,company,role:"admin"/"viewer",csrf_token} (rate limited) |
-| POST /auth/logout; GET /auth/me | 204; same body as login |
+| POST /auth/login | {username,password} -> 202 {next:"password"/"enroll"/"verify"} + pending cookie |
+| POST /auth/password | pending, first sign-in or after reset: {new_password, setup_code} -> {next:"enroll"}. Signed in (fresh code): {current_password, new_password} -> 204, every session ends. Password: 12+ characters, not the username or the old one (422) |
+| POST /auth/mfa/enroll | pending, after the password change -> {secret, otpauth_uri} (secret shown once) |
+| POST /auth/mfa/enroll/confirm | {code} -> {username,company,role,csrf_token,recovery_codes} (10 codes, shown once); session cookie |
+| POST /auth/mfa/verify | {code} or {recovery_code} -> {username,company,role,csrf_token}; session cookie. 5 wrong = sign-in dropped |
+| POST /auth/step-up | {code} or {recovery_code} -> 204; sets fresh mfa time (5 min). A wrong code is 401 and ends the session. So does a second step-up sent while one is being checked. Every write listed in decision D13 uses `require_step_up` (403 "fresh code required"); a test fails for a new admin write that neither uses it nor is listed as exempt |
+| POST /auth/logout; GET /auth/me | 204; same body as verify |
 | GET /summary?minutes=60 | {mode (alert, block, or null when none is published), learning, totals:{allow,flag,would_block,block,revoke}, open_incidents} |
 | GET /timeline?minutes=60&bucket=10 | {buckets:[{ts,allow,flag,would_block,block,revoke}]} |
 | GET /events?decision=&user=&before=&limit=50 | {items:[{id,ts,user_id,role,operation,decision,reasons,status,count}], next}; `next` is an opaque string, pass it back as `before` |
 | GET /events/{id} | event record + {messages:[text], action, call_chain:[op], session_revoked} |
 | POST /events/{id}/feedback | {verdict:"false_positive"/"confirmed"} -> 204 (admin) |
 | POST /sessions/{session_ref}/revoke, /unblock; POST /users/{user_id}/unblock | {reason} -> 204 (admin) |
-| POST /specs | multipart `file` (max 1 MB, no remote $ref) -> {added:[],changed:[],removed:[]} (admin) |
+| POST /specs | multipart `file` (max 1 MB, local $ref only, string keys, no YAML aliases) -> {added:[],changed:[],removed:[]} when it matches the published routes (admin). Any route change -> 403, audited as spec.upload.refused; the route table is shared, so only the API owner may change it (D6). A repeated path parameter -> 422 |
 | GET /access-rules | {version, items:[row + {id:int, change}]} |
 | PATCH /access-rules/{id} | {version, roles?, admin_any_object?, rate_limit_per_min?} -> row; company admin only, audited; 422 for any other field or a rate limit above the route value; 409 if stale |
 | POST /access-rules/approve | {version, ids:[int]} -> {applied:bool} |
-| POST /ownership/import | {objects:[{type,id,owner}], accounts:[{email,user_id}]} -> {imported,rejected:[{id,why}]}; company = session |
+| POST /ownership/import | {objects:[{type,id,owner}], accounts:[{email,user_id}]}: company admins get 403, audited as ownership.import.refused, nothing written (D9: an unregistered ID cannot be claimed by a company). Demo owners are seeded at admin startup from common/seed. The API owner role will take this over |
 | GET /learning; POST /learning/train | {status:"not_trained"/"training"/"ready", trained_at, data_hash, counts} |
 | GET /settings; PUT /settings/mode | {mode, all_approved}; {mode} -> same; block with unapproved rows is 409 |
 | GET /audit?before=&limit=50 | {items:[{ts,actor,action,target,detail}], next} |

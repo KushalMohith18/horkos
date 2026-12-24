@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
-import { ConfirmDialog } from "./ui";
+import { ConfirmDialog, LoadError } from "./ui";
+import { Icon } from "./Icon";
 import { api, ApiError } from "../api";
 import { usePoll } from "../usePoll";
 import {
@@ -16,7 +17,7 @@ export function DecisionTag({ decision }: { decision: Decision }) {
   const info = DECISION_INFO[decision];
   return (
     <span className={`tag ${info.cls}`}>
-      <span aria-hidden="true">{info.icon}</span> {info.label}
+      <Icon name={info.icon} /> {info.label}
     </span>
   );
 }
@@ -113,16 +114,10 @@ export default function Drawer({ id, me, onClose }: Props) {
 
       {!d && !detail.error && <p role="status">Loading event...</p>}
       {!d && detail.error != null && (
-        <div>
-          <p className="error" role="alert">
-            {detail.error instanceof ApiError && detail.error.status === 404
-              ? "Event not found."
-              : "Could not load this event."}
-          </p>
-          <button type="button" className="btn" onClick={() => void detail.reload()}>
-            Retry
-          </button>
-        </div>
+        <LoadError
+          message={detail.error instanceof ApiError && detail.error.status === 404 ? "Event not found." : "Could not load this event."}
+          onRetry={() => void detail.reload()}
+        />
       )}
 
       {d && (
@@ -164,7 +159,7 @@ export default function Drawer({ id, me, onClose }: Props) {
             {d.session_revoked && (
               <p>
                 <span className="tag d-revoke">
-                  <span aria-hidden="true">{DECISION_INFO.revoke.icon}</span> Session revoked
+                  <Icon name={DECISION_INFO.revoke.icon} /> Session revoked
                 </span>
               </p>
             )}
@@ -179,13 +174,14 @@ export default function Drawer({ id, me, onClose }: Props) {
                   <li key={i} aria-current={current ? "step" : undefined}>
                     {op}
                     {current ? " (current step)" : ""}
+                    {i === d.snapshot.unusual_index ? " (unusual step)" : ""}
                   </li>
                 );
               })}
             </ol>
             {d.snapshot.unusual_step && (
               <p className="warn">
-                <span aria-hidden="true">{"\u26A0"}</span> Unusual step
+                <Icon name="warning" /> Unusual step: {d.snapshot.unusual_step}
               </p>
             )}
             {d.snapshot.expected_next && <p>Expected next: {d.snapshot.expected_next}</p>}
@@ -196,6 +192,12 @@ export default function Drawer({ id, me, onClose }: Props) {
             <dl className="facts">
               <dt>Owner match</dt>
               <dd>{d.snapshot.owner_match === null ? "Unknown" : d.snapshot.owner_match ? "Yes" : "No"}</dd>
+              {d.snapshot.grant_id && (
+                <>
+                  <dt>Shared grant</dt>
+                  <dd>{d.snapshot.grant_id}</dd>
+                </>
+              )}
               <dt>Score</dt>
               <dd>{d.score === null ? "Not scored" : d.score.toFixed(2)}</dd>
               <dt>Latency</dt>
@@ -266,19 +268,30 @@ export default function Drawer({ id, me, onClose }: Props) {
                   Unblock user
                 </button>
               )}
-              <button type="button" className="btn" disabled={!isAdmin || busy} onClick={() => void feedback("confirmed")}>
+            </div>
+            <div className="action-row">
+              <button
+                type="button"
+                className="btn"
+                disabled={!isAdmin || busy}
+                aria-describedby="feedback-note"
+                onClick={() => void feedback("confirmed")}
+              >
                 Confirm
               </button>
               <button
                 type="button"
                 className="btn"
                 disabled={!isAdmin || busy}
+                aria-describedby="feedback-note"
                 onClick={() => void feedback("false_positive")}
               >
                 Mark false positive
               </button>
             </div>
-            <p className="muted">Recorded only. Does not allow or train.</p>
+            <p id="feedback-note" className="muted">
+              Recorded only. Does not allow or train.
+            </p>
           </section>
         </div>
       )}

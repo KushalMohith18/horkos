@@ -60,23 +60,47 @@ async def test_no_model_allows_and_still_records_recent_ops(redis):
 
 async def test_unusual_above_low_flags(redis, monkeypatch):
     await store_model(redis)
-    monkeypatch.setattr(seq_model, "score", fake_score(2.0, unusual=OP, expected="GET /orders|2xx"))
+    monkeypatch.setattr(seq_model, "score", fake_score(2.0, unusual=0, expected="GET /orders|2xx"))
     ctx = make_ctx(redis)
     result = await sequence.check(ctx)
     assert (result.action, result.reasons) == ("flag", [Reason.SEQUENCE_UNUSUAL])
     assert ctx.score == 2.0
     assert ctx.snapshot.unusual_step == OP
+    assert ctx.snapshot.unusual_index == 0
     assert ctx.snapshot.expected_next == "GET /orders"
 
 
-async def test_above_high_blocks_sensitive_only(redis, monkeypatch):
+async def test_unusual_step_is_not_named_when_the_score_is_below_low(redis, monkeypatch):
     await store_model(redis)
-    monkeypatch.setattr(seq_model, "score", fake_score(5.0))
-    blocked = await sequence.check(make_ctx(redis, sensitivity="sensitive"))
-    assert (blocked.action, blocked.severity) == ("block", "high")
-    assert blocked.reasons == [Reason.SEQUENCE_UNUSUAL]
-    flagged = await sequence.check(make_ctx(redis, request_id="r2", sensitivity="normal"))
-    assert flagged.action == "flag"
+    monkeypatch.setattr(seq_model, "score", fake_score(0.5, unusual=0, expected="GET /orders|2xx"))
+    ctx = make_ctx(redis)
+    assert (await sequence.check(ctx)).action == "allow"
+    assert ctx.snapshot.unusual_step is None and ctx.snapshot.unusual_index is None
+
+
+async def test_unusual_index_points_into_recent_ops(redis, monkeypatch):
+    await store_model(redis)
+    await redis.lpush(keys.history("acme", "u-acme-c1"), "GET /a|2xx", "GET /b|2xx", "GET /a|2xx")
+    def _score(model, history):
+        return 2.0, 1, None   # the step at index 1 is the unusual one
+
+    monkeypatch.setattr(seq_model, "score", _score)
+    ctx = make_ctx(redis)
+    await sequence.check(ctx)
+    assert ctx.snapshot.recent_ops == ["GET /a", "GET /b", "GET /a", OP]
+    assert ctx.snapshot.recent_ops[ctx.snapshot.unusual_index] == "GET /b"
+    assert ctx.snapshot.unusual_step == "GET /b"
+
+
+@pytest.mark.parametrize("sensitivity", ["sensitive", "normal"])
+@pytest.mark.parametrize("score", [5.0, 1e9])
+async def test_extreme_score_only_flags(redis, monkeypatch, score, sensitivity):
+    await store_model(redis)
+    monkeypatch.setattr(seq_model, "score", fake_score(score, unusual=0, expected="GET /orders|2xx"))
+    ctx = make_ctx(redis, sensitivity=sensitivity)
+    result = await sequence.check(ctx)
+    assert (result.action, result.reasons, result.severity) == ("flag", [Reason.SEQUENCE_UNUSUAL], "low")
+    assert ctx.snapshot.unusual_step == OP and ctx.snapshot.expected_next == "GET /orders"
 
 
 async def test_below_low_allows(redis, monkeypatch):
@@ -85,16 +109,17 @@ async def test_below_low_allows(redis, monkeypatch):
     assert (await sequence.check(make_ctx(redis))).action == "allow"
 
 
-async def test_session_loop_flags_over_the_limit_and_blocks_over_twice_the_limit(redis, monkeypatch):
+async def test_session_loop_flags_and_never_blocks(redis, monkeypatch):
     await store_model(redis)
     monkeypatch.setattr(seq_model, "score", fake_score(0.0))
     results = []
-    for i in range(5):   # loop limit is 2: calls 3 and 4 are flagged, call 5 is blocked
+    for i in range(20):   # loop limit is 2: calls 3 onward are flagged, none is blocked
         ctx = make_ctx(redis, request_id=f"a{i}")
         results.append(await sequence.check(ctx))
         await sequence.after(ctx, Upstream("response", 200))
-    assert [r.action for r in results] == ["allow", "allow", "flag", "flag", "block"]
-    assert results[-1].reasons == [Reason.SEQUENCE_LOOP]
+    assert [r.action for r in results] == ["allow", "allow"] + ["flag"] * 18
+    assert all(r.reasons == [Reason.SEQUENCE_LOOP] for r in results[2:])
+    assert all(r.severity == "low" for r in results)
     normal = await sequence.check(make_ctx(redis, request_id="c", sensitivity="normal"))
     assert (normal.action, normal.reasons) == ("flag", [Reason.SEQUENCE_LOOP])
 
@@ -104,7 +129,7 @@ async def test_parallel_requests_count_each_other(redis, monkeypatch):
     monkeypatch.setattr(seq_model, "score", fake_score(0.0))
     results = await asyncio.gather(*(sequence.check(make_ctx(redis, request_id=f"p{i}")) for i in range(20)))
     actions = [r.action for r in results]
-    assert (actions.count("allow"), actions.count("flag"), actions.count("block")) == (2, 2, 16)
+    assert (actions.count("allow"), actions.count("flag"), actions.count("block")) == (2, 18, 0)
 
 
 @pytest.mark.parametrize("decision", ["block", "revoke"])
@@ -142,16 +167,6 @@ async def test_not_forwarded_leaves_no_history(redis):
     assert await history(redis) == []
 
 
-async def test_blocked_call_is_removed_from_history(redis, monkeypatch):
-    await store_model(redis)
-    monkeypatch.setattr(seq_model, "score", fake_score(5.0))
-    ctx = make_ctx(redis)
-    assert (await sequence.check(ctx)).action == "block"
-    ctx.decision = "block"
-    await sequence.after(ctx, Upstream("not_forwarded"))
-    assert await history(redis) == []
-
-
 async def test_pending_entries_are_ignored_by_scoring(redis, monkeypatch):
     await store_model(redis)
     seen = {}
@@ -184,11 +199,12 @@ async def through_gateway(publish, redis, company="acme"):
     await redis.set(keys.model(company), json.dumps({"customer": model, "meta": {"trained_at": 1}}))
 
 
-async def test_gateway_flags_then_blocks_a_loop(client, token, publish, redis):
-    await through_gateway(publish, redis)
+async def test_gateway_extreme_score_and_loop_never_block_or_revoke(client, token, publish, redis, monkeypatch):
+    await through_gateway(publish, redis)   # block mode, sensitive operation
+    monkeypatch.setattr(seq_model, "score", fake_score(1e9, unusual=0, expected="GET /orders|2xx"))
     headers = {"authorization": f"Bearer {token(sid='s1')}"}
-    statuses = [(await client.get("/orders", headers=headers)).status_code for _ in range(4)]
-    assert statuses[:2] == [200, 200] and statuses[2:] == [403, 403]  # trained limit is 1 call per session
+    statuses = [(await client.get("/orders", headers=headers)).status_code for _ in range(6)]
+    assert statuses == [200] * 6  # trained limit is 1 call per session; more calls than the 3 that would revoke
 
 
 async def test_gateway_corrupt_model_fails_closed(client, token, publish, redis):
