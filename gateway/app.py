@@ -107,6 +107,9 @@ def create_app(redis=None, upstream: httpx.AsyncClient | None = None,
         except LookupError:
             log.error("rules missing for company %s", ctx.company)
             return anonymous_login
+        except Exception as exc:                    # invalid JSON or schema: same answer as missing, no body logged
+            log.error("rules unreadable for company %s: %s", ctx.company, type(exc).__name__)
+            return anonymous_login
         ctx.mode = saved["mode"]
         own, _ = routing.match(table, ctx.method, ctx.path)
         if ctx.rule is None or ctx.rule.public:     # public operations use the route table row

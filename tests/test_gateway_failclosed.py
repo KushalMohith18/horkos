@@ -155,14 +155,17 @@ async def test_refusal_logs_which_data_is_missing(gw, redis, token, caplog, lost
     assert sent not in caplog.text
 
 
-@pytest.mark.parametrize("lost", ["settings", "rules"])
+@pytest.mark.parametrize("lost", ["settings", "rules", "rules_unreadable"])
 async def test_login_does_not_reveal_which_accounts_exist_when_company_data_is_missing(gw, redis, hits, lost):
     await seed(redis)
     login = Rule(operation="POST /auth/login", method="POST", path="/auth/login", public=True, flow="login",
                  approved=True)
     await redis.set(keys.routes(), json.dumps([login.model_dump()]))
     await redis.hset(keys.account("known@acme.test"), "company", "acme")
-    await redis.delete(keys.settings("acme") if lost == "settings" else keys.rules("acme"))
+    if lost == "rules_unreadable":
+        await redis.set(keys.rules("acme"), "{not json")
+    else:
+        await redis.delete(keys.settings("acme") if lost == "settings" else keys.rules("acme"))
 
     known, unknown = [await gw.post("/auth/login", json={"email": email, "password": "test-only"})
                       for email in ("known@acme.test", "nobody@acme.test")]
