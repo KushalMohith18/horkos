@@ -557,8 +557,15 @@ const confirmAction = () => host.querySelector<HTMLButtonElement>("dialog.dialog
 
 test("drawer: unblock session and unblock user need a reason and post to their own paths", async () => {
   handler = (method) => (method === "POST" ? new Response(null, { status: 204 }) : detail);
+  const send = fetch;
+  const bodies: unknown[] = [];
+  vi.stubGlobal("fetch", (url: string, init: RequestInit) => {
+    if (init.method === "POST") bodies.push(JSON.parse(String(init.body)));
+    return send(url, init);
+  });
   await show(<Drawer id="u1" me={admin} onClose={() => {}} />);
   await click(button("Unblock session"));
+  expect(confirmAction().disabled).toBe(true);
   typeReason("false alarm");
   await click(confirmAction());
   await click(button("Unblock user"));
@@ -568,6 +575,7 @@ test("drawer: unblock session and unblock user need a reason and post to their o
     "POST /sessions/s1/unblock",
     `POST /users/${encodeURIComponent(hostile)}/unblock`,
   ]);
+  expect(bodies).toEqual([{ reason: "false alarm" }, { reason: "false alarm" }]);
 });
 
 test("drawer: a revoke that got no answer says the outcome is unknown and reloads the event", async () => {
@@ -579,6 +587,15 @@ test("drawer: a revoke that got no answer says the outcome is unknown and reload
   await click(button("Revoke session"));
   typeReason("abuse");
   await click(confirmAction());
+  expect(host.textContent).toContain("No answer from the server");
+  expect(host.textContent).not.toContain("Not saved");
+  expect(calls[calls.length - 1]).toBe("GET /events/u1");
+});
+
+test("drawer: feedback behind a gateway timeout is an unknown outcome and reloads the event", async () => {
+  handler = (method) => (method === "POST" ? new Response("<html>504</html>", { status: 504 }) : detail);
+  await show(<Drawer id="u1" me={admin} onClose={() => {}} />);
+  await click(button("Mark false positive"));
   expect(host.textContent).toContain("No answer from the server");
   expect(host.textContent).not.toContain("Not saved");
   expect(calls[calls.length - 1]).toBe("GET /events/u1");
