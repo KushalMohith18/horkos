@@ -545,6 +545,45 @@ test("drawer: revoke needs a reason, then posts it; feedback is posted", async (
   expect(calls.filter((c) => c.startsWith("POST"))).toEqual(["POST /sessions/s1/revoke", "POST /events/u1/feedback"]);
 });
 
+function typeReason(text: string) {
+  const box = host.querySelector("textarea")!;
+  const setter = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!;
+  act(() => {
+    setter.call(box, text);
+    box.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+}
+const confirmAction = () => host.querySelector<HTMLButtonElement>("dialog.dialog .btn-primary")!;
+
+test("drawer: unblock session and unblock user need a reason and post to their own paths", async () => {
+  handler = (method) => (method === "POST" ? new Response(null, { status: 204 }) : detail);
+  await show(<Drawer id="u1" me={admin} onClose={() => {}} />);
+  await click(button("Unblock session"));
+  typeReason("false alarm");
+  await click(confirmAction());
+  await click(button("Unblock user"));
+  typeReason("false alarm");
+  await click(confirmAction());
+  expect(calls.filter((c) => c.startsWith("POST"))).toEqual([
+    "POST /sessions/s1/unblock",
+    `POST /users/${encodeURIComponent(hostile)}/unblock`,
+  ]);
+});
+
+test("drawer: a revoke that got no answer says the outcome is unknown and reloads the event", async () => {
+  handler = (method) => {
+    if (method === "POST") throw new TypeError("Failed to fetch");
+    return detail;
+  };
+  await show(<Drawer id="u1" me={admin} onClose={() => {}} />);
+  await click(button("Revoke session"));
+  typeReason("abuse");
+  await click(confirmAction());
+  expect(host.textContent).toContain("No answer from the server");
+  expect(host.textContent).not.toContain("Not saved");
+  expect(calls[calls.length - 1]).toBe("GET /events/u1");
+});
+
 test("drawer: the recorded-only note is linked to Confirm and Mark false positive, not to revoke or unblock", async () => {
   await show(<Drawer id="u1" me={admin} onClose={() => {}} />);
   const note = host.querySelector("#feedback-note")!;
