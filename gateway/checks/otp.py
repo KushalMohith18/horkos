@@ -2,8 +2,12 @@
 
 Both refusals are enforced in alert mode too (FR-15).
 check: flow "otp": count the attempt per account, challenge and IP before forwarding (OTP_LOCKED, 429).
-  flow "login"/"otp_resend": count code requests per account and IP (OTP_REQUEST_FLOOD, 429).
-after: flow "login"/"otp_resend" 2xx: SET keys.challenge(new challenge_id) = account digest, 10 min.
+  flow "otp_resend": count code requests per account and IP before forwarding (OTP_REQUEST_FLOOD, 429).
+  flow "login": refuse (429) when this account has too many wrong passwords from this address, or too many wrong
+    passwords in total, or too many code requests. Wrong passwords and code requests are counted after the answer.
+after: flow "login" 401: count a wrong password per address and per account (fixed 10 min window).
+  flow "login" 2xx: count a code request per account, SET keys.challenge(new challenge_id) = account digest, 10 min.
+  flow "otp_resend" 2xx: SET keys.challenge(new challenge_id) = account digest, 10 min.
   flow "otp" 2xx: clear the account's attempt count, so correct codes do not add up to a lock.
 """
 from common import config, keys
@@ -14,6 +18,7 @@ FLOWS = {"login", "otp", "otp_resend"}
 WINDOW = 600             # seconds
 ACCOUNT_TRIES = 5
 CHALLENGE_TRIES = 5
+LOGIN_FAILS_PER_ADDRESS = 5   # one address cannot lock the account for others; many addresses hit the total below
 
 # Counts in one step so parallel requests cannot slip past a limit. KEYS[i] has limit ARGV[i + 2]; KEYS[1] is the IP
 # and once it is over, nothing else is counted, so a blocked address cannot use up an account's limit.
@@ -67,12 +72,36 @@ async def _check_request(ctx: Ctx, body: dict) -> Result:
         if isinstance(cid, str):
             account = await _account_of(ctx, cid)
     ctx.state["otp"] = {"account": account}
+    login = ctx.rule.flow == "login"
     pairs = [(keys.otp("resend", f"ip:{ctx.client_ip}"), int(config.env("HORKOS_OTP_IP_REQUESTS", "100")))]
-    if account:
+    if account and not login:   # login counts its code requests after a correct password, not before
         pairs.append((keys.otp("resend", account), int(config.env("HORKOS_OTP_ACCOUNT_REQUESTS", "5"))))
     if await _over_limit(ctx, pairs, lock=False):
         return Result.block(Reason.OTP_REQUEST_FLOOD, 429, always=True)
+    if login and account:
+        reason = await _login_refused(ctx, account)
+        if reason:
+            return Result.block(reason, 429, always=True)
     return Result.ok()
+
+
+async def _login_refused(ctx: Ctx, account: str) -> Reason | None:
+    # shortcut: failures and code requests are counted after the upstream answers, so parallel guesses can pass a
+    # limit by the number in flight; upgrade: reserve before forwarding and release on success
+    per_address, total, sent = await ctx.redis.mget(
+        keys.otp("login", f"{account}|{ctx.client_ip}"), keys.otp("login", account), keys.otp("resend", account))
+    if int(per_address or 0) >= LOGIN_FAILS_PER_ADDRESS:
+        return Reason.OTP_LOCKED
+    if int(total or 0) >= int(config.env("HORKOS_OTP_ACCOUNT_FAILS", "50")):
+        return Reason.OTP_LOCKED
+    if int(sent or 0) >= int(config.env("HORKOS_OTP_ACCOUNT_REQUESTS", "5")):
+        return Reason.OTP_REQUEST_FLOOD
+    return None
+
+
+async def _bump(ctx: Ctx, key: str) -> None:
+    await ctx.redis.set(key, 0, ex=WINDOW, nx=True)   # starts the fixed window once, atomically
+    await ctx.redis.incr(key)
 
 
 async def check(ctx: Ctx) -> Result:
@@ -88,11 +117,20 @@ async def after(ctx: Ctx, up: Upstream) -> Result | None:
     if not ctx.rule or ctx.rule.flow not in FLOWS:
         return None
     account = ctx.state.get("otp", {}).get("account")
-    if not account or up.outcome != "response" or not 200 <= (up.status or 0) < 300:
+    if not account or up.outcome != "response":
+        return None
+    status = up.status or 0
+    if ctx.rule.flow == "login" and status == 401:   # wrong password: this address and the account both count it
+        await _bump(ctx, keys.otp("login", f"{account}|{ctx.client_ip}"))
+        await _bump(ctx, keys.otp("login", account))
+        return None
+    if not 200 <= status < 300:
         return None
     if ctx.rule.flow == "otp":      # only the holder of the code gets here: a locked account is never forwarded
         await ctx.redis.delete(keys.otp("account", account))
         return None
+    if ctx.rule.flow == "login":    # a code was sent: a code request for this account
+        await _bump(ctx, keys.otp("resend", account))
     new_id = up.json.get("challenge_id") if isinstance(up.json, dict) else None
     if isinstance(new_id, str):
         await ctx.redis.set(keys.challenge(new_id), account, ex=600)

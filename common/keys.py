@@ -30,7 +30,7 @@ def account_by_digest(d: str) -> str: return f"h:api:{API}:acct:{safe(d)}"
 def account(email: str) -> str: return account_by_digest(digest(email))     # hash company, user_id
 def challenge(challenge_id: str) -> str: return f"h:api:{API}:chal:{safe(challenge_id)}"  # account digest
 def payment_company(payment_id: str) -> str: return f"h:api:{API}:pay_company:{safe(payment_id)}"
-def otp(kind: str, value: str) -> str: return f"h:api:{API}:otp:{safe(kind)}:{digest(value)}"  # kind: account|challenge|ip|resend
+def otp(kind: str, value: str) -> str: return f"h:api:{API}:otp:{safe(kind)}:{digest(value)}"  # kind: account|challenge|ip|resend|login
 
 
 # Admin service only
