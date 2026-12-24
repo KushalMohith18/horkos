@@ -336,3 +336,27 @@ async def test_import_is_refused_for_company_admins_and_writes_nothing(client, a
     assert await redis.exists(keys.owner("order", "ord-9001")) == 0
     assert "ownership.import.refused" in actions(app)
     assert "c2@acme.test" not in json.dumps(app.state.store.audit_list("acme", None, 50))
+
+
+async def test_startup_publishes_a_mode_so_the_gateway_serves_signed_in_requests(app, redis, keypair, token,
+                                                                             monkeypatch):
+    monkeypatch.setenv("HORKOS_CHECK_TIMEOUT_MS", "2000")
+    for company in ("acme", "globex"):
+        assert await redis.hget(keys.settings(company), "mode") == "alert"
+        assert "settings.mode.published" in actions(app, company)
+    upstream = httpx.AsyncClient(transport=httpx.MockTransport(lambda request: httpx.Response(200, json=[])),
+                                 base_url="http://demo_api")
+    gateway = gateway_app(redis=redis, upstream=upstream, public_key=keypair[1], hmac_key=b"k" * 32)
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=gateway), base_url="http://gateway") as c:
+        r = await c.get("/orders", headers={"Authorization": f"Bearer {token()}"})
+        assert r.status_code == 200, r.text
+    await upstream.aclose()
+
+
+async def test_restart_restores_the_chosen_mode_and_never_overwrites(app, redis):
+    routes_rules.save_mode(app.state.store, "acme", "block")
+    await redis.delete(keys.settings("acme"))
+    await redis.hset(keys.settings("globex"), "mode", "block")
+    await routes_rules.on_startup(app)
+    assert await redis.hget(keys.settings("acme"), "mode") == "block"      # not downgraded to alert
+    assert await redis.hget(keys.settings("globex"), "mode") == "block"    # live value kept

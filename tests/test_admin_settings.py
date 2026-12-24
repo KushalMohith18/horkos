@@ -82,6 +82,8 @@ async def test_block_with_every_rule_approved_clears_shadow_keys_and_is_audited(
     assert await redis_store.exists(keys.shadow("h:acme:rl:u1:x")) == 0
     assert await redis_store.exists("h:globex:shadow:keep") == 1
     assert "settings.mode" in _audit(app)
+    stored = app.state.store.conn.execute("SELECT mode FROM company_mode WHERE company = 'acme'").fetchone()
+    assert stored == ("block",)     # what a restart republishes
 
 
 async def test_back_to_alert_needs_no_approval_and_keeps_shadow_keys(client, redis_store):

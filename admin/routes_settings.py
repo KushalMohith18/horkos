@@ -6,7 +6,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel
 
 from admin.auth import User, require_admin, require_step_up, require_user
-from admin.routes_rules import all_approved
+from admin.routes_rules import all_approved, save_mode
 from admin.routes_timeline import _change
 from common import keys
 
@@ -45,6 +45,7 @@ async def put_mode(body: ModeBody, request: Request, user: User = Depends(requir
             async for key in redis.scan_iter(match=f"h:{company}:shadow:*", count=500):
                 await redis.delete(key)
         await redis.hset(keys.settings(company), "mode", body.mode)
+        save_mode(request.app.state.store, company, body.mode)
         await redis.hincrby(keys.settings(company), "config_version", 1)
 
     # the gate check and the write share one critical section, so no rule edit can land between them
