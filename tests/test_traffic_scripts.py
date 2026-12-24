@@ -335,6 +335,7 @@ def test_login_with_resend_uses_the_second_challenge(monkeypatch):
 
 
 REAL_NORMAL_RUN = normal.run
+REAL_PACER = normal.Pacer
 
 
 def test_the_default_normal_set_is_large_enough_for_the_false_block_line(measured, monkeypatch):
@@ -342,6 +343,9 @@ def test_the_default_normal_set_is_large_enough_for_the_false_block_line(measure
     monkeypatch.setattr(normal, "dashboard_login", lambda name: contextlib.nullcontext())
     for name in ("customer_session", "admin_session", "dashboard_session"):
         monkeypatch.setattr(normal, name, lambda *args: None)
+    clock = [0.0]   # the pacer sleeps 60 s per window: run it on a fake clock, not wall time
+    monkeypatch.setattr(normal, "Pacer", lambda: REAL_PACER(clock=lambda: clock[0],
+                                                            sleep=lambda s: clock.__setitem__(0, clock[0] + s)))
     assert measure.main(STACK) == 0
     assert json.loads(measured.read_text())["gateway_sessions_judged"] >= measure.MIN_NORMAL_SESSIONS
 
