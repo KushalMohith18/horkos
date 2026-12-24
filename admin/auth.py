@@ -130,7 +130,9 @@ async def load_session(request: Request) -> dict:
     if now - record["created"] > SESSION_TTL or now - record["last_seen"] > IDLE_TTL or not _current(request, record):
         await delete_session(redis, token)
         raise HTTPException(401, "unauthorized")
-    record["last_seen"] = now
+    # The dashboard polls, so it marks reads made with nobody at the screen. The header can only shorten a session.
+    if "x-horkos-idle" not in request.headers:
+        record["last_seen"] = now
     await redis.set(_key(token), json.dumps(record), keepttl=True, xx=True)  # xx: never revive a logged-out session
     request.state.session = record
     return record

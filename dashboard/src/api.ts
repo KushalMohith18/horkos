@@ -37,6 +37,13 @@ export function onUnauthorized(handler: (() => void) | null): void {
 
 const WRITE_METHODS = new Set(["POST", "PUT", "PATCH", "DELETE"]);
 
+// Pages poll, so the server must be told when nobody is using them, or the idle expiry never fires.
+const IDLE_AFTER = 60_000;
+let lastInput = Date.now();
+for (const type of ["pointerdown", "pointermove", "keydown", "wheel"]) {
+  window.addEventListener(type, () => (lastInput = Date.now()), { capture: true, passive: true });
+}
+
 export async function api<T>(method: string, path: string, body?: unknown, retried = false): Promise<T> {
   if (import.meta.env.VITE_MOCK === "1") {
     const mock = await import("./mock");
@@ -54,6 +61,7 @@ export async function api<T>(method: string, path: string, body?: unknown, retri
   if (WRITE_METHODS.has(method.toUpperCase()) && csrfToken) {
     headers["X-CSRF-Token"] = csrfToken;
   }
+  if (method === "GET" && Date.now() - lastInput > IDLE_AFTER) headers["X-Horkos-Idle"] = "1";
 
   const response = await fetch("/admin/v1" + path, {
     method,

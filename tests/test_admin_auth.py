@@ -224,6 +224,14 @@ async def test_idle_session_expires_after_30_minutes(admin_client, clock):
     assert (await admin_client.get(P + "/auth/me")).status_code == 401
 
 
+async def test_polling_with_nobody_at_the_screen_does_not_keep_the_session(admin_client, clock):
+    await enrol(admin_client, clock)
+    for i in range(1, 5):  # a read every 10 minutes, all marked idle
+        clock.now += 600
+        r = await admin_client.get(P + "/auth/me", headers={"X-Horkos-Idle": "1"})
+        assert r.status_code == (200 if i * 600 <= auth.IDLE_TTL else 401), i
+
+
 async def test_session_is_refreshed_by_activity_until_8_hours(admin_client, clock):
     await enrol(admin_client, clock)
     for i in range(1, 26):  # 25 requests, 20 minutes apart: idle never triggers, the 8 h cap does

@@ -143,3 +143,17 @@ test("the user name opens change password, and success signs out", async () => {
   await settle();
   expect(host.textContent).toContain("Your session ended. Sign in again.");
 });
+
+test("reads are marked idle only after a minute without input", async () => {
+  const sent: (string | undefined)[] = [];
+  vi.stubGlobal("fetch", async (_url: string, init: RequestInit) => {
+    sent.push((init.headers as Record<string, string>)["X-Horkos-Idle"]);
+    return new Response("{}", { status: 200 });
+  });
+  const now = vi.spyOn(Date, "now").mockReturnValue(Date.now() + 120_000);
+  await api("GET", "/summary");
+  window.dispatchEvent(new Event("keydown"));
+  await api("GET", "/summary");
+  now.mockRestore();
+  expect(sent).toEqual(["1", undefined]);
+});
