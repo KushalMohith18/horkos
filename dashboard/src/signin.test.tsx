@@ -4,7 +4,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import App from "./App";
 import Login from "./pages/Login";
-import { StepUp } from "./pages/Account";
+import { StepUp } from "./pages/StepUp";
 import { api, onStepUp, onUnauthorized } from "./api";
 
 const calls: [string, unknown][] = [];
@@ -127,6 +127,65 @@ test("a wrong step-up code ends the session and sends nothing again", async () =
   expect(calls).toHaveLength(1);
 });
 
+test("step-up: a six-digit code is sent as code, a recovery code as recovery_code; success reports fresh", async () => {
+  replies = { "/auth/step-up": [new Response(null, { status: 204 }), new Response(null, { status: 204 })] };
+  const done = vi.fn();
+  act(() => root.render(<StepUp onDone={done} />));
+  const type = (text: string) => act(() => {
+    const field = host.querySelector("input")!;
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(field, text);
+    field.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+  type("123456");
+  await act(async () => host.querySelector("form")!.requestSubmit());
+  await settle();
+  act(() => root.render(<StepUp key="next" onDone={done} />)); // a passed prompt is closed; this is the next one
+  type("aaaaa-bbbbb");
+  await act(async () => host.querySelector("form")!.requestSubmit());
+  await settle();
+  expect(calls).toEqual([["/auth/step-up", { code: "123456" }], ["/auth/step-up", { recovery_code: "aaaaa-bbbbb" }]]);
+  expect(done.mock.calls).toEqual([[true], [true]]);
+});
+
+test("step-up: a malformed code keeps the dialog open, clears the field, and says the code is not valid", async () => {
+  replies = { "/auth/step-up": [refused(422, "bad code")] };
+  const done = vi.fn();
+  act(() => root.render(<StepUp onDone={done} />));
+  const field = host.querySelector<HTMLInputElement>("input")!;
+  act(() => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(field, "000000");
+    field.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+  await act(async () => host.querySelector("form")!.requestSubmit());
+  await settle();
+  expect(done).not.toHaveBeenCalled();
+  expect(field.value).toBe("");
+  expect(host.querySelector('[role="alert"]')?.textContent).toBe("That code is not valid.");
+});
+
+test("step-up: rate limiting shows the wait message", async () => {
+  replies = { "/auth/step-up": [refused(429, "slow down")] };
+  const done = vi.fn();
+  act(() => root.render(<StepUp onDone={done} />));
+  const field = host.querySelector<HTMLInputElement>("input")!;
+  act(() => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(field, "000000");
+    field.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+  await act(async () => host.querySelector("form")!.requestSubmit());
+  await settle();
+  expect(done).not.toHaveBeenCalled();
+  expect(host.querySelector('[role="alert"]')?.textContent).toBe("Too many attempts. Wait a moment, then try again.");
+});
+
+test("step-up: cancel reports the write as not saved", async () => {
+  const done = vi.fn();
+  act(() => root.render(<StepUp onDone={done} />));
+  act(() => button("Cancel").click());
+  expect(done).toHaveBeenCalledWith(false);
+  expect(calls).toHaveLength(0);
+});
+
 test("the user name opens change password, and success signs out", async () => {
   replies = { "/auth/me": [session, session, session], "/auth/password": [new Response(null, { status: 204 })] };
   act(() => root.render(<App />));
@@ -155,4 +214,72 @@ test("reads are marked idle only after a minute without input", async () => {
   await api("GET", "/summary");
   now.mockRestore();
   expect(sent).toEqual(["1", undefined]);
+});
+
+// Opens change password and submits it; the server asks for a fresh code.
+async function refusedPasswordChange() {
+  act(() => root.render(<App />));
+  await settle();
+  act(() => (host.querySelector('[title="Change password"]') as HTMLElement).click());
+  const fields = [...host.querySelectorAll<HTMLInputElement>("dialog input[type=password]")];
+  fields.forEach((field, i) => act(() => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!
+      .call(field, i ? "a-brand-new-password" : "the-current-password");
+    field.dispatchEvent(new Event("input", { bubbles: true }));
+  }));
+  await act(async () => fields[0].form!.requestSubmit());
+  await settle();
+}
+
+const sent = (path: string) => calls.filter(([p]) => p === path).length;
+
+async function enterCode(times: number) {
+  const field = input("code");
+  act(() => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(field, "123456");
+    field.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+  for (let i = 0; i < times; i++) await act(async () => field.form!.requestSubmit());
+  await settle();
+}
+
+test("a refused write opens the code prompt and is sent once more after a valid code", async () => {
+  replies = {
+    "/auth/me": [session, session, session],
+    "/auth/password": [refused(403, "fresh code required"), new Response(null, { status: 204 })],
+    "/auth/step-up": [new Response(null, { status: 204 })],
+  };
+  await refusedPasswordChange();
+  await enterCode(1);
+  expect(sent("/auth/step-up")).toBe(1);
+  expect(sent("/auth/password")).toBe(2);
+});
+
+test("Enter pressed again while the code is being checked sends nothing more", async () => {
+  replies = {
+    "/auth/me": [session, session, session],
+    "/auth/password": [refused(403, "fresh code required")],
+  };
+  await refusedPasswordChange();
+  delete replies["/auth/step-up"]; // never answers
+  await enterCode(2);
+  expect(sent("/auth/step-up")).toBe(1);
+});
+
+test("a change of identity drops the code prompt and the waiting write", async () => {
+  const other = { ...session, username: "b", company: "other" };
+  replies = {
+    "/auth/me": [session, session, session],
+    "/auth/password": [refused(403, "fresh code required"), new Response(null, { status: 204 })],
+  };
+  await refusedPasswordChange();
+  expect(input("code")).not.toBeNull();
+  replies["/auth/me"] = [other, other, other];
+  const channel = new BroadcastChannel("horkos-session");
+  channel.postMessage("signed-in");
+  await settle();
+  channel.close();
+  expect(host.textContent).toContain("other");
+  expect(host.querySelector("dialog input")).toBeNull();
+  expect(sent("/auth/password")).toBe(1);
 });
