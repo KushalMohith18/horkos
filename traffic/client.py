@@ -1,9 +1,16 @@
-"""Host-side helpers for the traffic scripts. Reads secrets/client/ only.
+"""Host-side helpers for the traffic scripts. Uses secrets/client/ only.
 
-Never prints or stores tokens, OTP codes, passwords, emails or bodies. Errors name the request, not its data.
+Never prints tokens, codes, passwords, emails or bodies. Errors name the request, not its data. The only thing
+stored is what a later dashboard sign-in needs: secrets/client/dashboard_state.json (test accounts).
 """
+import base64
+import hashlib
+import hmac
 import json
 import os
+import secrets
+import struct
+import time
 from pathlib import Path
 
 import httpx
@@ -76,12 +83,75 @@ def gateway_client(token: str | None = None) -> httpx.Client:
     return httpx.Client(base_url=gateway_url(), timeout=TIMEOUT, headers=headers)
 
 
-def session_cookie(response: httpx.Response) -> str:
-    """The Secure session cookie as a Cookie header value. Read from Set-Cookie because it is not sent over http."""
+def session_cookie(response: httpx.Response, name: str = "__Host-horkos_session") -> str:
+    """A Secure cookie as a Cookie header value. Read from Set-Cookie because it is not sent over http."""
     for header in response.headers.get_list("set-cookie"):
-        if header.startswith("horkos_session="):
+        if header.startswith(f"{name}="):
             return header.split(";", 1)[0]
-    raise ApiError("dashboard session cookie missing", response.status_code)
+    raise ApiError("dashboard cookie missing", response.status_code)
+
+
+STATE_FILE = "dashboard_state.json"  # {username: {password, secret, last_step}}
+
+
+def _state() -> dict:
+    path = CLIENT_SECRETS / STATE_FILE
+    return json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
+
+
+def _remember(username: str, **values) -> None:
+    state = _state()
+    state.setdefault(username, {}).update(values)
+    (CLIENT_SECRETS / STATE_FILE).write_text(json.dumps(state, indent=2), encoding="utf-8")
+
+
+def totp(secret_b32: str, step: int) -> str:
+    digest = hmac.new(base64.b32decode(secret_b32), struct.pack(">Q", step), hashlib.sha1).digest()
+    offset = digest[-1] & 0x0F
+    return f"{(struct.unpack('>I', digest[offset:offset + 4])[0] & 0x7FFFFFFF) % 10 ** 6:06d}"
+
+
+def _next_code(username: str) -> str:
+    """The server takes each 30 s step once and accepts one step ahead, so wait only beyond that."""
+    saved = _state()[username]
+    step = max(int(time.time()) // 30, saved.get("last_step", 0) + 1)
+    while step > int(time.time()) // 30 + 1:
+        time.sleep(1)
+    _remember(username, last_step=step)
+    return totp(saved["secret"], step)
+
+
+def step_up(client: httpx.Client, username: str) -> None:
+    """A fresh code for the actions that need one (needed again after 5 minutes)."""
+    check(client.post("/auth/step-up", json={"code": _next_code(username)}), "POST /auth/step-up")
+
+
+def _sign_in(client: httpx.Client, username: str, seeded: str) -> dict:
+    """Password, then whatever the server asks for next. Sets the session cookie; returns the session body."""
+    chosen = _state().get(username, {}).get("password")
+    response = client.post("/auth/login", json={"username": username, "password": chosen or seeded})
+    if response.status_code == 401 and chosen:  # the dashboard database was deleted since
+        response = client.post("/auth/login", json={"username": username, "password": seeded})
+    state = check(response, "POST /auth/login")["next"]
+    client.headers["Cookie"] = session_cookie(response, "__Host-horkos_pending")
+    if state == "password":
+        new = secrets.token_urlsafe(18)
+        _remember(username, password=new)  # saved first: a changed password must never be lost
+        code = json.loads(_secret("dashboard_setup_codes.json")).get(username)
+        state = check(client.post("/auth/password", json={"new_password": new, "setup_code": code}),
+                      "POST /auth/password")["next"]
+    if state == "enroll":
+        secret = check(client.post("/auth/mfa/enroll"), "POST /auth/mfa/enroll")["secret"]
+        _remember(username, secret=secret, last_step=0)
+        path = "/auth/mfa/enroll/confirm"
+    else:
+        if "secret" not in _state().get(username, {}):
+            raise RuntimeError("this account's authenticator was set up elsewhere; see README, dashboard sign-in")
+        path = "/auth/mfa/verify"
+    response = client.post(path, json={"code": _next_code(username)})
+    body = check(response, f"POST {path}")
+    client.headers.update({"Cookie": session_cookie(response), "X-CSRF-Token": body["csrf_token"]})
+    return body
 
 
 def dashboard_login(username: str) -> httpx.Client:
@@ -89,12 +159,11 @@ def dashboard_login(username: str) -> httpx.Client:
     account = next((a for a in json.loads(_secret("dashboard_users.json")) if a["username"] == username), None)
     if account is None:
         raise ValueError("no dashboard account with this username")
-    client = httpx.Client(base_url=f"{dashboard_url()}/admin/v1", timeout=TIMEOUT)
+    url = f"{dashboard_url()}/admin/v1"
+    signer = httpx.Client(base_url=url, timeout=TIMEOUT)
     try:
-        response = client.post("/auth/login", json={"username": username, "password": account["password"]})
-        body = check(response, "POST /auth/login")
-        client.headers.update({"Cookie": session_cookie(response), "X-CSRF-Token": body["csrf_token"]})
-    except Exception:
-        client.close()
-        raise
-    return client
+        _sign_in(signer, username, account["password"])
+        # A new client: httpx refuses `with` on one that has already sent a request.
+        return httpx.Client(base_url=url, timeout=TIMEOUT, headers=dict(signer.headers))
+    finally:
+        signer.close()

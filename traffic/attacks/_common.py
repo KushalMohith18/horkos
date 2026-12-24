@@ -84,8 +84,17 @@ class Api:
 
     def release(self, user_id: str) -> None:
         """Clears the lock, risk and denied-ID counters an earlier step left on this user (audited admin action)."""
-        response = self.dashboard(f"{COMPANY[user_id]}-admin").post(
-            f"/users/{user_id}/unblock", json={"reason": "traffic harness: isolate the next attack step"})
+        name = f"{COMPANY[user_id]}-admin"
+        dash = self.dashboard(name)
+
+        def unblock():
+            return dash.post(f"/users/{user_id}/unblock",
+                             json={"reason": "traffic harness: isolate the next attack step"})
+
+        response = unblock()
+        if response.status_code == 403 and b"fresh code required" in response.content:
+            client.step_up(dash, name)  # the shared login is older than 5 minutes
+            response = unblock()
         if response.status_code != 404:          # 404: no events yet for this user, so nothing to clear
             client.check(response, "POST /users/{id}/unblock")
 
