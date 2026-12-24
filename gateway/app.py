@@ -27,19 +27,22 @@ MAX_BACKLOG = 10_000
 
 
 class Tables:
-    """Route and rule tables cached per version. A failed reload keeps the last good set."""
+    """Compiled route and rule tables, cached on the stored JSON itself: a restored Redis can reuse a version
+    number for different content. A failed reload keeps the last good set."""
 
     def __init__(self):
-        self.cache: dict[str, tuple[str, list]] = {}
+        self.cache: dict[str, tuple[str, list]] = {}      # key -> (stored JSON, compiled table)
 
-    async def load(self, redis, key: str, version: str | None):
-        if not await redis.exists(key):
+    async def load(self, redis, key: str):
+        # shortcut: reads the whole table on each request, compare a stored content hash if tables grow large
+        raw = await redis.get(key)
+        if raw is None:
             raise LookupError(key)                  # missing is not an empty table: callers fail closed
         cached = self.cache.get(key)
-        if cached and cached[0] == version:
+        if cached and cached[0] == raw:
             return cached[1]
-        table = routing.compile_table([Rule.model_validate(r) for r in json.loads(await redis.get(key))])
-        self.cache[key] = (version, table)
+        table = routing.compile_table([Rule.model_validate(r) for r in json.loads(raw)])
+        self.cache[key] = (raw, table)
         return table
 
     def last(self, key: str) -> list:
@@ -78,9 +81,10 @@ def create_app(redis=None, upstream: httpx.AsyncClient | None = None,
     async def load_route(ctx: Ctx) -> bool:
         """Sets ctx.rule from the API route table. False if the tables could not be read."""
         try:
-            table = await tables.load(redis, keys.routes(), await redis.get(keys.routes_version()))
+            table = await tables.load(redis, keys.routes())
             healthy = True
-        except Exception:
+        except Exception as exc:
+            log.error("route table missing or unreadable: %s", type(exc).__name__)
             table, healthy = tables.last(keys.routes()), False
         ctx.rule, ctx.path_params = routing.match(table, ctx.method, ctx.path)
         return healthy
@@ -93,10 +97,12 @@ def create_app(redis=None, upstream: httpx.AsyncClient | None = None,
             return True                             # unknown account: strictest mode (block by default)
         saved = await redis.hgetall(keys.settings(ctx.company))
         if saved.get("mode") not in ("alert", "block"):
+            log.error("mode missing or invalid for company %s", ctx.company)
             return False                            # never fall back to alert
         try:
-            table = await tables.load(redis, keys.rules(ctx.company), saved.get("config_version"))
+            table = await tables.load(redis, keys.rules(ctx.company))
         except LookupError:
+            log.error("rules missing for company %s", ctx.company)
             return False
         ctx.mode = saved["mode"]
         own, _ = routing.match(table, ctx.method, ctx.path)
@@ -165,7 +171,8 @@ def create_app(redis=None, upstream: httpx.AsyncClient | None = None,
                 return await deny(Result.block(reason, 401, always=True))
         try:
             healthy = await load_company(ctx) and healthy
-        except Exception:
+        except Exception as exc:
+            log.error("company data unreadable: %s", type(exc).__name__)
             healthy = False
 
         if not healthy and pipeline.apply(ctx, pipeline.failed(ctx)):

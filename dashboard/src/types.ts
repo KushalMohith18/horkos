@@ -23,7 +23,7 @@ export interface LearningInfo {
 }
 
 export interface Summary {
-  mode: Mode;
+  mode: Mode | null;
   learning: LearningStatus;
   totals: Record<Decision, number>;
   open_incidents: number;

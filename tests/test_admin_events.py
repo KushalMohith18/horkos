@@ -154,6 +154,14 @@ async def test_summary_and_timeline_count_by_decision(store, app, client):
     as_user(app, role="viewer")
     summary = (await client.get(f"{PREFIX}/summary")).json()
     assert summary["totals"]["block"] == 1 and summary["totals"]["allow"] == 1
-    assert summary["mode"] == "alert" and summary["learning"] == "not_trained"
+    assert summary["mode"] is None and summary["learning"] == "not_trained"
     buckets = (await client.get(f"{PREFIX}/timeline?minutes=60&bucket=10")).json()["buckets"]
     assert sum(b["block"] for b in buckets) == 1
+
+
+@pytest.mark.parametrize("saved, shown", [(None, None), ("off", None), ("alert", "alert"), ("block", "block")])
+async def test_summary_never_reports_a_mode_that_is_not_published(app, client, redis, saved, shown):
+    as_user(app)
+    if saved:
+        await redis.hset(keys.settings("acme"), "mode", saved)
+    assert (await client.get(f"{PREFIX}/summary")).json()["mode"] == shown

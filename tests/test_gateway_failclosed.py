@@ -127,3 +127,29 @@ async def test_settings_without_a_valid_mode_refuses(gw, redis, token, hits, sav
     r = await gw.get("/cart", headers=auth(token))
     assert r.status_code == 503
     assert hits == []
+
+
+@pytest.mark.parametrize("changed", ["routes", "rules"])
+async def test_restored_table_with_a_reused_version_is_not_served_from_cache(gw, redis, token, hits, changed):
+    await seed(redis)
+    assert (await gw.get("/cart", headers=auth(token))).status_code == 200
+    stricter = json.dumps([CART.model_copy(update={"roles": ["admin"]} if changed == "rules"
+                                           else {"path": "/basket"}).model_dump()])
+    await redis.set(keys.routes() if changed == "routes" else keys.rules("acme"), stricter)   # same version
+    r = await gw.get("/cart", headers=auth(token))
+    assert r.status_code == 403
+    assert hits == ["/cart"]
+
+
+@pytest.mark.parametrize("lost, message", [
+    ("routes", "route table missing or unreadable: LookupError"),
+    ("settings", "mode missing or invalid for company acme"),
+    ("rules", "rules missing for company acme"),
+])
+async def test_refusal_logs_which_data_is_missing(gw, redis, token, caplog, lost, message):
+    await seed(redis)
+    await redis.delete({"routes": keys.routes(), "settings": keys.settings("acme"), "rules": keys.rules("acme")}[lost])
+    sent = token()
+    assert (await gw.get("/cart", headers={"Authorization": f"Bearer {sent}"})).status_code == 503
+    assert message in caplog.messages
+    assert sent not in caplog.text
