@@ -19,6 +19,7 @@ import argparse
 import contextlib
 import io
 import json
+import os
 import re
 import subprocess
 import sys
@@ -29,6 +30,7 @@ from traffic import normal
 from traffic.attacks import abuse_sequence, run_all
 from traffic.attacks._common import ATTACKER, Api
 from tools import secret_scan
+from traffic import client
 from traffic.client import check, end_sessions_on_term
 
 RESULTS = Path(__file__).with_name("results.json")
@@ -74,9 +76,19 @@ def false_block(sessions: int, seed: int) -> tuple[float | None, int, int]:
     return (sum(judged) / len(judged) if judged else None), len(flags) - len(judged), len(judged)
 
 
+def chosen_values() -> list[str]:
+    """Passwords and TOTP secrets the scripts chose or the operator set. They sit encrypted in dashboard_state.json,
+    so the plain file scan cannot see them. A key or file that cannot be read raises: the logs are then not clean."""
+    values = []
+    for entry in client._state().values():
+        values += [entry[k] for k in ("password", "secret") if entry.get(k)]
+    values += [os.environ[name] for name in (client.RESET_PASSWORD_ENV, client.RESET_SETUP_ENV) if os.environ.get(name)]
+    return [v for v in values if len(v) >= secret_scan.MIN_VALUE]
+
+
 def log_scan(args) -> list[str]:
     """Secret hits in the stack's logs (compose mode only): known values from secrets/ and labelled OTPs and passwords."""
-    values = secret_scan.secret_values(ROOT)
+    values = secret_scan.secret_values(ROOT) + chosen_values()
     if not values:
         raise RuntimeError("no values under secrets/, so the logs cannot be shown clean")
     done = subprocess.run(COMPOSE_LOGS, cwd=ROOT, capture_output=True, timeout=120)

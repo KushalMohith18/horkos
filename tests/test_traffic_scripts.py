@@ -199,6 +199,28 @@ def test_log_scan_reads_both_streams_for_known_values_and_labels(monkeypatch):
     assert hits == ["stack-logs:2: labelled-otp", "stack-logs:3: known-secret-value"]
 
 
+def test_log_scan_catches_script_chosen_passwords_and_totp_secrets(monkeypatch):
+    # Only in the encrypted state file, so the plain secrets/ scan cannot see them: they must still be checked.
+    chosen = {"a1@acme.test": {"password": "Chosen-Pass-2026-x", "secret": "JBSWY3DPEHPK3PXP", "last_step": 5}}
+    monkeypatch.setattr(measure.client, "_state", lambda: chosen)
+    monkeypatch.delenv(measure.client.RESET_PASSWORD_ENV, raising=False)
+    monkeypatch.delenv(measure.client.RESET_SETUP_ENV, raising=False)
+    monkeypatch.setattr(measure.secret_scan, "secret_values", lambda root: [])
+    monkeypatch.setattr(measure.subprocess, "run", lambda command, **kw: subprocess.CompletedProcess(
+        command, 0, stdout=b"pw Chosen-Pass-2026-x\n", stderr=b"totp JBSWY3DPEHPK3PXP\nok\n"))
+    assert measure.log_scan(argparse.Namespace()) == ["stack-logs:1: known-secret-value",
+                                                      "stack-logs:2: known-secret-value"]
+
+
+def test_log_scan_fails_when_the_state_cannot_be_read(monkeypatch):
+    def unreadable():
+        raise RuntimeError("cannot be read")
+    monkeypatch.setattr(measure.client, "_state", unreadable)
+    monkeypatch.setattr(measure.secret_scan, "secret_values", lambda root: ["known-value-0123456789"])
+    with pytest.raises(RuntimeError):
+        measure.log_scan(argparse.Namespace())
+
+
 def test_log_scan_without_secret_values_is_not_a_clean_result(monkeypatch):
     monkeypatch.setattr(measure.secret_scan, "secret_values", lambda root: [])
     with pytest.raises(RuntimeError):

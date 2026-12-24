@@ -43,10 +43,13 @@ Run these from the repository root, in this order. On Linux and macOS use `.venv
 
        .venv/Scripts/python traffic/normal.py --sessions 2000 --seed 1
 
-4. Go back to real rate limits and switch to block mode once the alert results look right:
+4. Switch to block mode once the alert results look right, with the measure override still on:
 
        docker compose -f docker-compose.yml -f docker-compose.measure.yml up -d
        .venv/Scripts/python traffic/setup.py --mode block
+
+   The measure override raises the OTP resend and IP limits (the real defaults are 5 per account and 100 per IP). Before you stop measuring, restart
+   from the base file alone so the real limits are back: `docker compose -f docker-compose.yml up -d`.
 
 Open the dashboard at http://127.0.0.1:8081. Accounts are `acme-admin`, `acme-viewer`, `globex-admin` and
 `globex-viewer`; sessions and events appear there.
@@ -91,6 +94,7 @@ prints recall per attack type, model off and on, false-block rate and latency, a
 `--compose-latency` measures latency in a one-off container on the internal network, so the demo API is not published.
 Without it latency is measured in process and never passes; `results.json` records which. The run also fails unless
 both companies are in block mode and the gateway judged at least 2000 normal sessions (dashboard sessions do not count; the default run is 2100). It exits 1 if any target is missed.
+The measure override stays in effect until the stack is restarted from `docker-compose.yml` alone (see step 4).
 
 ## Sealed run
 Once, on the frozen build, on a freshly reset and set up stack in block mode, started from `docker-compose.yml`
