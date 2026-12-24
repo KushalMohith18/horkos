@@ -166,3 +166,25 @@ async def test_summary_never_reports_a_mode_that_is_not_published(app, client, r
     if saved:
         await redis.hset(keys.settings("acme"), "mode", saved)
     assert (await client.get(f"{PREFIX}/summary")).json()["mode"] == shown
+
+
+@pytest.mark.parametrize("method, path, store_attr, json_body", [
+    ("GET", "/summary", "counts", None),
+    ("GET", "/timeline", "counts", None),
+    ("GET", "/events", "events", None),
+    ("GET", "/events/e1", "get_event", None),
+    ("GET", "/audit", "audit_list", None),
+    ("POST", "/events/e1/feedback", "get_event", {"verdict": "confirmed"}),
+])
+async def test_storage_read_failure_is_503_and_logs_only_the_class(store, app, client, monkeypatch, caplog,
+                                                                   method, path, store_attr, json_body):
+    store.ingest([ev(id="e1", company="acme")], "9-0")
+    as_user(app, role="admin")
+
+    def broken(*args, **kwargs):
+        raise RuntimeError("secret-detail-do-not-log")
+    monkeypatch.setattr(store, store_attr, broken)
+    response = await client.request(method, f"{PREFIX}{path}", json=json_body)
+    assert response.status_code == 503
+    assert "secret-detail-do-not-log" not in caplog.text
+    assert "RuntimeError" in caplog.text
