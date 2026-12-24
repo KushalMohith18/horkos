@@ -7,10 +7,12 @@ limit refuses most sessions and one case's lock or revocation turns later cases 
 Before a normal session only the one-time code counters are cleared; before an attack, locks, revocations, risk,
 rate and ID guessing counters too. Nothing in the services changes and traffic/holdout/ is run unmodified.
 """
+import os
 import subprocess
 import sys
 from pathlib import Path
 
+from traffic import client
 from traffic.holdout import run
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -41,6 +43,8 @@ def isolated(case, patterns):
 def main() -> int:
     run.run_normal = isolated(run.run_normal, OTP_KEYS)
     run.run_attack = isolated(run.run_attack, CASE_KEYS)
+    # run.py is sealed and reads only HORKOS_GATEWAY_URL, so the shared HORKOS_SCHEME switch (#33) is applied here
+    run.BASE = os.environ.get("HORKOS_GATEWAY_URL") or client.gateway_url()
     print("harness: traffic.sealed (limits and locks cleared between cases)")
     return run.main()
 

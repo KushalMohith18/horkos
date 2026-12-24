@@ -19,16 +19,20 @@ import argparse
 import contextlib
 import io
 import json
+import os
 import re
 import subprocess
 import sys
 from pathlib import Path
+
+import yaml
 
 from common.seed import COMPANIES
 from traffic import normal
 from traffic.attacks import abuse_sequence, run_all
 from traffic.attacks._common import ATTACKER, Api
 from tools import secret_scan
+from traffic import client
 from traffic.client import check, end_sessions_on_term
 
 RESULTS = Path(__file__).with_name("results.json")
@@ -74,11 +78,22 @@ def false_block(sessions: int, seed: int) -> tuple[float | None, int, int]:
     return (sum(judged) / len(judged) if judged else None), len(flags) - len(judged), len(judged)
 
 
+def chosen_values() -> list[str]:
+    """Passwords and TOTP secrets the scripts chose or the operator set. They sit encrypted in dashboard_state.json,
+    so the plain file scan cannot see them. A key or file that cannot be read raises: the logs are then not clean."""
+    values = []
+    for entry in client._state().values():
+        values += [entry[k] for k in ("password", "secret") if entry.get(k)]
+    values += [os.environ[name] for name in (client.RESET_PASSWORD_ENV, client.RESET_SETUP_ENV) if os.environ.get(name)]
+    return [v for v in values if len(v) >= secret_scan.MIN_VALUE]
+
+
 def log_scan(args) -> list[str]:
     """Secret hits in the stack's logs (compose mode only): known values from secrets/ and labelled OTPs and passwords."""
     values = secret_scan.secret_values(ROOT)
-    if not values:
+    if not values:                              # script-chosen values alone must not stand in for secrets/
         raise RuntimeError("no values under secrets/, so the logs cannot be shown clean")
+    values += chosen_values()
     done = subprocess.run(COMPOSE_LOGS, cwd=ROOT, capture_output=True, timeout=120)
     if done.returncode:
         raise RuntimeError("docker compose logs failed")
@@ -108,6 +123,14 @@ def model_pair(api: Api | None = None) -> dict:
     return {"model_off": off, "model_on": on, "pass": ok}
 
 
+def raised_limits() -> dict:
+    """Settings docker-compose.measure.yml raises, per service. They stay raised on the running stack until it is
+    restarted from docker-compose.yml alone, so a demo after a measurement needs that first."""
+    spec = yaml.safe_load((ROOT / "docker-compose.measure.yml").read_text(encoding="utf-8"))
+    return {name: dict(svc.get("environment") or {}) for name, svc in (spec.get("services") or {}).items()
+            if svc.get("environment")}
+
+
 def attempt(step, *args):
     """A step that cannot run is reported by exception type; the other numbers are still measured."""
     try:
@@ -133,7 +156,7 @@ def latency(args) -> float | None:
 
 def main(argv=None) -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("--normal-sessions", type=int, default=2000)
+    parser.add_argument("--normal-sessions", type=int, default=2100)   # ~3% are dashboard, not judged
     parser.add_argument("--seed", type=int, default=1)
     parser.add_argument("--compose-latency", action="store_true", help="measure latency inside the compose stack")
     args = parser.parse_args(argv)
@@ -150,6 +173,7 @@ def main(argv=None) -> int:
     # last, so the logs of everything above are scanned
     leaks, leak_error = attempt(log_scan, args) if args.compose_latency else (None, "not in compose mode")
     source = "stack" if args.compose_latency else "in_process"
+    limits, limits_error = attempt(raised_limits)
 
     lines = [f"{'attack':<16}{'variants':>9}{'recall':>9}{'target':>8}{'harmful':>9}  result"]
     for r in rows:
@@ -176,11 +200,14 @@ def main(argv=None) -> int:
                  f"{'PASS' if fb_ok else 'FAIL'}")
     lat_ok = source == "stack" and p99 is not None and p99 <= P99_OVERHEAD_MAX_MS
     shown = f"{p99:.2f} ms" if p99 is not None else f"not measured ({latency_error})" if latency_error else "not measured"
-    lines.append(f"p99 overhead ({source}): {shown} "
+    # the gate covers the public GET /products only: protected requests are not measured here
+    lines.append(f"p99 overhead ({source}, public GET /products only): {shown} "
                  f"(target <= {P99_OVERHEAD_MAX_MS:.0f} ms)  {'PASS' if lat_ok else 'FAIL'}")
     leak_ok = leaks == []
     shown_leaks = f"{len(leaks)} hit(s)" if leaks is not None else f"not measured ({leak_error})"
     lines.append(f"log scan: {shown_leaks} (need 0)  {'PASS' if leak_ok else 'FAIL'}")
+    lines.append(f"limits raised for this run: {f'not read ({limits_error})' if limits is None else sorted(limits)} "
+                 f"(before a demo: docker compose -f docker-compose.yml up -d)")
     print("\n".join(lines))
 
     RESULTS.write_text(json.dumps({"attacks": results, "sequence_model": pair or {"error": pair_error},
@@ -188,7 +215,8 @@ def main(argv=None) -> int:
                                    "false_block_rate": fb, "normal_sessions_failed": broken,
                                    "p99_overhead_ms": p99, "latency_source": source,
                                    "normal_sessions": args.normal_sessions, "gateway_sessions_judged": judged,
-                                   "log_scan_hits": leaks, "seed": args.seed},
+                                   "log_scan_hits": leaks, "limits_raised": limits or {"error": limits_error},
+                                   "seed": args.seed},
                                   indent=2), encoding="utf-8")
     return 0 if all(r.get("pass") for r in rows) and pair_ok and fb_ok and lat_ok and leak_ok else 1
 

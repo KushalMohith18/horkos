@@ -170,6 +170,11 @@ textarea { min-height: 72px; }
   margin-bottom: 16px;
 }
 .banner-alert { background: var(--flag-bg); color: var(--flag); border-color: var(--flag); }
+/* Sits in the page column: same 1280px max and the same side inset as .content (24px, 16px at 1024px). */
+.banner-alert { max-width: 1232px; width: calc(100% - 48px); margin: 16px auto 0; }
+@media (max-width: 1024px) {
+  .banner-alert { width: calc(100% - 32px); }
+}
 .error {
   padding: 8px 12px;
   border-radius: 6px;
@@ -225,7 +230,8 @@ textarea { min-height: 72px; }
 .legend { list-style: none; padding: 0; display: flex; flex-wrap: wrap; gap: 16px; margin: 8px 0; }
 
 /* Tables */
-.table-wrap { overflow-x: auto; }
+/* position: relative keeps the absolutely positioned .sr-only labels inside the scroll box instead of widening the page. */
+.table-wrap { overflow-x: auto; position: relative; }
 .table { width: 100%; border-collapse: collapse; font-size: 13px; font-variant-numeric: tabular-nums; }
 .table th, .table td {
   text-align: left;

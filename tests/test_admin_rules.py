@@ -8,7 +8,7 @@ import pytest
 
 from admin import auth, mfa, routes_rules
 from admin.app import create_app
-from common import keys
+from common import keys, seed
 from gateway.app import create_app as gateway_app
 
 USERS = [
@@ -410,3 +410,26 @@ async def test_startup_mode_publish_is_audited_once_and_not_repeated(app, redis)
     await routes_rules._publish_mode(app, "acme")
     assert await redis.hget(keys.settings("acme"), "mode") == "alert"
     assert actions(app, "acme").count("settings.mode.published") == before + 1
+
+
+async def test_repair_restores_gateway_keys_lost_while_admin_runs(app, redis):
+    obj = seed.ownership_import("acme")["objects"][0]
+    routes_rules.save_mode(app.state.store, "acme", "block")
+    await redis.delete(keys.routes(), keys.rules("acme"), keys.settings("acme"), keys.owner(obj["type"], obj["id"]))
+    await routes_rules.repair(app)
+    assert await redis.hget(keys.owner(obj["type"], obj["id"]), "owner") == obj["owner"]
+    assert await redis.exists(keys.routes())
+    assert await redis.exists(keys.rules("acme"))
+    assert await redis.hget(keys.settings("acme"), "mode") == "block"  # lost data never weakens the mode
+
+
+async def test_repair_leaves_healthy_redis_and_config_version_alone(app, redis):
+    before = await redis.hget(keys.settings("acme"), "config_version")
+    await routes_rules.repair(app)
+    assert await redis.hget(keys.settings("acme"), "config_version") == before
+
+
+async def test_repair_retries_a_failed_publish(app, redis):
+    app.state.pending_publish.add("acme")
+    await routes_rules.repair(app)
+    assert app.state.pending_publish == set()
