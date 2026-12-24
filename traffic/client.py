@@ -19,8 +19,9 @@ import httpx
 from cryptography.fernet import Fernet, InvalidToken
 
 ROOT = Path(__file__).resolve().parents[1]
-CLIENT_SECRETS = ROOT / "secrets" / "client"
+CLIENT_SECRETS = Path(os.environ.get("HORKOS_CLIENT_SECRETS") or ROOT / "secrets" / "client")  # same switch as run.py
 TIMEOUT = 10.0
+SSL_CONTEXT = httpx.create_ssl_context()  # one shared context: every client verifies the same way (#114)
 
 
 class ApiError(RuntimeError):
@@ -51,7 +52,8 @@ def gateway_url() -> str:
 
 
 def dashboard_url() -> str:
-    return f"{_scheme()}://127.0.0.1:{os.environ.get('HORKOS_DASHBOARD_PORT', '8081')}"
+    # Set HORKOS_DASHBOARD_URL with HORKOS_GATEWAY_URL: a mode check must read the stack the gateway run measures.
+    return os.environ.get("HORKOS_DASHBOARD_URL") or f"{_scheme()}://127.0.0.1:{os.environ.get('HORKOS_DASHBOARD_PORT', '8081')}"
 
 
 def _secret(name: str) -> str:
@@ -77,7 +79,7 @@ def login(email: str, *, resend: bool = False) -> str:
     passwords = json.loads(_secret("demo_users.json"))
     if email not in passwords:
         raise ValueError("no demo account for this email")
-    with httpx.Client(base_url=gateway_url(), timeout=TIMEOUT) as c:
+    with httpx.Client(base_url=gateway_url(), timeout=TIMEOUT, verify=SSL_CONTEXT) as c:
         challenge = check(c.post("/auth/login", json={"email": email, "password": passwords[email]}),
                           "POST /auth/login")["challenge_id"]
         if resend:
@@ -91,7 +93,7 @@ def login(email: str, *, resend: bool = False) -> str:
 
 def gateway_client(token: str | None = None) -> httpx.Client:
     headers = {"Authorization": f"Bearer {token}"} if token else {}
-    return httpx.Client(base_url=gateway_url(), timeout=TIMEOUT, headers=headers)
+    return httpx.Client(base_url=gateway_url(), timeout=TIMEOUT, headers=headers, verify=SSL_CONTEXT)
 
 
 def session_cookie(response: httpx.Response, name: str = "__Host-horkos_session") -> str:
@@ -229,7 +231,7 @@ def dashboard_login(username: str) -> httpx.Client:
         raise ValueError("no dashboard account with this username")
     base_url = f"{dashboard_url()}/admin/v1"
     # Sign-in runs on its own client, so the returned one is unopened and works in a `with` block.
-    with httpx.Client(base_url=base_url, timeout=TIMEOUT) as signer:
+    with httpx.Client(base_url=base_url, timeout=TIMEOUT, verify=SSL_CONTEXT) as signer:
         _sign_in(signer, username, account["password"])
         headers = {name: signer.headers[name] for name in ("Cookie", "X-CSRF-Token")}
-    return DashboardClient(base_url=base_url, timeout=TIMEOUT, headers=headers)
+    return DashboardClient(base_url=base_url, timeout=TIMEOUT, headers=headers, verify=SSL_CONTEXT)

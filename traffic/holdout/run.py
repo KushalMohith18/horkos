@@ -2,12 +2,16 @@
 
 Usage (host, stack already up): python -m traffic.holdout.run
 Env: HORKOS_GATEWAY_URL, or HORKOS_GATEWAY_PORT (default 8080); HORKOS_CLIENT_SECRETS (default secrets/client).
-An attack counts as stopped when its backend effect did not happen. Setup failures (login, own-object control or
-precondition) and unavailable cases (503 or no answer) are reported apart and excluded from recall. Tokens, OTPs, passwords and bodies are never printed.
+HORKOS_DASHBOARD_URL is required with HORKOS_GATEWAY_URL (the mode check must read the same stack).
+An attack counts as stopped when its backend effect did not happen and the gateway answered with a refusal (401, 403,
+404, 409, 429). Setup failures (login, own-object control or precondition), unavailable cases (503 or no answer) and
+other statuses (error) are reported apart and excluded from recall. The run refuses to start unless every company is
+in block mode, and prints the commit and mode. Tokens, OTPs, passwords and bodies are never printed.
 """
 import http.client
 import json
 import os
+import subprocess
 import sys
 import time
 import urllib.error
@@ -15,6 +19,9 @@ import urllib.request
 from datetime import datetime, timezone
 from pathlib import Path
 
+import httpx
+
+from traffic.client import dashboard_login
 from traffic.holdout.generate import ATTACK_TYPES, CUSTOMERS, SEED, build
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -22,6 +29,8 @@ BLOCKED = {401, 403, 429, 503}  # the only refusals a client may get (contracts 
 BASE = os.environ.get("HORKOS_GATEWAY_URL") or f"http://127.0.0.1:{os.environ.get('HORKOS_GATEWAY_PORT', '8080')}"
 SECRETS = Path(os.environ.get("HORKOS_CLIENT_SECRETS") or ROOT / "secrets" / "client")
 UNAVAILABLE = {0, 503}  # no answer, or the gateway failing closed: neither proves an attack was detected
+# Refusals that prove an attack was stopped. 404 is the contract's answer for another company's or user's object.
+STOPPED = {401, 403, 404, 409, 429}
 SEEN = []  # statuses of the attack case in progress
 
 
@@ -52,7 +61,7 @@ class Env:
     def __init__(self):
         self.passwords = json.loads((SECRETS / "demo_users.json").read_text(encoding="utf-8"))
         self.test_key = (SECRETS / "test_key").read_text(encoding="utf-8").strip()
-        self.stats = {k: {"success": 0, "stopped": 0, "setup": 0, "unavailable": 0} for k in ATTACK_TYPES}
+        self.stats = {k: {"success": 0, "stopped": 0, "setup": 0, "unavailable": 0, "error": 0} for k in ATTACK_TYPES}
         self.normal = {"requests": 0, "refused": 0, "errors": 0, "sessions": 0, "sessions_refused": 0}
         self.admins = {}
 
@@ -239,12 +248,17 @@ def run_attack(env, a):
         else:
             result = ATTACK_FN[a["kind"]](env, a, tok)
     # A 2xx effect is a success whatever else happened; enumeration compares statuses, so it needs both answers.
+    refusals = {s for s in SEEN if not 200 <= s < 300 and s not in UNAVAILABLE}
     if UNAVAILABLE.intersection(SEEN) and (result is not True or a["kind"] == "enumeration"):
         outcome = "unavailable"
     elif result is None:
         outcome = "setup"
-    else:
-        outcome = "success" if result else "stopped"
+    elif result:
+        outcome = "success"
+    elif refusals <= STOPPED and refusals:
+        outcome = "stopped"
+    else:  # no refusal, or a status such as 400, 405 or 500 that proves nothing about detection
+        outcome = "error"
     env.stats[a["kind"]][outcome] += 1
 
 
@@ -299,6 +313,32 @@ def run_normal(env, s):
     env.normal["sessions_refused"] += sess["refused"]
 
 
+def read_modes():
+    """Mode and approval state per company, read from the admin API (dashboard sign-in, as traffic/measure.py does)."""
+    from common.seed import COMPANIES  # imported here so the judging logic stays importable without the seed package
+    if os.environ.get("HORKOS_GATEWAY_URL") and not os.environ.get("HORKOS_DASHBOARD_URL"):
+        # the default dashboard is local, so block mode would be confirmed on a different stack than the cases hit
+        raise RuntimeError("HORKOS_GATEWAY_URL is set without HORKOS_DASHBOARD_URL")
+    modes = {}
+    for company in COMPANIES:
+        with dashboard_login(f"{company}-viewer") as dash:
+            r = dash.get("/settings")
+            b = r.json() if r.status_code == 200 else None
+            if not isinstance(b, dict):
+                raise RuntimeError(f"{company}: GET /admin/v1/settings returned {r.status_code}")
+        modes[company] = (b.get("mode"), b.get("all_approved"))
+    return modes
+
+
+def git_commit():
+    try:
+        out = subprocess.run(["git", "-C", str(ROOT), "rev-parse", "--short", "HEAD"], capture_output=True, text=True,
+                             timeout=10, check=True)
+        return out.stdout.strip()
+    except (OSError, subprocess.SubprocessError):
+        return "unknown"
+
+
 def main():
     st, _ = call("GET", "/products")
     if st != 200:
@@ -309,12 +349,22 @@ def main():
     except (OSError, ValueError, KeyError) as e:
         print(f"client secrets missing or unreadable in {SECRETS}: {type(e).__name__}")
         return 2
+    try:
+        modes = read_modes()
+    except (RuntimeError, ValueError, OSError, httpx.HTTPError) as e:
+        print(f"could not read mode from the admin API: {e}; nothing run")
+        return 2
+    unblocked = sorted(c for c, (mode, _) in modes.items() if mode != "block")
+    if unblocked:
+        print(f"not in block mode: {', '.join(unblocked)}; run: python traffic/setup.py --mode block; nothing run")
+        return 2
     normal, attacks = build()
     started = datetime.now(timezone.utc).isoformat(timespec="seconds")
     for s in normal:
         run_normal(env, s)
     for a in attacks:
         run_attack(env, a)
+    print(f"commit={git_commit()} mode=block approved={','.join(f'{c}:{a}' for c, (_, a) in sorted(modes.items()))}")
     print(f"sealed holdout seed={SEED} started={started}")
     print(f"normal sessions={env.normal['sessions']} requests={env.normal['requests']} "
           f"refused={env.normal['refused']} false_block_rate={env.normal['refused'] / max(1, env.normal['requests']):.4f} "
@@ -324,7 +374,7 @@ def main():
         valid = s["success"] + s["stopped"]
         recall = s["stopped"] / valid if valid else float("nan")
         print(f"{k}: attacks={valid} stopped={s['stopped']} succeeded={s['success']} "
-              f"setup_failed={s['setup']} unavailable={s['unavailable']} recall={recall:.4f}")
+              f"setup_failed={s['setup']} unavailable={s['unavailable']} other_status={s['error']} recall={recall:.4f}")
     return 0
 
 

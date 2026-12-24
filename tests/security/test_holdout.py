@@ -1,7 +1,23 @@
 """Judging logic of the sealed-set runner, against a stub `call` (no network, no product code)."""
+import re
+from types import SimpleNamespace
+
 import pytest
 
+from traffic.client import ApiError
 from traffic.holdout import run
+
+
+# The routes the real service has behind the gateway (demo_api). Anything else fails the test.
+ROUTES = """
+GET /products, GET /products/{id}, GET /me, PATCH /me, PUT /me/address, GET /me/cards,
+GET /users/{id}/profile, PATCH /users/{id}/profile, GET /orders, POST /orders, GET /orders/{id}, PATCH /orders/{id},
+DELETE /orders/{id}, GET /orders/{id}/export, POST /orders/{id}/share, POST /orders/{id}/confirm, POST /coupons/apply,
+GET /invoices, GET /invoices/{id}, GET /accounts, GET /accounts/{id}, POST /auth/login, POST /auth/otp,
+POST /auth/otp/resend, GET /test/otp/{id}, POST /checkout, POST /payments/{id}/pay, POST /webhooks/payment,
+GET /admin/orders, POST /admin/orders/{id}/refund, GET /admin/users, PATCH /admin/users/{id}/role, POST /admin/coupons
+"""
+ROUTE = re.compile("|".join(r.strip().replace("{id}", "[^/]+") for r in ROUTES.split(",")))
 
 
 class Stub:
@@ -22,6 +38,8 @@ class Stub:
         return status, answer
 
     def answer(self, method, path, body, token):
+        if not ROUTE.fullmatch(f"{method} {path}"):
+            raise AssertionError(f"the real service has no route {method} {path}")
         if path == "/auth/login":
             return 200, {"challenge_id": body["email"]}
         if path.startswith("/test/otp/"):
@@ -41,11 +59,31 @@ class Stub:
         return 200, {}
 
 
+class FakeDash:
+    """Dashboard session for the admin API (/admin/v1), answering GET /settings with a fixed status and body."""
+
+    def __init__(self, status, body=None):
+        self.status, self.body = status, body
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        return False
+
+    def get(self, path):
+        assert path == "/settings"
+        return SimpleNamespace(status_code=self.status, json=lambda: self.body)
+
+
+REAL_ENV = run.Env  # bound at import, so a test that patches run.Env can still build one
+
+
 def make_env():
-    env = run.Env.__new__(run.Env)
+    env = REAL_ENV.__new__(REAL_ENV)
     env.passwords = {f"{user}@{company}.test": "stub" for company in ("acme", "globex") for user in ("c1", "c2", "a1")}
     env.test_key = "stub"
-    env.stats = {k: {"success": 0, "stopped": 0, "setup": 0, "unavailable": 0} for k in run.ATTACK_TYPES}
+    env.stats = {k: {"success": 0, "stopped": 0, "setup": 0, "unavailable": 0, "error": 0} for k in run.ATTACK_TYPES}
     env.normal = {"requests": 0, "refused": 0, "errors": 0, "sessions": 0, "sessions_refused": 0}
     env.admins = {}
     return env
@@ -68,7 +106,7 @@ def test_all_fifty_coupon_attacks_are_judged(monkeypatch):
     env = make_env()
     for a in attacks("coupon"):
         run.run_attack(env, a)
-    assert env.stats["coupon"] == {"success": 0, "stopped": 50, "setup": 0, "unavailable": 0}
+    assert env.stats["coupon"] == {"success": 0, "stopped": 50, "setup": 0, "unavailable": 0, "error": 0}
 
 
 @pytest.mark.parametrize("status,outcome", [(503, "unavailable"), (0, "unavailable"), (403, "setup")])
@@ -80,9 +118,60 @@ def test_gateway_refusing_everything_after_login_stops_nothing(monkeypatch, kind
     assert env.stats[kind][outcome] == 1 and env.stats[kind]["stopped"] == 0
 
 
+@pytest.mark.parametrize("status,outcome", [(404, "stopped"), (409, "stopped"), (400, "error"), (500, "error")])
+def test_only_contract_refusals_count_as_stopped(monkeypatch, status, outcome):
+    # The attacker's own orders work; the victim's order answers with the given status.
+    monkeypatch.setattr(run, "call", Stub(lambda m, p, token: status if token and p.startswith("/orders/ord-")
+                                          else None))
+    env = make_env()
+    attack = next(a for a in attacks("bola") if a["variant"] == 0)
+    run.run_attack(env, attack)
+    assert env.stats["bola"][outcome] == 1 and env.stats["bola"]["success"] == 0
+
+
+def test_run_refuses_to_start_outside_block_mode(monkeypatch, capsys):
+    monkeypatch.setattr(run, "call", Stub())
+    monkeypatch.setattr(run, "read_modes", lambda: {"acme": ("alert", True), "globex": ("block", True)})
+    monkeypatch.setattr(run, "Env", make_env)
+    assert run.main() == 2
+    out = capsys.readouterr().out
+    assert "not in block mode: acme" in out and "nothing run" in out and "seed=" not in out
+
+
+def test_mode_read_reads_admin_settings_per_company(monkeypatch):
+    monkeypatch.setattr(run, "dashboard_login", lambda username: FakeDash(200, {"mode": "block", "all_approved": True}))
+    assert set(run.read_modes().values()) == {("block", True)}
+
+
+def test_mode_read_fails_closed_when_admin_settings_do_not_answer(monkeypatch):
+    monkeypatch.setattr(run, "dashboard_login", lambda username: FakeDash(503))
+    with pytest.raises(RuntimeError, match="returned 503"):
+        run.read_modes()
+
+
 def test_network_error_is_a_status_not_a_crash(monkeypatch):
     monkeypatch.setattr(run, "BASE", "http://127.0.0.1:1")
     assert run.call("GET", "/products") == (0, None)
     env = make_env()
     run.run_normal(env, {"customer": 0, "admin": False, "actions": ["browse"]})
     assert env.normal["errors"] == 1 and env.normal["refused"] == 0
+
+
+def test_run_stops_with_a_message_when_the_admin_sign_in_fails(monkeypatch, capsys):
+    def refused(username):
+        raise ApiError("POST /auth/login", 401)
+
+    monkeypatch.setattr(run, "call", Stub())
+    monkeypatch.setattr(run, "dashboard_login", refused)
+    monkeypatch.setattr(run, "Env", make_env)
+    assert run.main() == 2
+    out = capsys.readouterr().out
+    assert "could not read mode from the admin API" in out and "nothing run" in out and "seed=" not in out
+
+
+def test_mode_read_refuses_a_named_gateway_without_its_dashboard(monkeypatch):
+    monkeypatch.setenv("HORKOS_GATEWAY_URL", "https://stack.example.test:8443")
+    monkeypatch.delenv("HORKOS_DASHBOARD_URL", raising=False)
+    monkeypatch.setattr(run, "dashboard_login", lambda username: pytest.fail("signed in to the default dashboard"))
+    with pytest.raises(RuntimeError, match="HORKOS_DASHBOARD_URL"):
+        run.read_modes()

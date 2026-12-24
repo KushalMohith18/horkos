@@ -1,6 +1,8 @@
+import importlib
 import json
 import random
 import signal
+import ssl
 import time
 from concurrent.futures import ThreadPoolExecutor
 
@@ -17,6 +19,7 @@ from traffic import client as traffic_client
 from traffic import normal
 from traffic.attacks import _common
 from traffic.client import ApiError, check, session_cookie
+from traffic.holdout import run as holdout_run
 from traffic.normal import ID_LIKE
 
 
@@ -37,6 +40,39 @@ def test_session_cookie_is_taken_from_set_cookie_without_attributes():
     assert session_cookie(response) == "__Host-horkos_session=abc123"
     with pytest.raises(ApiError):
         session_cookie(httpx.Response(200))
+
+
+def test_clients_share_one_verifying_ssl_context(monkeypatch):
+    built = []
+    real = httpx.Client
+    monkeypatch.setattr(traffic_client.httpx, "Client", lambda **kwargs: built.append(kwargs) or real(**kwargs))
+    assert traffic_client.SSL_CONTEXT.verify_mode == ssl.CERT_REQUIRED
+    with traffic_client.gateway_client():
+        pass
+    assert built[0]["verify"] is traffic_client.SSL_CONTEXT
+
+
+def test_login_and_both_dashboard_clients_use_the_shared_ssl_context(tmp_path, monkeypatch):
+    monkeypatch.setattr(traffic_client, "CLIENT_SECRETS", tmp_path)
+    (tmp_path / "demo_users.json").write_text(json.dumps({"a@x.test": "pw"}))
+    (tmp_path / "dashboard_users.json").write_text(json.dumps([{"username": "acme-admin", "password": "pw"}]))
+    built = []
+    no_server = httpx.MockTransport(lambda request: httpx.Response(500))  # nothing leaves the process
+
+    def recording(cls):
+        def make(**kwargs):
+            built.append(kwargs)
+            return cls(transport=no_server, **kwargs)
+        return make
+
+    monkeypatch.setattr(traffic_client.httpx, "Client", recording(httpx.Client))
+    monkeypatch.setattr(traffic_client, "DashboardClient", recording(traffic_client.DashboardClient))
+    monkeypatch.setattr(traffic_client, "_sign_in", lambda c, u, p: c.headers.update({"Cookie": "c=1", "X-CSRF-Token": "t"}))
+    with pytest.raises(ApiError):
+        traffic_client.login("a@x.test")  # the first request gets a 500, which ends the run
+    traffic_client.dashboard_login("acme-admin")
+    assert len(built) == 3  # login, the dashboard sign-in client, the returned dashboard client
+    assert all(kwargs["verify"] is traffic_client.SSL_CONTEXT for kwargs in built)
 
 
 def test_object_ids_are_replaced_so_counters_stay_bounded():
@@ -177,6 +213,12 @@ def test_dashboard_login_client_works_in_a_with_block_against_the_real_admin_app
         assert dash.post("/_test_write", json={}).json() == {"ok": "acme-admin"}
 
 
+def test_sealed_runner_reads_mode_from_the_real_admin_app(admin_app, monkeypatch):
+    monkeypatch.delenv("HORKOS_GATEWAY_URL", raising=False)
+    monkeypatch.setattr("common.seed.COMPANIES", ("acme",))  # this app seeds acme accounts only
+    assert holdout_run.read_modes() == {"acme": (None, False)}  # nothing published: the run refuses to start
+
+
 def test_dashboard_login_viewer_is_refused_by_the_admin_write_route(admin_app):
     with traffic_client.dashboard_login("acme-viewer") as dash:
         refused = dash.post("/_test_write", json={})
@@ -285,3 +327,16 @@ def test_one_scheme_setting_moves_every_script_url(monkeypatch):
     monkeypatch.setenv("HORKOS_SCHEME", "ftp")
     with pytest.raises(ValueError):
         traffic_client.gateway_url()
+
+
+def test_dashboard_and_secrets_follow_the_same_env_as_the_runner(monkeypatch, tmp_path):
+    monkeypatch.setenv("HORKOS_DASHBOARD_URL", "https://stack.example.test:9443")
+    assert traffic_client.dashboard_url() == "https://stack.example.test:9443"
+    monkeypatch.delenv("HORKOS_DASHBOARD_URL")
+    monkeypatch.setenv("HORKOS_CLIENT_SECRETS", str(tmp_path))
+    try:
+        importlib.reload(traffic_client)
+        assert traffic_client.CLIENT_SECRETS == tmp_path
+    finally:
+        monkeypatch.delenv("HORKOS_CLIENT_SECRETS")
+        importlib.reload(traffic_client)

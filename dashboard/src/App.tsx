@@ -3,19 +3,22 @@ import { api, ApiError, onStaleCsrf, onStepUp, onUnauthorized, setCsrfToken } fr
 import { usePoll } from "./usePoll";
 import type { LoginResponse, Me, Summary } from "./types";
 import Login from "./pages/Login";
-import { ChangePassword, StepUp } from "./pages/Account";
+import { ChangePassword } from "./pages/Account";
+import { StepUp } from "./pages/StepUp";
 import Timeline from "./pages/Timeline";
 import AccessTable from "./pages/AccessTable";
+import Shares from "./pages/Shares";
 import Audit from "./pages/Audit";
 import ModeSwitch from "./pages/ModeSwitch";
 import LearningBadge from "./pages/LearningBadge";
 import { Icon } from "./pages/Icon";
 
-type Route = "timeline" | "access" | "audit";
+type Route = "timeline" | "access" | "sharing" | "audit";
 
 function currentRoute(): Route {
   const hash = window.location.hash;
   if (hash.startsWith("#/access")) return "access";
+  if (hash.startsWith("#/sharing")) return "sharing";
   if (hash.startsWith("#/audit")) return "audit";
   return "timeline";
 }
@@ -100,13 +103,13 @@ export default function App() {
   useEffect(() => {
     if (!me) {
       onUnauthorized(null);
-      setStepUp(null);
-      setChangingPassword(false);
       return;
     }
     onStaleCsrf(() => checkSession().catch(() => false));
     let waiting: Promise<boolean> | null = null; // one dialog, however many writes are refused at once
+    let cancel = () => {};
     onStepUp(() => (waiting ??= new Promise<boolean>((resolve) => {
+      cancel = () => resolve(false);
       setStepUp(() => (fresh: boolean) => {
         waiting = null;
         setStepUp(null);
@@ -122,6 +125,10 @@ export default function App() {
       onUnauthorized(null);
       onStaleCsrf(null);
       onStepUp(null);
+      // A write and a dialog of the previous identity must not carry over to the next one.
+      cancel();
+      setStepUp(null);
+      setChangingPassword(false);
     };
   }, [me]);
 
@@ -188,6 +195,9 @@ export default function App() {
           <a href="#/access" aria-current={route === "access" ? "page" : undefined}>
             Access table
           </a>
+          <a href="#/sharing" aria-current={route === "sharing" ? "page" : undefined}>
+            Sharing
+          </a>
           <a href="#/audit" aria-current={route === "audit" ? "page" : undefined}>
             Audit
           </a>
@@ -215,14 +225,15 @@ export default function App() {
       )}
       {stepUp && <StepUp onDone={stepUp} />}
       <ModeBanner />
-      {signOutFailed && (
-        <p className="error" role="alert">
-          Sign-out failed. You are still signed in. Try again.
-        </p>
-      )}
       <main id="content" className="content" tabIndex={-1}>
+        {signOutFailed && (
+          <p className="error" role="alert">
+            Sign-out failed. You are still signed in. Try again.
+          </p>
+        )}
         {route === "timeline" && <Timeline me={me} />}
         {route === "access" && <AccessTable me={me} />}
+        {route === "sharing" && <Shares me={me} />}
         {route === "audit" && <Audit me={me} />}
       </main>
     </div>

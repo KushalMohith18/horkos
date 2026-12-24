@@ -9,7 +9,7 @@ import re
 import sys
 import time
 import uuid
-from collections import Counter
+from collections import Counter, deque
 from pathlib import Path
 
 import httpx
@@ -24,6 +24,10 @@ CUSTOMERS = [f"c1@{co}.test" for co in COMPANIES]   # the c2 customers are reser
 ADMINS = [f"a1@{co}.test" for co in COMPANIES]
 PRODUCT_IDS = [p["id"] for p in PRODUCTS]
 ADDRESSES = ["1 Harbour Road", "22 Lake View", "5 Mill Lane"]
+# gateway/checks/risk.py allows 120 requests per user per operation per minute (DEFAULT_LIMIT). Machine-speed sessions
+# on 2 customer accounts would exceed that and be refused as RATE_LIMITED, counted as false blocks. 25 sessions per
+# minute keeps each operation (at most 3 product reads per session) under the limit.
+SESSIONS_PER_MINUTE = 25
 ID_LIKE = re.compile(r"/(?:[a-z]+-[^/]+|[^/]*\d[^/]*)")   # object ids, so the counters stay bounded
 
 
@@ -33,6 +37,26 @@ class JourneyAbort(Exception):
     def __init__(self, key: str, refused: bool):
         super().__init__(key)
         self.refused = refused
+
+
+class Pacer:
+    """At most SESSIONS_PER_MINUTE session starts per account in any 60 s window. Sleeps when a start would exceed it."""
+
+    def __init__(self, clock=time.monotonic, sleep=time.sleep):
+        self.clock, self.sleep = clock, sleep
+        self.starts: dict[str, deque] = {}
+
+    def wait(self, account: str) -> None:
+        window = self.starts.setdefault(account, deque())
+        now = self.clock()
+        while window and now - window[0] >= 60:
+            window.popleft()
+        if len(window) >= SESSIONS_PER_MINUTE:
+            self.sleep(60 - (now - window[0]))
+            now = self.clock()
+            while window and now - window[0] >= 60:
+                window.popleft()
+        window.append(now)
 
 
 class Stats:
@@ -125,10 +149,11 @@ def dashboard_session(rng: random.Random, st: Stats, dash: httpx.Client) -> None
         call(st, dash, "GET", f"/events/{rng.choice(events)['id']}")
 
 
-def simulate(sessions: int, seed: int) -> tuple[Stats, list[bool | None]]:
+def simulate(sessions: int, seed: int, pacer: Pacer | None = None) -> tuple[Stats, list[bool | None]]:
     """Returns the counters and one flag per gateway session: True the gateway refused it, False it completed,
     None it failed for another reason. Dashboard sessions use the admin API, so they get no flag."""
     rng = random.Random(seed)
+    pacer = pacer or Pacer()
     st = Stats()
     flags: list[bool | None] = []
     with dashboard_login(f"{COMPANIES[0]}-viewer") as dash:
@@ -137,7 +162,9 @@ def simulate(sessions: int, seed: int) -> tuple[Stats, list[bool | None]]:
             flag = False
             try:
                 if roll < 0.9:
-                    customer_session(rng, st, rng.choice(CUSTOMERS))
+                    email = rng.choice(CUSTOMERS)
+                    pacer.wait(email)
+                    customer_session(rng, st, email)
                 elif roll < 0.97:
                     admin_session(st, rng.choice(ADMINS))
                 else:

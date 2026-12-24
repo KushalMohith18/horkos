@@ -43,6 +43,10 @@ def admin_pending(token_hash: str) -> str: return f"h:admin:pending:{safe(token_
 def settings(company: str) -> str: return f"h:{safe(company)}:settings"            # hash mode, config_version
 def rules(company: str) -> str: return f"h:{safe(company)}:rules"                  # JSON list of Rule
 def model(company: str) -> str: return f"h:{safe(company)}:model"                  # JSON
+# Automatic revocation and lock lifetimes, seconds. The admin rebuilds both after Redis loss.
+REVOKE_TTL, LOCK_TTL, LOCK_AFTER, REVOCATION_COUNT_TTL = 1800, 900, 2, 3600
+
+
 def revoked(company: str, sid_or_jti: str) -> str: return f"h:{safe(company)}:rev:{safe(sid_or_jti)}"
 def lock(company: str, user: str) -> str: return f"h:{safe(company)}:lock:{safe(user)}"
 def rate(company: str, user: str, op: str) -> str: return f"h:{safe(company)}:rl:{safe(user)}:{digest(op)}"

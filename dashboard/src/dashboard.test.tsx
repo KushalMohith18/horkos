@@ -4,6 +4,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import App from "./App";
 import AccessTable from "./pages/AccessTable";
+import Shares from "./pages/Shares";
 import Audit from "./pages/Audit";
 import Drawer from "./pages/Drawer";
 import LearningBadge from "./pages/LearningBadge";
@@ -274,6 +275,25 @@ test("7: signing out shows the session ended message", async () => {
   expect(host.textContent).toContain("Your session ended. Sign in again.");
 });
 
+test("a failed sign-out message sits in the page column, not at the window edges", async () => {
+  handler = (_, path) => {
+    if (path === "/auth/me") return { ...admin, csrf_token: "t" };
+    if (path === "/auth/logout") return refused(500, "down");
+    return never();
+  };
+  await show(<App />);
+  await click(button("Sign out"));
+  const message = [...host.querySelectorAll('[role="alert"]')].find((a) => a.textContent!.startsWith("Sign-out failed"))!;
+  expect(message).toBeDefined();
+  expect(message.closest("main.content")).not.toBeNull();
+});
+
+test("the table wrapper contains its absolutely positioned screen-reader labels", async () => {
+  // @ts-expect-error node types are not part of the dashboard build
+  const css: string = (await import("node:fs")).readFileSync("src/styles.css", "utf8");
+  expect(css).toMatch(/\.table-wrap \{ overflow-x: auto; position: relative; \}/);
+});
+
 const session = (who = admin, csrf_token = "t1") => ({ ...who, csrf_token });
 const refused = (status: number, error: string) => new Response(JSON.stringify({ error }), { status });
 
@@ -391,6 +411,21 @@ test.each([
   if (host.querySelector("dialog")!.open) await click(host.querySelector("dialog .btn-danger")!);
   expect(sent[sent.length - 1].version).toBe(2);
   expect(host.textContent).toContain("Rule saved.");
+});
+
+test("409 on approve reports the conflict and unticks the rules", async () => {
+  handler = (method) => (method === "POST" ? refused(409, "stale version") : { version: 1, items: [rule({ approved: false })] });
+  await show(<AccessTable me={admin} />);
+  await click(host.querySelector("tbody input")!);
+  await click(button("Approve selected (1)"));
+  expect(host.textContent).toContain("Someone else changed this table.");
+  expect(button("Approve selected (0)").disabled).toBe(true);
+});
+
+test("a public operation cannot be edited, as the server refuses it", async () => {
+  handler = () => ({ version: 1, items: [rule({ public: true })] });
+  await show(<AccessTable me={admin} />);
+  expect(button("Edit").disabled).toBe(true);
 });
 
 test("a rejected upload keeps the old table", async () => {
@@ -529,6 +564,62 @@ test("drawer: revoke needs a reason, then posts it; feedback is posted", async (
   expect(calls.filter((c) => c.startsWith("POST"))).toEqual(["POST /sessions/s1/revoke", "POST /events/u1/feedback"]);
 });
 
+function typeReason(text: string) {
+  const box = host.querySelector("textarea")!;
+  const setter = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!;
+  act(() => {
+    setter.call(box, text);
+    box.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+}
+const confirmAction = () => host.querySelector<HTMLButtonElement>("dialog.dialog .btn-primary")!;
+
+test("drawer: unblock session and unblock user need a reason and post to their own paths", async () => {
+  handler = (method) => (method === "POST" ? new Response(null, { status: 204 }) : detail);
+  const send = fetch;
+  const bodies: unknown[] = [];
+  vi.stubGlobal("fetch", (url: string, init: RequestInit) => {
+    if (init.method === "POST") bodies.push(JSON.parse(String(init.body)));
+    return send(url, init);
+  });
+  await show(<Drawer id="u1" me={admin} onClose={() => {}} />);
+  await click(button("Unblock session"));
+  expect(confirmAction().disabled).toBe(true);
+  typeReason("false alarm");
+  await click(confirmAction());
+  await click(button("Unblock user"));
+  typeReason("false alarm");
+  await click(confirmAction());
+  expect(calls.filter((c) => c.startsWith("POST"))).toEqual([
+    "POST /sessions/s1/unblock",
+    `POST /users/${encodeURIComponent(hostile)}/unblock`,
+  ]);
+  expect(bodies).toEqual([{ reason: "false alarm" }, { reason: "false alarm" }]);
+});
+
+test("drawer: a revoke that got no answer says the outcome is unknown and reloads the event", async () => {
+  handler = (method) => {
+    if (method === "POST") throw new TypeError("Failed to fetch");
+    return detail;
+  };
+  await show(<Drawer id="u1" me={admin} onClose={() => {}} />);
+  await click(button("Revoke session"));
+  typeReason("abuse");
+  await click(confirmAction());
+  expect(host.textContent).toContain("No answer from the server");
+  expect(host.textContent).not.toContain("Not saved");
+  expect(calls[calls.length - 1]).toBe("GET /events/u1");
+});
+
+test("drawer: feedback behind a gateway timeout is an unknown outcome and reloads the event", async () => {
+  handler = (method) => (method === "POST" ? new Response("<html>504</html>", { status: 504 }) : detail);
+  await show(<Drawer id="u1" me={admin} onClose={() => {}} />);
+  await click(button("Mark false positive"));
+  expect(host.textContent).toContain("No answer from the server");
+  expect(host.textContent).not.toContain("Not saved");
+  expect(calls[calls.length - 1]).toBe("GET /events/u1");
+});
+
 test("drawer: the recorded-only note is linked to Confirm and Mark false positive, not to revoke or unblock", async () => {
   await show(<Drawer id="u1" me={admin} onClose={() => {}} />);
   const note = host.querySelector("#feedback-note")!;
@@ -649,6 +740,25 @@ test("the mode group's legend is its first child, so it names the group for scre
   expect(group.querySelector("legend")!.textContent).toBe("Mode: alert");
 });
 
+test("a missing mode reads as not published and neither option is selected", async () => {
+  handler = () => ({ mode: null, all_approved: true });
+  await show(<ModeSwitch me={admin} />);
+  expect(host.querySelector("legend")!.textContent).toBe("Mode: not published");
+  expect(host.querySelector("input:checked")).toBeNull();
+});
+
+test.each([
+  ["origin not allowed", "origin not allowed"],
+  ["admin role required", "Admin role required"],
+])("mode switch: a 403 shows the server's own reason (%s)", async (serverText, shown) => {
+  handler = (method) => (method === "PUT" ? refused(403, serverText) : { mode: "alert", all_approved: true });
+  await show(<ModeSwitch me={admin} />);
+  await click(host.querySelector<HTMLInputElement>('input[value="block"]')!);
+  await click(button("Switch to Block"));
+  expect(host.textContent).toContain(shown);
+  expect(host.textContent!.includes("Admin role required")).toBe(shown === "Admin role required");
+});
+
 test("the connection-lost live region is mounted before there is anything to announce", async () => {
   handler = () => ({ items: [], next: null });
   await show(<Audit me={admin} />);
@@ -766,4 +876,208 @@ test("access table controls are native buttons and checkboxes, so keyboard users
   expect(edit.tagName).toBe("BUTTON");
   expect(box.tabIndex).toBeGreaterThanOrEqual(0);
   expect(edit.tabIndex).toBeGreaterThanOrEqual(0);
+});
+
+test("4: a newly stored event is on screen within one second", async () => {
+  let items = [event("u1")];
+  handler = timelineHandler(() => ({ items, next: null }));
+  await show(<Timeline me={admin} />);
+  expect(host.querySelectorAll("tbody .link-btn")).toHaveLength(1);
+  items = [event("u2"), event("u1")];
+  await tick(1000);
+  expect(host.querySelectorAll("tbody .link-btn")).toHaveLength(2);
+});
+
+// Sharing (#46). Texts follow docs/design.md section 7 (Sharing) and the corrected form in the ticket.
+const share = (extra = {}) => ({
+  id: "s1", type: "order", record_id: "o-42", user_id: "u-7", level: "read", expires_at: 1900000000, ...extra,
+});
+const labelled = (text: string) => {
+  const label = [...host.querySelectorAll("label")].find((l) => l.textContent?.trim().startsWith(text));
+  if (!label) throw new Error(`no label ${text}`);
+  return (label.htmlFor ? document.getElementById(label.htmlFor) : label.querySelector("input, select")) as HTMLInputElement | HTMLSelectElement;
+};
+const formButton = () => {
+  const found = host.querySelector<HTMLButtonElement>("form button[type=submit]");
+  if (!found) throw new Error("no submit button in the share form");
+  return found;
+};
+
+test("sharing: the list shows record and user as text, not markup", async () => {
+  handler = (_, path) => (path === "/shares" ? { items: [share({ record_id: "<img src=x>" })] } : {});
+  await show(<Shares me={admin} />);
+  expect(host.querySelector("tbody img")).toBeNull();
+  expect(host.textContent).toContain("<img src=x>");
+  expect(host.textContent).toContain("u-7");
+});
+
+test("sharing: Withdraw asks for confirmation naming the record and user before it sends DELETE", async () => {
+  handler = (_, path) => (path === "/shares" ? { items: [share()] } : {});
+  await show(<Shares me={admin} />);
+  await click(button("Withdraw"));
+  expect(calls).not.toContain("DELETE /shares/s1");
+  const dialog = host.querySelector("dialog, [role=dialog]");
+  expect(dialog?.textContent).toContain("o-42");
+  expect(dialog?.textContent).toContain("u-7");
+  await click([...dialog!.querySelectorAll("button")].find((b) => b.textContent === "Withdraw")!);
+  expect(calls).toContain("DELETE /shares/s1");
+});
+
+test("sharing: an empty list says Nothing is shared.", async () => {
+  handler = (_, path) => (path === "/shares" ? { items: [] } : {});
+  await show(<Shares me={admin} />);
+  expect(host.textContent).toContain("Nothing is shared.");
+});
+
+test("sharing: a viewer sees Admin role required, with no New share or Withdraw control", async () => {
+  const viewer = { ...admin, role: "viewer" as const };
+  handler = (_, path) => (path === "/shares" ? new Response(JSON.stringify({ error: "admin role required" }), { status: 403 }) : {});
+  await show(<Shares me={viewer} />);
+  expect(host.textContent).toContain("Admin role required");
+  const controls = [...host.querySelectorAll<HTMLElement>("form input, form select, form button, tbody button")];
+  expect(controls.length).toBeGreaterThan(3);
+  expect(controls.every((c) => (c as HTMLInputElement).disabled)).toBe(true);
+});
+
+test("sharing: the form sends the grantee's email, level, reason and expiry as unix seconds", async () => {
+  let body: Record<string, unknown> | undefined;
+  const base = globalThis.fetch;
+  handler = (_, path) => (path === "/shares" ? { items: [] } : {});
+  await show(<Shares me={admin} />);
+  vi.stubGlobal("fetch", (url: string, init: RequestInit) => {
+    if (init.method === "POST") body = JSON.parse(String(init.body));
+    return base(url, init);
+  });
+  await type(labelled("Record type"), "order");
+  await type(labelled("Record ID"), "o-1");
+  await type(labelled("Grantee email (same company)"), "bob@example.com");
+  await type(labelled("Level"), "update");
+  await type(labelled("Reason (max"), "support ticket 9");
+  await type(labelled("Expires"), "2027-06-01T10:00");
+  await click(formButton());
+  expect(calls).toContain("POST /shares");
+  expect(body).toEqual({
+    type: "order",
+    id: "o-1",
+    email: "bob@example.com",
+    level: "update",
+    reason: "support ticket 9",
+    expires_at: Math.floor(new Date("2027-06-01T10:00").getTime() / 1000),
+  });
+});
+
+test("sharing: a 404 on create reads as a message", async () => {
+  handler = (method, path) => {
+    if (method === "POST") return new Response(JSON.stringify({ error: "not found" }), { status: 404 });
+    return path === "/shares" ? { items: [] } : {};
+  };
+  await show(<Shares me={admin} />);
+  await type(labelled("Record type"), "order");
+  await type(labelled("Record ID"), "o-404");
+  await type(labelled("Grantee email (same company)"), "nobody@example.com");
+  await type(labelled("Reason (max"), "test");
+  await type(labelled("Expires"), "2027-06-01T10:00");
+  await click(formButton());
+  expect(host.textContent).toContain("No such record or user in your company.");
+});
+
+test("sharing: the Sharing link sits between Access table and Audit and opens the sharing screen", async () => {
+  window.location.hash = "#/sharing";
+  handler = (_, path) => {
+    if (path === "/auth/me") return { ...admin, csrf_token: "t" };
+    if (path === "/shares") return { items: [] };
+    if (path.startsWith("/summary")) return never();
+    return never();
+  };
+  try {
+    await show(<App />);
+    const links = [...host.querySelectorAll("nav[aria-label='Main'] a")].map((a) => a.textContent);
+    expect(links).toEqual(["Timeline", "Access table", "Sharing", "Audit"]);
+    expect(host.querySelector("h1#shares-title")?.textContent).toBe("Sharing");
+    expect(host.querySelector("a[href='#/sharing']")?.getAttribute("aria-current")).toBe("page");
+  } finally {
+    window.location.hash = "";
+  }
+});
+
+test.each([
+  ["no answer", () => Promise.reject(new TypeError("Failed to fetch"))],
+  ["a gateway timeout", () => new Response("", { status: 504 })],
+])("a mode switch or approval with %s is an unknown outcome, not 'Not saved'", async (_, lost) => {
+  let reads = 0;
+  vi.stubGlobal("fetch", async (url: string, init: RequestInit) => {
+    if (init.method !== "GET") return lost();
+    reads++;
+    return json(url.endsWith("/settings") ? { mode: "alert", all_approved: true } : { version: 1, items: [rule({ approved: false })] });
+  });
+  await show(
+    <>
+      <ModeSwitch me={admin} />
+      <AccessTable me={admin} />
+    </>,
+  );
+  const unsure = () => [...host.querySelectorAll('[role="alert"]')].filter((a) => a.textContent!.startsWith("No answer"));
+
+  await act(async () => host.querySelector<HTMLInputElement>('input[value="block"]')!.click());
+  await act(async () => host.querySelector<HTMLButtonElement>("dialog.dialog .btn-danger")!.click());
+  await tick();
+  expect(unsure()).toHaveLength(1);
+
+  await act(async () => host.querySelector<HTMLInputElement>('tbody input[type="checkbox"]')!.click());
+  const before = reads;
+  await act(async () => button("Approve selected (1)").click());
+  await tick();
+  expect(unsure()).toHaveLength(2);
+  expect(reads).toBeGreaterThan(before);
+
+  await act(async () => button("Edit").click());
+  await act(async () => button("Save").click());
+  await tick();
+  expect(host.querySelector(".edit-form")).toBeNull();
+  expect(unsure()).toHaveLength(2);
+  expect(host.textContent).not.toContain("Not saved");
+});
+
+test.each([
+  ["no answer", () => Promise.reject(new TypeError("Failed to fetch"))],
+  ["a gateway timeout", () => new Response("", { status: 504 })],
+])("model panel: training that got %s says the outcome is unknown and reloads the model state", async (_, lost) => {
+  handler = (method) => (method === "POST" ? lost() : { status: "not_trained", counts: {} });
+  await show(<LearningBadge me={admin} />);
+  await click(host.querySelector(".learning-badge")!);
+  const before = calls.length;
+  await click(button("Train"));
+  expect(host.querySelector('[role="alert"]')!.textContent).toContain("No answer from the server");
+  expect(host.textContent).not.toContain("Not started");
+  expect(calls.slice(before)).toContain("GET /learning");
+});
+
+test.each([
+  ["no answer", () => Promise.reject(new TypeError("Failed to fetch"))],
+  ["a gateway timeout", () => new Response("", { status: 504 })],
+])("access table: an upload that got %s says the outcome is unknown and reloads the table", async (_, lost) => {
+  handler = (method) => (method === "POST" ? lost() : { version: 1, items: [rule()] });
+  await show(<AccessTable me={admin} />);
+  const input = host.querySelector<HTMLInputElement>('input[type="file"]')!;
+  Object.defineProperty(input, "files", { value: [new File(["x"], "api.json")] });
+  const before = calls.length;
+  act(() => void input.dispatchEvent(new Event("change", { bubbles: true })));
+  await tick();
+  expect(host.querySelector('[role="alert"]')!.textContent).toContain("No answer from the server");
+  expect(host.textContent).not.toContain("Specification rejected");
+  expect(calls.slice(before)).toContain("GET /access-rules");
+});
+
+test("access table: a company admin's upload that changes routes is refused by the server and the table is kept", async () => {
+  handler = (method) =>
+    method === "POST" ? refused(403, "route changes need the API owner role") : { version: 1, items: [rule()] };
+  await show(<AccessTable me={admin} />);
+  const input = host.querySelector<HTMLInputElement>('input[type="file"]')!;
+  Object.defineProperty(input, "files", { value: [new File(["x"], "api.json")] });
+  act(() => void input.dispatchEvent(new Event("change", { bubbles: true })));
+  await tick();
+  expect(host.querySelector('[role="alert"]')!.textContent).toBe(
+    "Specification rejected: route changes need the API owner role. The current table is unchanged.",
+  );
+  expect(host.querySelector("tbody")!.textContent).toContain("GET /x");
 });

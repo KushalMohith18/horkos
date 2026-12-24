@@ -1,14 +1,16 @@
 """Access table, spec upload, approval and ownership import (admin/routes_rules.py). In process, fakeredis."""
 import json
+import time
 from pathlib import Path
 
 import fakeredis
 import httpx
 import pytest
 
-from admin import auth, mfa, routes_rules
+from admin import auth, mfa, routes_rules, routes_timeline
 from admin.app import create_app
-from common import keys
+from common import keys, seed
+from common.events import Event
 from gateway.app import create_app as gateway_app
 
 USERS = [
@@ -336,3 +338,145 @@ async def test_import_is_refused_for_company_admins_and_writes_nothing(client, a
     assert await redis.exists(keys.owner("order", "ord-9001")) == 0
     assert "ownership.import.refused" in actions(app)
     assert "c2@acme.test" not in json.dumps(app.state.store.audit_list("acme", None, 50))
+
+
+async def test_startup_publishes_a_mode_so_the_gateway_serves_signed_in_requests(app, redis, keypair, token,
+                                                                             monkeypatch):
+    monkeypatch.setenv("HORKOS_CHECK_TIMEOUT_MS", "2000")
+    for company in ("acme", "globex"):
+        assert await redis.hget(keys.settings(company), "mode") == "alert"
+        assert "settings.mode.published" in actions(app, company)
+    upstream = httpx.AsyncClient(transport=httpx.MockTransport(lambda request: httpx.Response(200, json=[])),
+                                 base_url="http://demo_api")
+    gateway = gateway_app(redis=redis, upstream=upstream, public_key=keypair[1], hmac_key=b"k" * 32)
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=gateway), base_url="http://gateway") as c:
+        r = await c.get("/orders", headers={"Authorization": f"Bearer {token()}"})
+        assert r.status_code == 200, r.text
+    await upstream.aclose()
+
+
+async def test_restart_restores_the_chosen_mode_and_never_overwrites(app, redis):
+    routes_rules.save_mode(app.state.store, "acme", "block")
+    await redis.delete(keys.settings("acme"))
+    await redis.hset(keys.settings("globex"), "mode", "block")
+    await routes_rules.on_startup(app)
+    assert await redis.hget(keys.settings("acme"), "mode") == "block"      # not downgraded to alert
+    assert await redis.hget(keys.settings("globex"), "mode") == "block"    # live value kept
+
+
+async def test_startup_keeps_a_mode_chosen_before_the_db_record_existed(app, redis):
+    await redis.hset(keys.settings("acme"), "mode", "block")          # chosen before this change, no DB row
+    await routes_rules.on_startup(app)
+    assert app.state.store.conn.execute("SELECT mode FROM company_mode WHERE company = 'acme'").fetchone() == ("block",)
+    await redis.delete(keys.settings("acme"))                         # Redis then loses it
+    await routes_rules.on_startup(app)
+    assert await redis.hget(keys.settings("acme"), "mode") == "block"  # not published as alert
+
+
+async def test_approve_with_a_foreign_or_missing_id_is_audited_and_applies_nothing(client, admin, app):
+    items = [i for i in (await rows(client, admin))["items"] if not i["public"]]
+    r = await client.post(P + "/access-rules/approve", headers=admin,
+                          json={"version": 0, "ids": [items[0]["id"], 999999]})
+    assert r.json() == {"applied": False}
+    assert all(i["approved"] is False for i in (await rows(client, admin))["items"])
+    entry = [row for row in app.state.store.audit_list("acme", None, 50) if row["action"] == "access_rule.approve.refused"]
+    assert entry and entry[0]["detail"] == "missing ids: 1"
+
+
+async def test_upload_declared_over_the_limit_is_413_before_parsing(client, admin, app):
+    r = await upload(client, admin, b"x" * (2 * 1024 * 1024))
+    assert r.status_code == 413
+    assert "spec.upload" not in actions(app)
+
+
+async def test_edit_of_a_foreign_or_missing_rule_is_404_and_audited(client, admin, app):
+    r = await client.patch(P + "/access-rules/999999", headers=admin, json={"version": 0, "roles": ["admin"]})
+    assert r.status_code == 404
+    assert "access_rule.edit.refused" in actions(app)
+
+
+async def test_upload_without_a_declared_length_is_411(client, admin, app):
+    async def body():
+        yield b"x" * 1024
+
+    headers = {**admin, "Content-Type": "multipart/form-data; boundary=b"}
+    r = await client.post(P + "/specs", headers=headers, content=body())
+    assert r.status_code == 411
+    assert "spec.upload" not in actions(app)
+
+
+async def test_startup_mode_publish_is_audited_once_and_not_repeated(app, redis):
+    await redis.delete(keys.settings("acme"))
+    before = actions(app, "acme").count("settings.mode.published")
+    await routes_rules._publish_mode(app, "acme")
+    await routes_rules._publish_mode(app, "acme")
+    assert await redis.hget(keys.settings("acme"), "mode") == "alert"
+    assert actions(app, "acme").count("settings.mode.published") == before + 1
+
+
+async def test_repair_restores_gateway_keys_lost_while_admin_runs(app, redis):
+    obj = seed.ownership_import("acme")["objects"][0]
+    routes_rules.save_mode(app.state.store, "acme", "block")
+    await redis.delete(keys.routes(), keys.rules("acme"), keys.settings("acme"), keys.owner(obj["type"], obj["id"]))
+    await routes_rules.repair(app)
+    assert await redis.hget(keys.owner(obj["type"], obj["id"]), "owner") == obj["owner"]
+    assert await redis.exists(keys.routes())
+    assert await redis.exists(keys.rules("acme"))
+    assert await redis.hget(keys.settings("acme"), "mode") == "block"  # lost data never weakens the mode
+
+
+async def test_repair_restores_only_unexpired_unrevoked_session_revocations(app, redis):
+    store, now = app.state.store, time.time()
+    with store.transaction():
+        store.audit("acme", "admin", "session.revoke", "session:s-live", "reason", ts=now)
+        store.audit("acme", "admin", "session.revoke", "session:s-unblocked", "reason", ts=now)
+        store.audit("acme", "admin", "session.unblock", "session:s-unblocked", "reason", ts=now)
+        store.audit("acme", "admin", "session.revoke", "session:s-expired", "reason",
+                    ts=now - routes_timeline.SESSION_TTL - 10)
+    await redis.delete(keys.routes())
+    await routes_rules.repair(app)
+    assert await redis.exists(keys.revoked("acme", "s-live"))
+    assert await redis.ttl(keys.revoked("acme", "s-live")) > 0
+    assert not await redis.exists(keys.revoked("acme", "s-unblocked"))
+    assert not await redis.exists(keys.revoked("acme", "s-expired"))
+
+
+def auto_revoke(store, sid: str, user: str, ts: float, company: str = "acme") -> None:
+    store._apply(Event(request_id=sid, company=company, user_id=user, role="customer", session_ref=sid,
+                       operation="GET /orders/{id}", decision="revoke", ts=ts).model_dump_json())
+
+
+@pytest.mark.parametrize("restore", [routes_rules.repair, routes_rules.on_startup])
+async def test_automatic_revocations_and_locks_survive_redis_loss(app, redis, restore):
+    store, now = app.state.store, time.time()
+    auto_revoke(store, "s-1", "u-locked", now - 100)
+    auto_revoke(store, "s-2", "u-locked", now - 50)
+    auto_revoke(store, "s-3", "u-once", now - 50)
+    auto_revoke(store, "s-3", "u-once", now - 49)  # a parallel denial is not a second revocation
+    auto_revoke(store, "s-old", "u-old", now - keys.REVOKE_TTL - 10)
+    auto_revoke(store, "s-4", "u-cleared", now - 100)
+    auto_revoke(store, "s-5", "u-cleared", now - 90)
+    with store.transaction():
+        store.audit("acme", "admin", "user.unblock", "user:u-cleared", "reason", ts=now - 10)
+        store.audit("acme", "admin", "session.unblock", "session:s-5", "reason", ts=now - 10)
+    await redis.flushall()
+    await restore(app)
+    for sid in ("s-1", "s-2", "s-3", "s-4"):
+        assert 0 < await redis.ttl(keys.revoked("acme", sid)) <= keys.REVOKE_TTL
+    assert not await redis.exists(keys.revoked("acme", "s-old"), keys.revoked("acme", "s-5"))
+    assert 0 < await redis.ttl(keys.lock("acme", "u-locked")) <= keys.LOCK_TTL
+    assert not await redis.exists(keys.lock("acme", "u-once"), keys.lock("acme", "u-old"),
+                                  keys.lock("acme", "u-cleared"))
+    assert not await redis.exists(keys.revoked("globex", "s-1"), keys.lock("globex", "u-locked"))
+
+
+async def test_repair_leaves_healthy_redis_and_config_version_alone(app, redis):
+    before = await redis.hget(keys.settings("acme"), "config_version")
+    await routes_rules.repair(app)
+    assert await redis.hget(keys.settings("acme"), "config_version") == before
+
+
+async def test_repair_retries_a_failed_publish(app, redis):
+    app.state.pending_publish.add("acme")
+    await routes_rules.repair(app)
+    assert app.state.pending_publish == set()
