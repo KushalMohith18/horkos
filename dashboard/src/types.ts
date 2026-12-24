@@ -11,6 +11,8 @@ export interface Me {
   role: Role;
 }
 
+export type NextStep = "password" | "enroll" | "verify";
+
 export interface LoginResponse extends Me {
   csrf_token: string;
 }

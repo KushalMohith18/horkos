@@ -11,7 +11,7 @@ from typing import Literal, Optional
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from pydantic import BaseModel, Field
 
-from admin.auth import User, require_admin, require_user
+from admin.auth import User, require_admin, require_step_up, require_user
 from common import keys
 from common.reasons import MESSAGES
 
@@ -161,7 +161,8 @@ async def revoke_session(ref: str, body: ReasonBody, request: Request, admin: Us
 
 
 @router.post("/sessions/{ref}/unblock", status_code=204)
-async def unblock_session(ref: str, body: ReasonBody, request: Request, admin: User = Depends(require_admin)):
+async def unblock_session(ref: str, body: ReasonBody, request: Request, admin: User = Depends(require_admin),
+                          _: User = Depends(require_step_up)):
     if not _session_known(request.app.state.store, admin.company, ref):
         raise HTTPException(404, "not found")
     redis, key = request.app.state.redis, keys.revoked(admin.company, ref)
@@ -171,7 +172,8 @@ async def unblock_session(ref: str, body: ReasonBody, request: Request, admin: U
 
 
 @router.post("/users/{user_id}/unblock", status_code=204)
-async def unblock_user(user_id: str, body: ReasonBody, request: Request, admin: User = Depends(require_admin)):
+async def unblock_user(user_id: str, body: ReasonBody, request: Request, admin: User = Depends(require_admin),
+                       _: User = Depends(require_step_up)):
     if not _user_known(request.app.state.store, admin.company, user_id):
         raise HTTPException(404, "not found")
     redis, c = request.app.state.redis, admin.company

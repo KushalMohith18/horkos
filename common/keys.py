@@ -35,7 +35,8 @@ def otp(kind: str, value: str) -> str: return f"h:api:{API}:otp:{safe(kind)}:{di
 
 # Admin service only
 def admin_session(token_hash: str) -> str: return f"h:admin:sess:{safe(token_hash)}"
-def admin_login(kind: str, value: str) -> str: return f"h:admin:login:{safe(kind)}:{digest(value)}"  # kind: user|ip
+def admin_login(kind: str, value: str) -> str: return f"h:admin:login:{safe(kind)}:{digest(value)}"  # attempt counters
+def admin_pending(token_hash: str) -> str: return f"h:admin:pending:{safe(token_hash)}"  # sign-in before MFA, 5 min
 
 
 # Per company

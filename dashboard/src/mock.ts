@@ -87,7 +87,8 @@ export async function mockApi<T>(method: string, path: string, body?: unknown): 
   const url = new URL(path, "http://mock.local");
   const route = url.pathname;
   if (method === "GET" && route === "/auth/me") return { username: "mock.admin", company: "demo", role: "admin", csrf_token: "mock" } as T;
-  if (method === "POST" && route === "/auth/login") return { username: "mock.admin", company: "demo", role: "admin", csrf_token: "mock" } as T;
+  if (method === "POST" && route === "/auth/login") return { next: "verify" } as T;
+  if (method === "POST" && route === "/auth/mfa/verify") return { username: "mock.admin", company: "demo", role: "admin", csrf_token: "mock" } as T;
   if (method === "POST" && route === "/auth/logout") return undefined as T;
   if (method === "GET" && route === "/summary") return summary() as T;
   if (method === "GET" && route === "/timeline") return timeline() as T;
