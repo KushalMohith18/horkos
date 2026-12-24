@@ -174,7 +174,7 @@ async def _check_response(ctx: Ctx, data) -> Result | None:
             return _leak()
         used = used or grant_id
     if used:
-        ctx.snapshot.grant_id = used
+        ctx.snapshot.grant_id = ctx.snapshot.grant_id or used   # the grant on the requested record wins
     return None
 
 

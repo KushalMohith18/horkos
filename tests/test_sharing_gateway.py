@@ -11,7 +11,7 @@ from common import keys
 from common.rules import ObjectRef, Rule
 from gateway.checks import ownership
 from gateway.context import Upstream
-from test_ownership import claims, make_ctx
+from tests.test_ownership import claims, make_ctx
 
 ORDER_REF = ObjectRef(type="order", location="path", name="order_id")
 OWNER = "u-acme-c1"
