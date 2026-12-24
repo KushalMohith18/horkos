@@ -54,7 +54,7 @@ async def publish(redis):
         await redis.incr(keys.routes_version())
         if company:
             await redis.set(keys.rules(company), data)
-            await redis.set(rebuild.ready_key(company), rebuild.RUN_ID)    # as a completed rebuild leaves it
+            await redis.set(rebuild.ready_key(company), await rebuild.run_id(redis))    # as a completed rebuild leaves it
             await redis.hset(keys.settings(company), mapping={"mode": mode})
             await redis.hincrby(keys.settings(company), "config_version", 1)
     return _publish

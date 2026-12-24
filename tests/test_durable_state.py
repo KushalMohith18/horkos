@@ -10,6 +10,7 @@ import asyncio
 import json
 from pathlib import Path
 
+import fakeredis
 import httpx
 import pytest
 
@@ -67,12 +68,12 @@ async def publish(redis):
 async def seed(redis):
     """Publishes the access table and marks acme ready, as a completed rebuild would."""
     await publish(redis)
-    await redis.set(rebuild.ready_key("acme"), rebuild.RUN_ID)
+    await redis.set(rebuild.ready_key("acme"), await rebuild.run_id(redis))
 
 
 async def wait_ready(redis, company="acme"):
     for _ in range(200):
-        if await redis.get(rebuild.ready_key(company)) == rebuild.RUN_ID:
+        if await redis.get(rebuild.ready_key(company)) == await rebuild.run_id(redis):
             return
         await asyncio.sleep(0.01)
     raise AssertionError("rebuild did not set the ready marker")
@@ -279,3 +280,42 @@ async def test_creator_keeps_access_to_own_object_while_postgres_is_down(redis, 
         assert (await c.post("/orders", json={}, headers=auth)).status_code == 201
         assert (await c.get("/orders/o-new", headers=auth)).status_code == 200
     await upstream.aclose()
+
+
+async def test_two_workers_on_one_redis_share_the_marker_and_both_serve(pg):
+    # Proves: the gateway runs several uvicorn workers on one Redis. A marker written by one worker is accepted by the
+    # other, so neither refuses in a loop and neither rebuilds again.
+    server = fakeredis.FakeServer()
+    worker_a = fakeredis.FakeAsyncRedis(server=server, decode_responses=True)
+    worker_b = fakeredis.FakeAsyncRedis(server=server, decode_responses=True)
+    assert await rebuild.run_id(worker_a) == await rebuild.run_id(worker_b)
+    assert await rebuild.ready(worker_a, "acme") is False           # worker A starts the rebuild
+    await wait_ready(worker_a)
+    assert await rebuild.ready(worker_b, "acme") is True
+    assert await rebuild.ready(worker_a, "acme") is True
+    assert rebuild._inflight == set()
+
+
+async def test_changed_redis_run_id_refuses_rebuilds_then_serves(pg):
+    # Proves: a Redis restart (new run_id) makes the old marker stale: 503, one rebuild, then the company is served.
+    old = fakeredis.FakeAsyncRedis(decode_responses=True)
+    await old.set(rebuild.ready_key("acme"), await rebuild.run_id(old))
+    new = fakeredis.FakeAsyncRedis(decode_responses=True)           # a restarted Redis: new run_id, marker missing
+    await new.set(rebuild.ready_key("acme"), await rebuild.run_id(old))   # the stale marker survived the restart
+    assert await rebuild.run_id(new) != await rebuild.run_id(old)
+    assert await rebuild.ready(new, "acme") is False
+    await wait_ready(new)
+    assert await rebuild.ready(new, "acme") is True
+
+
+class _UnreadableRedis:
+    async def info(self, *args):
+        raise ConnectionError("INFO is not allowed for this user")
+
+
+async def test_unreadable_run_id_refuses_without_rebuild(pg):
+    # Proves: when the run_id cannot be read, the marker cannot be checked: refuse (503) and start no rebuild.
+    redis = _UnreadableRedis()
+    assert await rebuild.run_id(redis) is None
+    assert await rebuild.ready(redis, "acme") is False
+    assert rebuild._inflight == set()

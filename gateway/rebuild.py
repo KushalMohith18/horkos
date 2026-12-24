@@ -11,12 +11,10 @@ shortcut: a company is rebuilt only once it has sent a verified token here; a co
 import asyncio
 import logging
 import threading
-import uuid
 
 from common import db, keys
 
 log = logging.getLogger("horkos.rebuild")
-RUN_ID = uuid.uuid4().hex       # written into each ready marker: the run that filled Redis
 _conn = None
 _conn_lock = threading.Lock()
 _inflight: set[str] = set()
@@ -126,24 +124,34 @@ def _read_all(cur):
     return revoked, locked, cur.fetchall()
 
 
-async def ready(redis, company: str) -> bool:
-    """True when the marker holds this run's id. Otherwise (missing, or written by another run) starts one background
-    rebuild and returns False (503).
+async def run_id(redis) -> str | None:
+    """The Redis primary's run_id. Every gateway worker on one Redis reads the same value; a Redis restart changes it.
+    None when it cannot be read: the caller then refuses, because the marker cannot be checked."""
+    try:
+        value = (await redis.info("server")).get("run_id")
+    except Exception:
+        return None
+    return value if isinstance(value, str) and value else None
 
-    shortcut: one gateway process per Redis; a second process would rebuild for its own run id. Add a shared run key
-    when several gateway processes are deployed.
+
+async def ready(redis, company: str) -> bool:
+    """True when the marker holds the current Redis run_id. Otherwise (missing, or from an earlier Redis run) starts one
+    background rebuild and returns False (503). An unreadable run_id refuses without a rebuild.
     """
-    if await redis.get(ready_key(company)) == RUN_ID:
+    current = await run_id(redis)
+    if current is None:
+        return False
+    if await redis.get(ready_key(company)) == current:
         return True
     if company not in _inflight:
         _inflight.add(company)
-        task = asyncio.create_task(_rebuild(redis, company))
+        task = asyncio.create_task(_rebuild(redis, company, current))
         _tasks.add(task)
         task.add_done_callback(_tasks.discard)
     return False
 
 
-async def _rebuild(redis, company: str) -> None:
+async def _rebuild(redis, company: str, current: str) -> None:
     try:
         revoked, locked, owners = await _db(company, _read_all)
         pipe = redis.pipeline(transaction=True)
@@ -153,7 +161,7 @@ async def _rebuild(redis, company: str) -> None:
             pipe.set(keys.lock(company, user), "1", ex=max(1, int(seconds)))
         for type_, id_, owner in owners:
             pipe.hsetnx(keys.owner(type_, id_), "company", company).hsetnx(keys.owner(type_, id_), "owner", owner)
-        pipe.set(ready_key(company), RUN_ID)
+        pipe.set(ready_key(company), current)
         await pipe.execute()
         log.info("company %s rebuilt: %d revocations, %d locks, %d owners", company, len(revoked), len(locked), len(owners))
     except Exception as exc:            # no marker: the company stays refused until a later attempt succeeds
