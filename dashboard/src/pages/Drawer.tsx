@@ -179,13 +179,14 @@ export default function Drawer({ id, me, onClose }: Props) {
                   <li key={i} aria-current={current ? "step" : undefined}>
                     {op}
                     {current ? " (current step)" : ""}
+                    {op === d.snapshot.unusual_step ? " (unusual step)" : ""}
                   </li>
                 );
               })}
             </ol>
             {d.snapshot.unusual_step && (
               <p className="warn">
-                <span aria-hidden="true">{"\u26A0"}</span> Unusual step
+                <span aria-hidden="true">{"\u26A0"}</span> Unusual step: {d.snapshot.unusual_step}
               </p>
             )}
             {d.snapshot.expected_next && <p>Expected next: {d.snapshot.expected_next}</p>}

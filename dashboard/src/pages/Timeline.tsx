@@ -77,6 +77,16 @@ function StackedChart({ buckets }: { buckets: TimelineBucket[] }) {
           });
         })}
       </svg>
+      {/* HTML text, not SVG text: the SVG is stretched to the container width. */}
+      <p className="chart-axis muted">
+        {buckets.length > 0 ? (
+          <>
+            <time dateTime={isoTime(buckets[0].ts)}>{formatTime(buckets[0].ts)}</time>
+            <time dateTime={isoTime(buckets[buckets.length - 1].ts)}>{formatTime(buckets[buckets.length - 1].ts)}</time>
+          </>
+        ) : null}
+        <span>Max {Math.max(0, ...buckets.map(bucketTotal))} per 10 minutes</span>
+      </p>
       <ul className="legend">
         {ORDER.map((key) => (
           <li key={key}>

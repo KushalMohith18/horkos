@@ -459,6 +459,18 @@ test("event strings render as text, in the list and the drawer", async () => {
   expect(host.querySelector("img")).toBeNull();
 });
 
+test("drawer: the unusual step is named in the warning and marked in the call chain", async () => {
+  handler = (_, path) =>
+    path === "/events/u1"
+      ? { ...detail, operation: "GET /b", call_chain: ["GET /a", "GET /b"], snapshot: { unusual_step: "GET /b" } }
+      : { items: [], next: null };
+  await show(<Drawer id="u1" me={admin} onClose={() => {}} />);
+  expect(host.textContent).toContain("Unusual step: GET /b");
+  const items = [...host.querySelectorAll("ol li")].map((li) => li.textContent);
+  expect(items[1]).toContain("(unusual step)");
+  expect(items[0]).not.toContain("(unusual step)");
+});
+
 test("drawer: revoke needs a reason, then posts it; feedback is posted", async () => {
   handler = (method) => (method === "POST" ? new Response(null, { status: 204 }) : detail);
   await show(<Drawer id="u1" me={admin} onClose={() => {}} />);
@@ -506,6 +518,18 @@ test("access table and audit have a top level heading", async () => {
   expect(host.querySelector("h1")!.textContent).toBe("Access table");
   await show(<Audit me={admin} />);
   expect(host.querySelector("h1")!.textContent).toBe("Audit");
+});
+
+test("chart shows the first and last bucket time and the maximum count as text", async () => {
+  const first = { ts: 1_700_000_000, allow: 2, flag: 0, would_block: 0, block: 0, revoke: 0 };
+  const last = { ts: 1_700_000_600, allow: 1, flag: 5, would_block: 0, block: 0, revoke: 0 };
+  handler = (_, path) =>
+    path.startsWith("/timeline") ? { buckets: [first, last] } : path.startsWith("/summary") ? never() : { items: [], next: null };
+  await show(<Timeline me={admin} />);
+  const axis = host.querySelector(".chart-axis")!;
+  expect(axis.querySelectorAll("time")[0].textContent).toBe(formatTime(first.ts));
+  expect(axis.querySelectorAll("time")[1].textContent).toBe(formatTime(last.ts));
+  expect(axis.textContent).toContain("Max 6 per 10 minutes");
 });
 
 test("chart segments differ by pattern, not colour alone, and the legend shows the same patterns", async () => {
