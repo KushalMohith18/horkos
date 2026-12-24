@@ -18,7 +18,7 @@ def api(keypair, monkeypatch):
     return TestClient(app)
 
 
-def call(api, method, path, token=None, body=None):
+def call(api, method, path, token=None, body=None, grant=""):
     raw = b"" if body is None else json.dumps(body).encode()
     headers = {}
     auth = f"Bearer {token}" if token else ""
@@ -27,10 +27,20 @@ def call(api, method, path, token=None, body=None):
     if body is not None:
         headers["Content-Type"] = "application/json"
     ts = str(int(time.time()))
-    sig = signing.gateway_signature(HMAC_KEY, ts, method, path, "", auth, raw)
+    sig = signing.gateway_signature(HMAC_KEY, ts, method, path, "", auth, raw, grant)
     headers[signing.TS_HEADER] = ts
     headers[signing.SIG_HEADER] = sig
+    if grant:
+        headers[signing.GRANT_HEADER] = grant
     return api.request(method, path, content=raw, headers=headers)
+
+
+def grant_statement(method, **over):
+    """The statement the gateway signs for a live grant on order ord-1001 to C2 (acme)."""
+    g = {"grant_id": "g-1", "company": "acme", "user": "u-acme-c2", "type": "order", "id": "ord-1001",
+         "method": method, "level": "read", "expires_at": time.time() + 600}
+    g.update(over)
+    return json.dumps(g, separators=(",", ":"), sort_keys=True)
 
 
 C1 = "u-acme-c1"
@@ -249,3 +259,48 @@ def test_flawed_patch_and_delete_have_no_owner_check(api, tok):
     assert r.status_code == 200 and r.json()["total"] == 12000
     assert call(api, "DELETE", "/test/flawed/orders/ord-1005", tok["c1"]).status_code == 204
     assert call(api, "GET", "/orders/ord-1005", tok["g1"]).status_code == 404
+
+
+def test_forged_grant_header_is_refused(api, tok):
+    # The signature was made without the grant header, so the MAC over the grant fails.
+    auth = f"Bearer {tok['c2']}"
+    ts = str(int(time.time()))
+    headers = {"Authorization": auth, signing.GRANT_HEADER: grant_statement("GET"), signing.TS_HEADER: ts,
+               signing.SIG_HEADER: signing.gateway_signature(HMAC_KEY, ts, "GET", "/orders/ord-1001", "", auth, b"")}
+    assert api.get("/orders/ord-1001", headers=headers).status_code == 401
+
+
+def test_grantee_reads_granted_order(api, tok):
+    r = call(api, "GET", "/orders/ord-1001", tok["c2"], grant=grant_statement("GET"))
+    assert r.status_code == 200
+    assert r.json()["id"] == "ord-1001"
+
+
+def test_grantee_without_grant_is_refused(api, tok):
+    assert call(api, "GET", "/orders/ord-1001", tok["c2"]).status_code == 404
+
+
+def test_read_grant_refuses_update(api, tok):
+    r = call(api, "PATCH", "/orders/ord-1001", tok["c2"], body={"items": [{"product_id": "p-2", "qty": 1}]},
+             grant=grant_statement("PATCH", level="read"))
+    assert r.status_code == 404
+
+
+def test_grant_on_other_order_does_not_apply(api, tok):
+    r = call(api, "GET", "/orders/ord-1002", tok["c2"], grant=grant_statement("GET"))
+    assert r.status_code == 404
+
+
+def test_grant_from_other_company_does_not_apply(api, tok):
+    r = call(api, "GET", "/orders/ord-1001", tok["c2"], grant=grant_statement("GET", company="globex"))
+    assert r.status_code == 404
+
+
+def test_expired_grant_is_refused(api, tok):
+    r = call(api, "GET", "/orders/ord-1001", tok["c2"], grant=grant_statement("GET", expires_at=time.time() - 1))
+    assert r.status_code == 404
+
+
+def test_update_grant_never_covers_delete(api, tok):
+    r = call(api, "DELETE", "/orders/ord-1001", tok["c2"], grant=grant_statement("DELETE", level="update"))
+    assert r.status_code == 404

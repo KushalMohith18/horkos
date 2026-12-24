@@ -192,10 +192,13 @@ def create_app(redis=None, upstream: httpx.AsyncClient | None = None,
             return await deny(Result.block(Reason.CHECK_FAILED, 503, always=True), ran)
 
         out = {k: headers[k] for k in FORWARD_HEADERS if k in headers}
+        if ctx.grant:                       # set here only; a client-sent x-horkos-grant is never forwarded
+            out[signing.GRANT_HEADER] = ctx.grant
         ts = str(int(time.time()))
         out[signing.TS_HEADER] = ts
         out[signing.SIG_HEADER] = signing.gateway_signature(
-            hmac_key, ts, ctx.method, raw_path, raw_query, out.get("authorization", ""), body)
+            hmac_key, ts, ctx.method, raw_path, raw_query, out.get("authorization", ""), body,
+            out.get(signing.GRANT_HEADER, ""))
         out["x-request-id"] = request_id
         response = None
         try:

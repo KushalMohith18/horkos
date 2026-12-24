@@ -29,7 +29,8 @@ def create_app(public_key: bytes | None = None, hmac_key: bytes | None = None,
             path = request.scope.get("raw_path", request.url.path.encode()).decode("latin-1").split("?")[0]
             if not signing.verify_gateway(hmac_key, h.get(signing.SIG_HEADER, ""), h.get(signing.TS_HEADER, ""),
                                           request.method, path, request.scope["query_string"].decode("latin-1"),
-                                          h.get("authorization", ""), await request.body()):
+                                          h.get("authorization", ""), await request.body(),
+                                          h.get(signing.GRANT_HEADER, "")):
                 return JSONResponse({"error": "gateway signature required"}, status_code=401)
         return await call_next(request)
 
