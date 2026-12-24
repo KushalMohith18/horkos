@@ -1,14 +1,22 @@
-"""Host-side helpers for the traffic scripts. Reads secrets/client/ only.
+"""Host-side helpers for the traffic scripts. Uses secrets/client/ only.
 
-Never prints or stores tokens, OTP codes, passwords, emails or bodies. Errors name the request, not its data.
+Never prints tokens, codes, passwords, emails or bodies. Errors name the request, not its data. The only thing
+stored is what a later dashboard sign-in needs: secrets/client/dashboard_state.json (test accounts).
 """
+import base64
+import hashlib
+import hmac
 import json
 import os
+import secrets
 import signal
+import struct
 import sys
+import time
 from pathlib import Path
 
 import httpx
+from cryptography.fernet import Fernet, InvalidToken
 
 ROOT = Path(__file__).resolve().parents[1]
 CLIENT_SECRETS = ROOT / "secrets" / "client"
@@ -78,12 +86,106 @@ def gateway_client(token: str | None = None) -> httpx.Client:
     return httpx.Client(base_url=gateway_url(), timeout=TIMEOUT, headers=headers)
 
 
-def session_cookie(response: httpx.Response) -> str:
-    """The Secure session cookie as a Cookie header value. Read from Set-Cookie because it is not sent over http."""
+def session_cookie(response: httpx.Response, name: str = "__Host-horkos_session") -> str:
+    """A Secure cookie as a Cookie header value. Read from Set-Cookie because it is not sent over http."""
     for header in response.headers.get_list("set-cookie"):
-        if header.startswith("horkos_session="):
+        if header.startswith(f"{name}="):
             return header.split(";", 1)[0]
-    raise ApiError("dashboard session cookie missing", response.status_code)
+    raise ApiError("dashboard cookie missing", response.status_code)
+
+
+STATE_FILE = "dashboard_state.json"  # {username: {password, secret, last_step}}, encrypted with STATE_KEY_FILE
+STATE_KEY_FILE = "dashboard_state.key"
+
+
+def _fernet() -> Fernet:
+    path = CLIENT_SECRETS / STATE_KEY_FILE
+    if not path.exists():
+        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        with os.fdopen(fd, "wb") as f:
+            f.write(Fernet.generate_key())
+    return Fernet(path.read_bytes().strip())
+
+
+def _state() -> dict:
+    path = CLIENT_SECRETS / STATE_FILE
+    if not path.exists():
+        return {}
+    raw = path.read_bytes()
+    if raw.lstrip().startswith(b"{"):  # written before encryption: read once, rewritten encrypted on next save
+        return json.loads(raw)
+    try:
+        return json.loads(_fernet().decrypt(raw))
+    except InvalidToken:
+        raise RuntimeError(f"{STATE_FILE} cannot be read with {STATE_KEY_FILE}; delete both to start over")
+
+
+def _remember(username: str, **values) -> None:
+    state = _state()
+    state.setdefault(username, {}).update(values)
+    (CLIENT_SECRETS / STATE_FILE).write_bytes(_fernet().encrypt(json.dumps(state).encode()))
+
+
+def totp(secret_b32: str, step: int) -> str:
+    digest = hmac.new(base64.b32decode(secret_b32), struct.pack(">Q", step), hashlib.sha1).digest()
+    offset = digest[-1] & 0x0F
+    return f"{(struct.unpack('>I', digest[offset:offset + 4])[0] & 0x7FFFFFFF) % 10 ** 6:06d}"
+
+
+def _next_code(username: str) -> str:
+    """The server takes each 30 s step once and accepts one step ahead, so wait only beyond that."""
+    saved = _state()[username]
+    step = max(int(time.time()) // 30, saved.get("last_step", 0) + 1)
+    while step > int(time.time()) // 30 + 1:
+        time.sleep(1)
+    _remember(username, last_step=step)
+    return totp(saved["secret"], step)
+
+
+def step_up(client: httpx.Client, username: str) -> None:
+    """A fresh code for the actions that need one (needed again after 5 minutes)."""
+    check(client.post("/auth/step-up", json={"code": _next_code(username)}), "POST /auth/step-up")
+
+
+RESET_PASSWORD_ENV = "HORKOS_RESET_PASSWORD"  # the temporary password printed by admin.reset_account
+RESET_SETUP_ENV = "HORKOS_RESET_SETUP_CODE"  # the setup code printed with it
+
+
+def _sign_in(client: httpx.Client, username: str, seeded: str) -> dict:
+    """Password, then whatever the server asks for next. Sets the session cookie; returns the session body."""
+    chosen = _state().get(username, {}).get("password")
+    reset_password = os.environ.get(RESET_PASSWORD_ENV) or None
+    # Saved password (changed by the script), then the seeded one (database deleted since), then the operator's
+    # temporary password after a reset. Only a 401 moves on to the next candidate.
+    for password in dict.fromkeys(p for p in (chosen, seeded, reset_password) if p):
+        response = client.post("/auth/login", json={"username": username, "password": password})
+        if response.status_code != 401:
+            break
+    if response.status_code == 401 and reset_password is None:
+        print(f"hint: if this account was reset, set {RESET_PASSWORD_ENV} and {RESET_SETUP_ENV} to the values "
+              "printed by admin.reset_account", file=sys.stderr)
+    state = check(response, "POST /auth/login")["next"]
+    client.headers["Cookie"] = session_cookie(response, "__Host-horkos_pending")
+    if state == "password":
+        new = secrets.token_urlsafe(18)
+        _remember(username, password=new)  # saved first: a changed password must never be lost
+        after_reset = password == reset_password  # the setup code printed with the temporary password, not the seeded one
+        code = os.environ.get(RESET_SETUP_ENV) if after_reset else json.loads(
+            _secret("dashboard_setup_codes.json")).get(username)
+        state = check(client.post("/auth/password", json={"new_password": new, "setup_code": code}),
+                      "POST /auth/password")["next"]
+    if state == "enroll":
+        secret = check(client.post("/auth/mfa/enroll"), "POST /auth/mfa/enroll")["secret"]
+        _remember(username, secret=secret, last_step=0)
+        path = "/auth/mfa/enroll/confirm"
+    else:
+        if "secret" not in _state().get(username, {}):
+            raise RuntimeError("this account's authenticator was set up elsewhere; see README, dashboard sign-in")
+        path = "/auth/mfa/verify"
+    response = client.post(path, json={"code": _next_code(username)})
+    body = check(response, f"POST {path}")
+    client.headers.update({"Cookie": session_cookie(response), "X-CSRF-Token": body["csrf_token"]})
+    return body
 
 
 class DashboardClient(httpx.Client):
@@ -118,10 +220,8 @@ def dashboard_login(username: str) -> httpx.Client:
     if account is None:
         raise ValueError("no dashboard account with this username")
     base_url = f"{dashboard_url()}/admin/v1"
-    # Login runs on its own client, so the returned one is unopened and works in a `with` block.
-    with httpx.Client(base_url=base_url, timeout=TIMEOUT) as login:
-        response = login.post("/auth/login", json={"username": username, "password": account["password"]})
-        body = check(response, "POST /auth/login")
-        cookie = session_cookie(response)
-    return DashboardClient(base_url=base_url, timeout=TIMEOUT,
-                           headers={"Cookie": cookie, "X-CSRF-Token": body["csrf_token"]})
+    # Sign-in runs on its own client, so the returned one is unopened and works in a `with` block.
+    with httpx.Client(base_url=base_url, timeout=TIMEOUT) as signer:
+        _sign_in(signer, username, account["password"])
+        headers = {name: signer.headers[name] for name in ("Cookie", "X-CSRF-Token")}
+    return DashboardClient(base_url=base_url, timeout=TIMEOUT, headers=headers)

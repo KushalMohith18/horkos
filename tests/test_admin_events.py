@@ -7,7 +7,7 @@ import pytest
 from fastapi import FastAPI
 
 from admin import event_writer, routes_timeline
-from admin.auth import User, require_user
+from admin.auth import User, require_step_up, require_user
 from admin.store import Store
 from common import keys
 from common.events import session_ref
@@ -44,7 +44,8 @@ async def client(app):
 
 
 def as_user(app, company="acme", role="admin", username="a1"):
-    app.dependency_overrides[require_user] = lambda: User(username, company, role)
+    for dependency in (require_user, require_step_up):  # step-up itself is tested in test_admin_auth.py
+        app.dependency_overrides[dependency] = lambda: User(username, company, role)
 
 
 async def test_decision_is_stored_once_and_outcome_updates_the_same_id(redis, store, tmp_path):

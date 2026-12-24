@@ -15,6 +15,6 @@ export default defineConfig(({ command, mode }) => {
     plugins: [react(), devWithoutCsp],
     define: { "import.meta.env.VITE_MOCK": JSON.stringify(mock ? "1" : "") },
     build: { outDir: "dist", sourcemap: false },
-    server: { proxy: { "/admin/v1": "http://localhost:8081" } },
+    server: { proxy: { "/admin/v1": { target: "http://localhost:8081", changeOrigin: false } } /* the server compares Origin with Host */ },
   };
 });

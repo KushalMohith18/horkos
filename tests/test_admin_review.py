@@ -16,6 +16,7 @@ from admin.auth import require_admin
 from common import keys
 from common.events import Event, session_ref
 from common.rules import Rule
+from tests.admin_signin import sign_in as full_sign_in, use_mfa_key
 
 USERS = [{"username": f"{c}-{r}", "company": c, "role": r, "password": f"pw-{c}-{r}"}
          for c in ("acme", "globex") for r in ("admin", "viewer")]
@@ -34,7 +35,8 @@ def ev(id="e1", company="acme", decision="block", **kw) -> str:
 
 
 @pytest.fixture
-def make_app(redis, tmp_path):
+def make_app(redis, tmp_path, monkeypatch):
+    use_mfa_key(monkeypatch, tmp_path)
     return lambda users=USERS: create_app(redis=redis, db_path=str(tmp_path / "a.db"), users=users)
 
 
@@ -48,8 +50,7 @@ def browser(app, address="127.0.0.1"):
 
 
 async def sign_in(client, username, password=None):
-    r = await client.post(f"{API}/auth/login",
-                          json={"username": username, "password": password or f"pw-{username}"})
+    r = await full_sign_in(client, username, password or f"pw-{username}")
     if r.status_code == 200:
         client.headers["X-CSRF-Token"] = r.json()["csrf_token"]
     return r
@@ -183,7 +184,8 @@ async def test_login_failed_login_and_logout_are_audited(app):
         await sign_in(c, "acme-admin", "wrong-pass")
         await sign_in(c, "acme-admin")
         assert (await c.post(f"{API}/auth/logout")).status_code == 204
-    assert actions(app.state.store) == ["auth.logout", "auth.login", "auth.login_failed"]
+    assert actions(app.state.store) == ["auth.logout", "auth.login", "auth.mfa_enrolled",
+                                        "auth.password_changed", "auth.login_failed"]
     assert actions(app.state.store, "globex") == []
 
 
@@ -191,10 +193,10 @@ async def test_login_failed_login_and_logout_are_audited(app):
 async def test_sessions_do_not_survive_a_restart_with_changed_users(make_app):
     async with browser(make_app()) as c:
         await sign_in(c, "acme-admin")
-        cookie = c.cookies.get("horkos_session")
+        cookie = c.cookies.get("__Host-horkos_session")
     demoted = [dict(USERS[0], role="viewer"), *USERS[1:]]
     async with browser(make_app(demoted)) as c:
-        c.cookies.set("horkos_session", cookie)
+        c.cookies.set("__Host-horkos_session", cookie)
         assert (await c.get(f"{API}/auth/me")).status_code == 401
 
 
@@ -241,7 +243,8 @@ async def test_admin_keys_come_from_common_keys(app, redis):
         await sign_in(c, "acme-admin")
     found = sorted([k async for k in redis.scan_iter("h:admin:*")])
     assert keys.admin_login("user", "acme-admin") in found and keys.admin_login("ip", "127.0.0.1") in found
-    assert len(found) == 3
+    assert keys.admin_login("userip", "acme-admin|127.0.0.1") in found
+    assert len(found) == 4  # three login counters and the session; no account state lives in Redis
 
 
 # 12
