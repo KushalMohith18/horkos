@@ -1,13 +1,21 @@
 import json
+import random
+import signal
+import time
+from concurrent.futures import ThreadPoolExecutor
 
+import fakeredis
 import httpx
 import pytest
+from fastapi import Depends
 from fastapi.testclient import TestClient
 
-from admin import mfa, reset_account
+from admin import auth, mfa, reset_account
 from admin.app import create_app
 from common import init_secrets
 from traffic import client as traffic_client
+from traffic import normal
+from traffic.attacks import _common
 from traffic.client import ApiError, check, session_cookie
 from traffic.normal import ID_LIKE
 
@@ -58,9 +66,10 @@ def test_dashboard_login_against_the_real_admin_service(tmp_path, monkeypatch, r
     monkeypatch.setattr(traffic_client, "time", clock)
     apps = [create_app(redis=redis, db_path=str(tmp_path / f"{n}.db")) for n in ("first", "second")]
     current = [apps[0]]
-    monkeypatch.setattr(traffic_client.httpx, "Client",
-                        lambda **kwargs: TestClient(current[0], base_url="http://testserver/admin/v1",
-                                                    headers=kwargs.get("headers")))
+    in_process = lambda **kwargs: TestClient(current[0], base_url="http://testserver/admin/v1",
+                                             headers=kwargs.get("headers"))
+    for owner, name in ((traffic_client.httpx, "Client"), (traffic_client, "DashboardClient")):
+        monkeypatch.setattr(owner, name, in_process)
 
     for _ in range(3):
         dash = traffic_client.dashboard_login("acme-admin")
@@ -95,3 +104,148 @@ def test_plain_state_from_before_encryption_is_rewritten_encrypted(tmp_path, mon
     traffic_client._remember("acme-admin", last_step=5)
     assert b"ABCDEF234" not in (tmp_path / traffic_client.STATE_FILE).read_bytes()
     assert traffic_client._state()["acme-admin"] == {"secret": "ABCDEF234", "last_step": 5}
+
+
+USERS = [
+    {"username": "acme-admin", "company": "acme", "role": "admin", "password": "pw-admin-1", "setup_code": "setup-admin"},
+    {"username": "acme-viewer", "company": "acme", "role": "viewer", "password": "pw-viewer-1", "setup_code": "setup-viewer"},
+]
+
+
+class AppTransport(httpx.BaseTransport):
+    """Sends sync httpx requests to the in-process admin app."""
+
+    def __init__(self, app):
+        self.app = TestClient(app)
+
+    def handle_request(self, request):
+        r = self.app.request(request.method, str(request.url), headers=dict(request.headers), content=request.read())
+        return httpx.Response(r.status_code, headers=r.headers, content=r.content, request=request)
+
+
+@pytest.fixture
+def admin_app(tmp_path, monkeypatch):
+    monkeypatch.setenv("DASHBOARD_DIR", str(tmp_path / "no-dashboard"))
+    init_secrets.main(tmp_path / "server")  # the admin service needs its second factor key
+    monkeypatch.setenv("HORKOS_SECRETS_DIR", str(tmp_path / "server" / "admin"))
+    app = create_app(redis=fakeredis.FakeAsyncRedis(decode_responses=True), db_path=str(tmp_path / "t.db"),
+                     users=USERS)
+
+    @app.post("/admin/v1/_test_write")  # test-only write route to exercise require_admin and CSRF
+    async def _write(user: auth.User = Depends(auth.require_admin)):
+        return {"ok": user.username}
+
+    secrets = tmp_path / "client"
+    secrets.mkdir()
+    (secrets / "dashboard_users.json").write_text(json.dumps(USERS), encoding="utf-8")
+    codes = {u["username"]: u["setup_code"] for u in USERS}
+    (secrets / "dashboard_setup_codes.json").write_text(json.dumps(codes), encoding="utf-8")
+    monkeypatch.setattr(traffic_client, "CLIENT_SECRETS", secrets)
+    for owner, name in ((traffic_client.httpx, "Client"), (traffic_client, "DashboardClient")):
+        monkeypatch.setattr(owner, name, lambda cls=getattr(owner, name), **kw: cls(transport=AppTransport(app), **kw))
+    return app
+
+
+def test_dashboard_login_client_works_in_a_with_block_against_the_real_admin_app(admin_app):
+    with traffic_client.dashboard_login("acme-admin") as dash:
+        assert dash.get("/auth/me").json()["username"] == "acme-admin"
+        assert dash.post("/_test_write", json={}).json() == {"ok": "acme-admin"}
+
+
+def test_dashboard_login_viewer_is_refused_by_the_admin_write_route(admin_app):
+    with traffic_client.dashboard_login("acme-viewer") as dash:
+        refused = dash.post("/_test_write", json={})
+    assert (refused.status_code, refused.json()) == (403, {"error": "admin role required"})   # not the CSRF 403
+
+
+def test_dashboard_login_wrong_password_raises_without_a_session(admin_app, monkeypatch):
+    accounts = [{**USERS[0], "password": "wrong-password"}]
+    monkeypatch.setattr(traffic_client, "_secret", lambda name: json.dumps(accounts))
+    with pytest.raises(ApiError) as err:
+        traffic_client.dashboard_login("acme-admin")
+    assert str(err.value) == "POST /auth/login -> 401"
+
+
+def _session_status(dash) -> int:
+    """What the server says about this client's cookie, asked on a separate client."""
+    with traffic_client.httpx.Client(base_url=dash.base_url) as other:
+        return other.get("auth/me", headers={"Cookie": dash.headers["Cookie"]}).status_code
+
+
+def test_dashboard_session_is_ended_when_the_with_block_exits_even_on_error(admin_app):
+    with pytest.raises(RuntimeError, match="boom"):
+        with traffic_client.dashboard_login("acme-admin") as dash:
+            assert _session_status(dash) == 200
+            raise RuntimeError("boom")
+    assert _session_status(dash) == 401
+
+
+def test_shared_attack_dashboard_sessions_are_ended_at_exit(admin_app, monkeypatch):
+    monkeypatch.setattr(_common.Api, "_dashboards", {})
+    dash = _common.Api().dashboard("acme-viewer")
+    _common.close_dashboards()
+    assert _session_status(dash) == 401 and not _common.Api._dashboards
+
+
+def test_a_failed_logout_warns_without_hiding_the_run(capsys):
+    def down(request):
+        raise httpx.ConnectError("secret-detail", request=request)
+
+    with traffic_client.DashboardClient(transport=httpx.MockTransport(down), base_url="http://admin"):
+        pass
+    err = capsys.readouterr().err
+    assert "dashboard session not ended" in err and "secret-detail" not in err
+
+
+def test_normal_dashboard_session_succeeds_against_the_real_admin_app(admin_app):
+    st = normal.Stats()
+    with traffic_client.dashboard_login("acme-viewer") as dash:
+        normal.dashboard_session(random.Random(1), st, dash)
+    assert st.requests == 3 and not st.unexpected
+
+
+def test_sigterm_ends_the_dashboard_session_like_a_normal_exit(admin_app):
+    previous = signal.getsignal(signal.SIGTERM)
+    traffic_client.end_sessions_on_term()
+    try:
+        with pytest.raises(SystemExit):
+            with traffic_client.dashboard_login("acme-admin") as dash:
+                signal.raise_signal(signal.SIGTERM)
+    finally:
+        signal.signal(signal.SIGTERM, previous)
+    assert _session_status(dash) == 401
+
+
+def test_concurrent_first_attack_dashboard_calls_log_in_once(monkeypatch):
+    logins = []
+
+    def slow_login(name):
+        logins.append(name)
+        time.sleep(0.05)
+        return httpx.Client(base_url="http://admin")
+
+    monkeypatch.setattr(_common.client, "dashboard_login", slow_login)
+    monkeypatch.setattr(_common.Api, "_dashboards", {})
+    api = _common.Api()
+    with ThreadPoolExecutor(8) as pool:
+        clients = list(pool.map(lambda _: api.dashboard("acme-viewer"), range(8)))
+    assert len(logins) == 1 and all(c is clients[0] for c in clients)
+    _common.close_dashboards()
+
+
+def test_single_attack_command_ends_the_dashboard_session_on_sigterm(admin_app, monkeypatch):
+    monkeypatch.setattr(_common.Api, "_dashboards", {})
+    dashboards = []
+
+    def run():
+        dashboards.append(_common.Api().dashboard("acme-viewer"))
+        signal.raise_signal(signal.SIGTERM)
+
+    previous = signal.signal(signal.SIGTERM, signal.SIG_IGN)   # without the handler the signal is a no-op here
+    try:
+        with pytest.raises(SystemExit):
+            _common.cli("x", run)
+    finally:
+        signal.signal(signal.SIGTERM, previous)
+    _common.close_dashboards()   # what atexit does
+    assert _session_status(dashboards[0]) == 401
