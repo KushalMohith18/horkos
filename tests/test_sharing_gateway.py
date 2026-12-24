@@ -8,10 +8,12 @@ import time
 import httpx
 import pytest
 
-from common import keys
+from common import keys, signing
 from common.rules import ObjectRef, Rule
+from gateway.app import create_app as gateway_app
 from gateway.checks import ownership
 from gateway.context import Upstream
+from tests.conftest import HMAC_KEY
 from tests.test_ownership import claims, make_ctx
 
 ORDER_REF = ObjectRef(type="order", location="path", name="order_id")
@@ -55,6 +57,56 @@ async def put_grant(redis, level="read", expires_at=None, company="acme", user=G
                                    "expires_at": str(expires_at), "grant_id": gid})
     await redis.expire(key, 3600)
     return key
+
+
+@pytest.fixture
+async def forwarded(redis, keypair, monkeypatch):
+    """Gateway in front of a recording stub API: returns (client, requests the API received)."""
+    monkeypatch.setenv("HORKOS_CHECK_TIMEOUT_MS", "2000")
+    seen = []
+
+    def handler(request):
+        seen.append(request)
+        return httpx.Response(200, json={"id": "ord-1001"})
+
+    upstream = httpx.AsyncClient(transport=httpx.MockTransport(handler), base_url="http://demo_api")
+    app = gateway_app(redis=redis, upstream=upstream, public_key=keypair[1], hmac_key=HMAC_KEY)
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://gateway") as c:
+        yield c, seen
+    await upstream.aclose()
+
+
+async def test_grant_statement_is_forwarded_and_covered_by_gateway_mac(forwarded, redis, token, shared):
+    client, seen = forwarded
+    await put_grant(redis, level="update", gid="g-9")
+    assert (await client.get("/orders/ord-1001", headers=auth(token))).status_code == 200
+    request = seen[-1]
+    statement = request.headers[signing.GRANT_HEADER]
+    data = json.loads(statement)
+    assert float(data.pop("expires_at")) > time.time()
+    assert data == {"grant_id": "g-9", "company": "acme", "user": GRANTEE, "type": "order",
+                    "id": "ord-1001", "method": "GET", "level": "update"}
+    args = (HMAC_KEY, request.headers[signing.SIG_HEADER], request.headers[signing.TS_HEADER], "GET",
+            "/orders/ord-1001", "", request.headers["authorization"], b"")
+    assert signing.verify_gateway(*args, statement)
+    assert not signing.verify_gateway(*args, statement.replace("g-9", "g-x"))   # a changed statement is refused
+    assert not signing.verify_gateway(*args)                                    # and so is dropping it
+
+
+async def test_client_sent_grant_header_is_never_forwarded(forwarded, redis, token, shared):
+    client, seen = forwarded
+    forged = {**auth(token, user=OWNER), signing.GRANT_HEADER: '{"grant_id":"forged"}'}
+    assert (await client.get("/orders/ord-1001", headers=forged)).status_code == 200
+    assert signing.GRANT_HEADER not in seen[-1].headers
+
+
+@pytest.mark.parametrize("method, path", [("DELETE", "/orders/ord-1001"), ("PUT", "/orders/ord-1001/share"),
+                                          ("GET", "/orders/ord-1001/export")])
+async def test_no_statement_forwarded_for_refused_operation(forwarded, redis, token, shared, method, path):
+    client, seen = forwarded
+    await put_grant(redis, level="update")
+    assert (await client.request(method, path, headers=auth(token))).status_code == 403
+    assert seen == []
 
 
 async def decisions(redis):
