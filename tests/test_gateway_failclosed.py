@@ -51,7 +51,7 @@ async def seed(redis, companies=("acme",), mode="block"):
         await redis.set(keys.rules(company), data)
         await redis.hset(keys.settings(company), mapping={"mode": mode})
         await redis.hincrby(keys.settings(company), "config_version", 1)
-        await redis.set(rebuild.ready_key(company), rebuild.RUN_ID)   # the durable-state rebuild marker (#32)
+        await redis.set(rebuild.ready_key(company), await rebuild.run_id(redis))   # the durable-state rebuild marker (#32)
 
 
 def auth(token, **extra):
