@@ -179,7 +179,7 @@ ORDERS = "GET /orders"
 
 async def through_gateway(publish, redis, company="acme"):
     await publish([Rule(operation=ORDERS, method="GET", path="/orders", roles=["customer"],
-                        sensitivity="sensitive")], company=company, mode="block")
+                        sensitivity="sensitive", approved=True)], company=company, mode="block")
     model = seq_model.train([[seq_model.token(ORDERS, 200)]] * 10)
     await redis.set(keys.model(company), json.dumps({"customer": model, "meta": {"trained_at": 1}}))
 
