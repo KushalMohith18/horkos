@@ -8,6 +8,7 @@ services:
       HORKOS_OTP_IP_REQUESTS: "100000"
       HORKOS_OTP_IP_TRIES: "100000"
 
+  # shortcut: still plain HTTP, gateway and demo_api serve HTTPS only; needs CA and client cert, see QA ticket #164.
   # One-off latency run (NFR-01). Inside the internal network so the demo API is never published.
   # Gets the signing key for the direct baseline and the seeded test sign-in (password file and OTP test key), never
   # the JWT private key. `up` does not start it.

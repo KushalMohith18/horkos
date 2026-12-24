@@ -14,8 +14,8 @@ built and may still refuse requests. All data is synthetic.
 
 ## Run the stack
     docker compose up --build
-- Gateway: http://127.0.0.1:8080
-- Dashboard: http://127.0.0.1:8081
+- Gateway: https://127.0.0.1:8080
+- Dashboard: https://127.0.0.1:8081 (trust the local CA at `secrets/ca/ca_cert.pem`)
 - Secrets are generated into `secrets/` on first start and kept after that. They are gitignored; never commit them.
 
 Port note: if a port is taken (Steam uses 8080 on some machines), set it before `up`, and the scripts pick it up:
@@ -51,7 +51,7 @@ Run these from the repository root, in this order. On Linux and macOS use `.venv
    The measure override raises the OTP resend and IP limits (the real defaults are 5 per account and 100 per IP). Before you stop measuring, restart
    from the base file alone so the real limits are back: `docker compose -f docker-compose.yml up -d`.
 
-Open the dashboard at http://127.0.0.1:8081. Accounts are `acme-admin`, `acme-viewer`, `globex-admin` and
+Open the dashboard at https://127.0.0.1:8081. Accounts are `acme-admin`, `acme-viewer`, `globex-admin` and
 `globex-viewer`; sessions and events appear there.
 
 ### Dashboard sign-in
