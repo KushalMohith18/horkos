@@ -40,8 +40,6 @@ def test_latency_gate_passes_when_both_routes_are_within_twenty_ms(measured, mon
     assert measure.main(STACK) == 0
 
 
-@pytest.mark.xfail(strict=True, reason="latency() reads only the first added-overhead line (public GET /products); "
-                                       "a protected GET /me p99 over 20 ms still passes the gate")
 def test_protected_route_over_twenty_ms_fails_the_gate(measured, monkeypatch):
     _stack_latency(monkeypatch, 5.0, 25.0)
     assert measure.main(STACK) == 1

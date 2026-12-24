@@ -153,8 +153,9 @@ def latency(args) -> float | None:
             failed = lat.main([])
         output = buf.getvalue()
     print(output, end="")
-    m = re.search(r"added overhead: p50=(-?[\d.]+) ms p99=(-?[\d.]+) ms", output)
-    return float(m.group(2)) if m and not failed else None      # a p99 of only the successful requests is not one
+    p99s = [float(x) for x in re.findall(r"added overhead: p50=-?[\d.]+ ms p99=(-?[\d.]+) ms", output)]
+    # worst route (public and protected GET /me) decides; a failed run is not a measurement
+    return max(p99s) if p99s and not failed else None
 
 
 def main(argv=None) -> int:
