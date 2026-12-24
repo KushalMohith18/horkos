@@ -1,0 +1,184 @@
+"""OTP attempt lock, code request flood and challenge bookkeeping (FR-09), in process with fakeredis."""
+import asyncio
+import uuid
+
+import httpx
+import pytest
+
+from common import keys
+from common.rules import Rule
+from gateway.app import create_app as gateway_app
+
+HMAC_KEY = uuid.uuid4().hex.encode()
+EMAIL = "buyer@example.com"
+OTP = Rule(operation="POST /auth/otp", method="POST", path="/auth/otp", public=True, flow="otp",
+           sensitivity="sensitive", approved=True)
+LOGIN = Rule(operation="POST /auth/login", method="POST", path="/auth/login", public=True, flow="login",
+             sensitivity="sensitive", approved=True)
+RESEND = Rule(operation="POST /auth/otp/resend", method="POST", path="/auth/otp/resend", public=True,
+              flow="otp_resend", sensitivity="sensitive", approved=True)
+RULES = [OTP, LOGIN, RESEND]
+
+
+@pytest.fixture
+async def gw(redis, keypair, publish, monkeypatch):
+    """Gateway in front of a scripted backend. state['status'] and state['body'] are what the backend returns."""
+    monkeypatch.setenv("HORKOS_CHECK_TIMEOUT_MS", "2000")
+    state = {"status": 401, "body": {}, "hits": 0}
+
+    def backend(request: httpx.Request) -> httpx.Response:
+        state["hits"] += 1
+        return httpx.Response(state["status"], json=state["body"])
+
+    upstream = httpx.AsyncClient(transport=httpx.MockTransport(backend), base_url="http://demo_api")
+    app = gateway_app(redis=redis, upstream=upstream, public_key=keypair[1], hmac_key=HMAC_KEY)
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://gateway") as client:
+        yield client, state
+    await upstream.aclose()
+
+
+async def seed(redis, challenge_id: str, email: str = EMAIL, company: str = "acme"):
+    """Account record and an open challenge, as login would have written them."""
+    await redis.hset(keys.account(email), mapping={"company": company, "user_id": "u-acme-c1"})
+    await redis.set(keys.challenge(challenge_id), keys.digest(email), ex=600)
+
+
+async def try_code(client, challenge_id: str):
+    return await client.post("/auth/otp", json={"challenge_id": challenge_id, "code": "000000"})
+
+
+@pytest.mark.parametrize("mode", ["alert", "block"])
+async def test_sixth_try_is_locked_and_not_forwarded(gw, publish, redis, mode):
+    client, state = gw
+    await publish(RULES, company="acme", mode=mode)
+    await seed(redis, "c-1")
+    statuses = [(await try_code(client, "c-1")).status_code for _ in range(6)]
+    assert statuses[:5] == [401] * 5
+    assert statuses[5] == 429 and state["hits"] == 5          # enforced in both modes
+
+
+async def test_parallel_tries_forward_exactly_five(gw, publish, redis):
+    client, state = gw
+    await publish(RULES, company="acme", mode="block")
+    await seed(redis, "c-1")
+    responses = await asyncio.gather(*[try_code(client, "c-1") for _ in range(20)])
+    assert sorted(r.status_code for r in responses) == [401] * 5 + [429] * 15
+    assert state["hits"] == 5
+
+
+async def test_new_code_does_not_reset_account_count(gw, publish, redis):
+    client, state = gw
+    await publish(RULES, company="acme", mode="block")
+    await seed(redis, "c-1")
+    await seed(redis, "c-2")
+    for _ in range(3):
+        await try_code(client, "c-1")
+    for _ in range(2):
+        await try_code(client, "c-2")
+    assert (await try_code(client, "c-2")).status_code == 429
+    assert state["hits"] == 5
+
+
+async def test_unknown_challenge_is_counted_per_challenge_and_ip(gw, publish, redis, monkeypatch):
+    client, state = gw
+    monkeypatch.setenv("HORKOS_OTP_IP_TRIES", "3")
+    await publish(RULES, company="acme", mode="block")
+    await seed(redis, "c-known")                                  # gives the company for the route table only
+    statuses = [(await try_code(client, f"unknown-{i}")).status_code for i in range(4)]
+    assert statuses == [401, 401, 401, 429] and state["hits"] == 3
+
+
+async def test_login_request_flood_is_limited_per_account(gw, publish, redis, monkeypatch):
+    client, state = gw
+    monkeypatch.setenv("HORKOS_OTP_ACCOUNT_REQUESTS", "2")
+    await publish(RULES, company="acme", mode="block")
+    await seed(redis, "c-1")
+    statuses = [(await client.post("/auth/login", json={"email": EMAIL, "password": "x"})).status_code
+                for _ in range(3)]
+    assert statuses == [401, 401, 429] and state["hits"] == 2
+
+
+async def login(client, email: str = EMAIL):
+    return await client.post("/auth/login", json={"email": email, "password": "x"})
+
+
+async def test_request_flood_is_a_fixed_window(gw, publish, redis, monkeypatch):
+    client, _ = gw
+    monkeypatch.setenv("HORKOS_OTP_ACCOUNT_REQUESTS", "2")
+    await publish(RULES, company="acme", mode="block")
+    await seed(redis, "c-1")
+    for _ in range(3):
+        await login(client)
+    account, ip = keys.otp("resend", keys.digest(EMAIL)), keys.otp("resend", "ip:127.0.0.1")
+    await redis.expire(account, 30)                 # as if most of the window had passed
+    await redis.expire(ip, 30)
+    assert (await login(client)).status_code == 429
+    assert 0 < await redis.ttl(account) <= 30 and 0 < await redis.ttl(ip) <= 30
+
+
+async def test_blocked_ip_does_not_count_against_the_account(gw, publish, redis, monkeypatch):
+    client, state = gw
+    monkeypatch.setenv("HORKOS_OTP_IP_REQUESTS", "2")
+    await publish(RULES, company="acme", mode="block")
+    await seed(redis, "c-1")
+    assert [(await login(client)).status_code for _ in range(8)] == [401] * 2 + [429] * 6
+    assert state["hits"] == 2
+    assert await redis.get(keys.otp("resend", keys.digest(EMAIL))) == "2"
+
+
+async def test_resend_flood_is_limited_per_account(gw, publish, redis, monkeypatch):
+    client, state = gw
+    monkeypatch.setenv("HORKOS_OTP_ACCOUNT_REQUESTS", "2")
+    await publish(RULES, company="acme", mode="block")
+    await seed(redis, "c-1")
+    statuses = [(await client.post("/auth/otp/resend", json={"challenge_id": "c-1"})).status_code for _ in range(3)]
+    assert statuses == [401, 401, 429] and state["hits"] == 2
+
+
+async def test_locked_code_counter_lasts_ten_minutes_after_the_last_try(gw, publish, redis):
+    client, _ = gw
+    await publish(RULES, company="acme", mode="block")
+    await seed(redis, "c-1")
+    for _ in range(6):
+        await try_code(client, "c-1")
+    for key in (keys.otp("challenge", "c-1"), keys.otp("account", keys.digest(EMAIL))):
+        assert 590 < await redis.ttl(key) <= 600
+        await redis.expire(key, 30)
+    assert (await try_code(client, "c-1")).status_code == 429
+    assert 590 < await redis.ttl(keys.otp("challenge", "c-1")) <= 600
+
+
+async def test_login_stores_challenge_and_resend_keeps_the_account(gw, publish, redis):
+    client, state = gw
+    await publish(RULES, company="acme", mode="block")
+    await seed(redis, "c-old")
+    state["status"], state["body"] = 200, {"challenge_id": "c-new"}
+    await client.post("/auth/login", json={"email": EMAIL, "password": "x"})
+    assert await redis.get(keys.challenge("c-new")) == keys.digest(EMAIL)
+    assert 0 < await redis.ttl(keys.challenge("c-new")) <= 600
+
+    state["body"] = {"challenge_id": "c-resent"}
+    response = await client.post("/auth/otp/resend", json={"challenge_id": "c-new"})
+    assert response.status_code == 200
+    assert await redis.get(keys.challenge("c-resent")) == keys.digest(EMAIL)
+
+
+async def test_failed_login_stores_no_challenge(gw, publish, redis):
+    client, state = gw
+    await publish(RULES, company="acme", mode="block")
+    await seed(redis, "c-old")
+    state["status"], state["body"] = 401, {"error": "bad"}
+    await client.post("/auth/login", json={"email": EMAIL, "password": "x"})
+    assert await redis.get(keys.challenge("c-new")) is None
+
+
+async def test_correct_codes_do_not_add_up_to_a_lock(gw, publish, redis):
+    client, state = gw
+    await publish(RULES, company="acme", mode="block")
+    for i in range(8):                                      # one real user signing in again and again
+        await seed(redis, f"c-{i}")
+        state["status"] = 200
+        assert (await try_code(client, f"c-{i}")).status_code == 200
+    state["status"] = 401
+    await seed(redis, "c-bad")
+    assert [(await try_code(client, "c-bad")).status_code for _ in range(6)] == [401] * 5 + [429]

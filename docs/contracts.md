@@ -182,6 +182,7 @@ attacker-influenced: render as text only.
 See `gateway/checks/__init__.py` and `gateway/context.py`. Pipeline order: hygiene, route, token, revocation, risk,
 role, ownership, otp, payment, coupon, sequence. A check that raises or times out fails closed (503); only a public
 `public_read` GET with no object ref passes, flagged. Alert mode turns blocks into `would_block`, except
-`always=True` (bad request, token, webhook signature, manual revoke or lock, check failure).
+`always=True` (bad request, token, one-time code limits, coupon and payment checks, manual revoke or lock, check failure).
+Payment refusals are enforced because the backend does not check payment state (BRD FR-15).
 Unknown company (no token, unknown account) is treated as block mode. This includes anonymous requests with no
 known account: they are block mode even though FR-05 would allow alert mode (PM decision, issue #2).

@@ -76,6 +76,16 @@ prints recall per attack type, model off and on, false-block rate and latency, a
 Latency is measured in process unless `--latency-url`, `--latency-direct-url` and `--hmac-file` are given;
 `results.json` records which. The command exits 1 if any target is missed.
 
+## Sealed run
+Once, on the frozen build, on a freshly reset and set up stack in block mode, started from `docker-compose.yml`
+alone (no override, so every limit is the default). Record the output unchanged.
+
+    .venv/Scripts/python -m traffic.sealed
+
+It runs `traffic/holdout/` unmodified and clears the one-time code counters before each case, and locks,
+revocations, risk, rate and ID guessing counters before each attack, because the set drives a few seed accounts
+from one address. It needs `docker compose` on the same project. Never use it on a stack that is not a test stack.
+
 ## Reset
 Deletes Redis data and the dashboard database (needs `--yes`). Then start again at step 1.
 
@@ -107,7 +117,7 @@ TLS hardening, protecting several APIs at once.
 - Single gateway instance.
 - Some response fields are not annotated, so the gateway cannot check them by name.
 - In Docker, all clients share one source IP, so IP-based limits treat them as one client.
-- The OTP variables in the compose overrides have an effect only once the gateway OTP check is built.
+- One-time code limits, coupon and payment checks refuse requests in alert mode too.
 
 ## Layout
 | Path | Content |
