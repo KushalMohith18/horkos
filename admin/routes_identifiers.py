@@ -15,7 +15,7 @@ from admin.auth import User, require_user
 from admin.routes_rules import _bump, _prior_spec, id_names, publish, redraft, require_admin_step_up
 
 router = APIRouter()
-NAME_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]{0,63}")  # any path parameter the gateway can match
+NAME_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_-]{0,63}")  # any path parameter the gateway can match
 TYPE_RE = r"^[a-z][a-z0-9_]{0,30}$"
 
 

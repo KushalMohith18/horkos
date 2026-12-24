@@ -184,7 +184,7 @@ async def test_mapping_needs_admin_and_fresh_second_factor(client, app):
 
 async def test_invalid_mappings_are_refused(client, admin):
     for name, body in [("order_id", {"type": "x"}), ("project_id", {"type": "x", "unowned": True}),
-                       ("project_id", {}), ("Project-Id", {"type": "project"}), ("project_id", {"type": "Bad Type"}),
+                       ("project_id", {}), ("1project-id", {"type": "project"}), ("project_id", {"type": "Bad Type"}),
                        ("project_id", {"type": "x", "company": "globex"})]:
         assert (await put(client, admin, name, body)).status_code == 422, (name, body)
 
@@ -192,6 +192,12 @@ async def test_invalid_mappings_are_refused(client, admin):
 async def test_plain_path_parameter_names_can_be_mapped(client, admin):
     assert (await put(client, admin, "id", {"type": "project"})).status_code == 200
     assert (await put(client, admin, "orderId", {"type": "order"})).status_code == 200
+
+
+async def test_path_parameter_names_with_a_dash_can_be_mapped(client, admin):
+    assert (await put(client, admin, "order-id", {"type": "order"})).status_code == 200
+    assert (await client.get(P + "/identifiers", headers=admin)).json()["names"] == [
+        {"name": "order-id", "type": "order"}]
 
 
 async def test_listing_audit_and_broken_upload(client, admin, app):
@@ -221,3 +227,12 @@ async def test_upload_adds_the_check_for_a_new_field_with_a_mapped_name(client, 
     rows = (await client.get(P + "/access-rules", headers=admin)).json()["items"]
     row = next(i for i in rows if i["operation"] == "POST /projects/{project_id}/tickets")
     assert [ref["name"] for ref in row["object_refs"]] == ["extra_id"] and row["approved"] is False
+
+
+def test_gateway_matches_a_dash_path_parameter_by_its_spec_name():
+    from common.rules import Rule
+    from gateway import routing
+    rule = Rule(operation="GET /orders/{order-id}", method="GET", path="/orders/{order-id}", roles=["customer"])
+    table = routing.compile_table([rule])
+    assert routing.match(table, "GET", "/orders/o-1") == (rule, {"order-id": "o-1"})
+    assert routing.match(table, "GET", "/orders/o.1")[0] is None
