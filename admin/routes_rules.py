@@ -294,8 +294,10 @@ async def _publish_mode(app, company: str) -> None:
     if row is None and live in ("alert", "block"):
         save_mode(store, company, live)   # a mode chosen before the DB record existed is kept for the next restart
     mode = row[0] if row else "alert"
-    if await redis.hsetnx(keys.settings(company), "mode", mode):
+    if not await redis.hexists(keys.settings(company), "mode"):
+        # audit first: if the publish fails the next start writes the row again, so a published mode is never unaudited
         store.audit(company, "system", "settings.mode.published", "settings:mode", mode)
+        await redis.hsetnx(keys.settings(company), "mode", mode)
 
 
 async def on_startup(app) -> None:

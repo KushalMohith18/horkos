@@ -401,3 +401,12 @@ async def test_upload_without_a_declared_length_is_411(client, admin, app):
     r = await client.post(P + "/specs", headers=headers, content=body())
     assert r.status_code == 411
     assert "spec.upload" not in actions(app)
+
+
+async def test_startup_mode_publish_is_audited_once_and_not_repeated(app, redis):
+    await redis.delete(keys.settings("acme"))
+    before = actions(app, "acme").count("settings.mode.published")
+    await routes_rules._publish_mode(app, "acme")
+    await routes_rules._publish_mode(app, "acme")
+    assert await redis.hget(keys.settings("acme"), "mode") == "alert"
+    assert actions(app, "acme").count("settings.mode.published") == before + 1

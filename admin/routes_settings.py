@@ -41,12 +41,16 @@ async def put_mode(body: ModeBody, request: Request, user: User = Depends(requir
     redis, company = request.app.state.redis, user.company
 
     async def apply():
-        # shadow keys go first: if clearing fails the mode stays where it was
+        # the stored mode is never weaker than the live one: block is stored before Redis, alert only after it
+        if body.mode == "block":
+            save_mode(request.app.state.store, company, body.mode)
+        # shadow keys next: if clearing fails the mode stays where it was
         if body.mode == "block":  # alert-mode consequences must not outlive alert mode
             async for key in redis.scan_iter(match=f"h:{company}:shadow:*", count=500):
                 await redis.delete(key)
         await redis.hset(keys.settings(company), "mode", body.mode)
-        save_mode(request.app.state.store, company, body.mode)
+        if body.mode == "alert":
+            save_mode(request.app.state.store, company, body.mode)
         await redis.hincrby(keys.settings(company), "config_version", 1)
 
     # the gate check and the write share one critical section, so no rule edit can land between them

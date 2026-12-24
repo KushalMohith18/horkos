@@ -142,3 +142,34 @@ async def test_failed_audit_leaves_the_mode_unchanged(client, app, redis_store):
     r = await client.put(P + "/settings/mode", json={"mode": "block"})
     assert r.status_code == 503
     assert await redis_store.hget(keys.settings("acme"), "mode") is None
+
+
+async def test_failed_stored_block_write_leaves_redis_mode_unchanged(client, app, redis_store, monkeypatch):
+    from admin import routes_settings
+    await redis_store.hset(keys.settings("acme"), "mode", "alert")
+
+    async def approved(*_args):
+        return True
+
+    def fail(*_args):
+        raise RuntimeError("disk full")
+    monkeypatch.setattr(routes_settings, "_all_approved", approved)
+    monkeypatch.setattr(routes_settings, "save_mode", fail)
+    r = await client.put(P + "/settings/mode", json={"mode": "block"})
+    assert r.status_code == 503
+    assert await redis_store.hget(keys.settings("acme"), "mode") == "alert"
+    assert "settings.mode.failed" in _audit(app)
+
+
+async def test_failed_switch_to_alert_keeps_block_stored(client, app, redis_store, monkeypatch):
+    from admin import routes_settings
+    routes_settings.save_mode(app.state.store, "acme", "block")
+    await redis_store.hset(keys.settings("acme"), "mode", "block")
+
+    async def fail(*_args, **_kwargs):
+        raise RuntimeError("redis down")
+    monkeypatch.setattr(redis_store, "hset", fail)
+    r = await client.put(P + "/settings/mode", json={"mode": "alert"})
+    assert r.status_code == 503
+    stored = app.state.store.conn.execute("SELECT mode FROM company_mode WHERE company = 'acme'").fetchone()
+    assert stored == ("block",)   # a restore after lost Redis data must not weaken the live mode
