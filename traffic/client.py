@@ -4,6 +4,7 @@ Never prints or stores tokens, OTP codes, passwords, emails or bodies. Errors na
 """
 import json
 import os
+import signal
 import sys
 from pathlib import Path
 
@@ -103,6 +104,12 @@ class DashboardClient(httpx.Client):
     def __exit__(self, *exc) -> None:   # httpx does not route __exit__ through close()
         self._logout()
         super().__exit__(*exc)
+
+
+def end_sessions_on_term() -> None:
+    """A default SIGTERM skips `with` exits and atexit, so dashboard sessions would stay valid until expiry.
+    Raising SystemExit runs them. SIGKILL cannot be caught: that case relies on the session expiry."""
+    signal.signal(signal.SIGTERM, lambda signum, frame: sys.exit(128 + signum))
 
 
 def dashboard_login(username: str) -> httpx.Client:

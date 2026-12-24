@@ -28,7 +28,7 @@ from common.seed import COMPANIES
 from traffic import normal
 from traffic.attacks import abuse_sequence, run_all
 from traffic.attacks._common import ATTACKER, Api
-from traffic.client import check
+from traffic.client import check, end_sessions_on_term
 
 RESULTS = Path(__file__).with_name("results.json")
 ROOT = Path(__file__).resolve().parents[1]      # the compose files live here
@@ -121,6 +121,7 @@ def main(argv=None) -> int:
     parser.add_argument("--seed", type=int, default=1)
     parser.add_argument("--compose-latency", action="store_true", help="measure latency inside the compose stack")
     args = parser.parse_args(argv)
+    end_sessions_on_term()
 
     mode, mode_error = attempt(modes)
     block = mode is not None and set(mode.values()) == {"block"}

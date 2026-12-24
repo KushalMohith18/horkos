@@ -47,6 +47,7 @@ class Api:
 
     # Shared by every attack: the admin API allows only 5 logins per account and minute.
     _dashboards: dict[str, httpx.Client] = {}
+    _dashboard_lock = threading.Lock()
 
     def __init__(self, base_url: str | None = None):
         port = os.environ.get("HORKOS_GATEWAY_PORT", "8080")
@@ -75,9 +76,10 @@ class Api:
 
 
     def dashboard(self, username: str) -> httpx.Client:
-        if username not in self._dashboards:
-            self._dashboards[username] = client.dashboard_login(username)
-        return self._dashboards[username]
+        with Api._dashboard_lock:   # the cache is shared, so two first calls must not both log in and drop one session
+            if username not in self._dashboards:
+                self._dashboards[username] = client.dashboard_login(username)
+            return self._dashboards[username]
 
     def events(self, company: str) -> list[dict]:
         response = self.dashboard(f"{company}-viewer").get("/events", params={"limit": 200})

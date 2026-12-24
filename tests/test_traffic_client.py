@@ -1,5 +1,8 @@
 import json
 import random
+import signal
+import time
+from concurrent.futures import ThreadPoolExecutor
 
 import fakeredis
 import httpx
@@ -134,3 +137,32 @@ def test_normal_dashboard_session_succeeds_against_the_real_admin_app(admin_app)
     with traffic_client.dashboard_login("acme-viewer") as dash:
         normal.dashboard_session(random.Random(1), st, dash)
     assert st.requests == 3 and not st.unexpected
+
+
+def test_sigterm_ends_the_dashboard_session_like_a_normal_exit(admin_app):
+    previous = signal.getsignal(signal.SIGTERM)
+    traffic_client.end_sessions_on_term()
+    try:
+        with pytest.raises(SystemExit):
+            with traffic_client.dashboard_login("acme-admin") as dash:
+                signal.raise_signal(signal.SIGTERM)
+    finally:
+        signal.signal(signal.SIGTERM, previous)
+    assert _session_status(dash) == 401
+
+
+def test_concurrent_first_attack_dashboard_calls_log_in_once(monkeypatch):
+    logins = []
+
+    def slow_login(name):
+        logins.append(name)
+        time.sleep(0.05)
+        return httpx.Client(base_url="http://admin")
+
+    monkeypatch.setattr(_common.client, "dashboard_login", slow_login)
+    monkeypatch.setattr(_common.Api, "_dashboards", {})
+    api = _common.Api()
+    with ThreadPoolExecutor(8) as pool:
+        clients = list(pool.map(lambda _: api.dashboard("acme-viewer"), range(8)))
+    assert len(logins) == 1 and all(c is clients[0] for c in clients)
+    _common.close_dashboards()
