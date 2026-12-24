@@ -166,6 +166,10 @@ DECLARE
   v_id bigint;
   v_ts timestamptz := clock_timestamp();
 BEGIN
+  -- The caller is trusted for identity (the database cannot verify it), but an entry must name what it records.
+  IF coalesce(p_actor, '') = '' OR coalesce(p_action, '') = '' OR coalesce(p_target, '') = '' THEN
+    RAISE EXCEPTION 'audit entries need actor, action and target';
+  END IF;
   LOCK TABLE audit_log IN EXCLUSIVE MODE;
   SELECT hash INTO v_prev FROM audit_log ORDER BY id DESC LIMIT 1;
   v_prev := COALESCE(v_prev, '\x'::bytea);
@@ -177,6 +181,25 @@ BEGIN
                                                         p_target, COALESCE(p_detail, '{}'::jsonb))::text, 'UTF8')));
   RETURN v_id;
 END $$;
+
+-- A claim leaves 'claimed' once, for 'settled' or 'released'. Neither can be changed again, so a coupon or payment cannot be reused.
+CREATE OR REPLACE FUNCTION claims_check_state() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+  IF OLD.state <> 'claimed' AND NEW.state <> OLD.state THEN
+    RAISE EXCEPTION 'claim state is final once it is %', OLD.state;
+  END IF;
+  RETURN NEW;
+END $$;
+
+DROP TRIGGER IF EXISTS claims_state_final ON claims;
+CREATE TRIGGER claims_state_final BEFORE UPDATE OF state ON claims
+  FOR EACH ROW EXECUTE FUNCTION claims_check_state();
+
+-- Gateway maps a login email to its company before any company is set. Returns one company, nothing else.
+CREATE OR REPLACE FUNCTION company_for_email(p_email text) RETURNS text
+LANGUAGE sql STABLE SECURITY DEFINER SET search_path = public, pg_temp AS $$
+  SELECT company FROM app_users WHERE email = p_email
+$$;
 
 -- Row-level security: company comes from the session setting horkos.company (common/db.py set_company).
 -- Unset means no rows (fail closed). The table owner bypasses RLS; no service role does.
@@ -217,6 +240,12 @@ CREATE POLICY company_isolation ON locks
 -- The record writer copies events across companies, so it gets an insert-only policy.
 DROP POLICY IF EXISTS writer_insert ON events;
 CREATE POLICY writer_insert ON events FOR INSERT TO horkos_record_writer WITH CHECK (true);
+-- The writer may raise count on any event (repeated denials); column grants below limit it to that column.
+-- Postgres applies SELECT policies to the rows an UPDATE reads, so the writer needs a read policy too (column grants limit it).
+DROP POLICY IF EXISTS writer_read ON events;
+CREATE POLICY writer_read ON events FOR SELECT TO horkos_record_writer USING (true);
+DROP POLICY IF EXISTS writer_update ON events;
+CREATE POLICY writer_update ON events FOR UPDATE TO horkos_record_writer USING (true) WITH CHECK (true);
 
 -- Rights. One statement per grant, so the test can read them. No PUBLIC rights on any table or function.
 REVOKE ALL ON audit_log, access_rules, object_owners, share_grants, claims, events, admin_users, api_specs, app_users, revocations, locks FROM PUBLIC;
@@ -241,9 +270,15 @@ GRANT USAGE ON SEQUENCE claims_id_seq TO horkos_gateway;
 
 -- Record writer: adds events, appends audit through the function, reads audit entries to copy them.
 GRANT INSERT ON events TO horkos_record_writer;
+GRANT SELECT (stream_position, count) ON events TO horkos_record_writer;
+GRANT UPDATE (count) ON events TO horkos_record_writer;
 GRANT USAGE ON SEQUENCE events_id_seq TO horkos_record_writer;
 GRANT SELECT ON audit_log TO horkos_record_writer;
 GRANT EXECUTE ON FUNCTION append_audit(text, text, text, text, jsonb) TO horkos_record_writer;
+
+-- Gateway: email to company lookup only.
+REVOKE ALL ON FUNCTION company_for_email(text) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION company_for_email(text) TO horkos_gateway;
 
 -- Admin service: manages specs, rules, grants, owner import, admin accounts and claim release. Reads events and audit.
 GRANT SELECT ON api_specs TO horkos_admin;
@@ -277,5 +312,7 @@ GRANT SELECT ON audit_log TO horkos_admin;
 GRANT EXECUTE ON FUNCTION append_audit(text, text, text, text, jsonb) TO horkos_admin;
 GRANT SELECT ON admin_users TO horkos_admin;
 GRANT INSERT ON admin_users TO horkos_admin;
-GRANT UPDATE ON admin_users TO horkos_admin;
+-- Role and company are set when an account is created, never changed afterwards.
+GRANT UPDATE (password_hash, mfa_secret_encrypted, must_change_password, disabled, setup_code_hash,
+              recovery_code_hashes, session_version) ON admin_users TO horkos_admin;
 GRANT USAGE ON SEQUENCE admin_users_id_seq TO horkos_admin;

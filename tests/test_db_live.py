@@ -15,7 +15,11 @@ from common import db, init_secrets
 
 ROOT = Path(__file__).resolve().parents[1]
 TOOLS = {name: shutil.which(name) for name in ("initdb", "pg_ctl", "psql", "sh")}
-pytestmark = pytest.mark.skipif(not all(TOOLS.values()), reason="needs initdb, pg_ctl, psql and sh on PATH")
+MISSING = [name for name, path in TOOLS.items() if not path]
+# A CI job that sets HORKOS_REQUIRE_LIVE_DB=1 must fail, not report these tests as skipped.
+if MISSING and os.environ.get("HORKOS_REQUIRE_LIVE_DB"):
+    raise RuntimeError(f"live database tests cannot run, missing on PATH: {', '.join(MISSING)}")
+pytestmark = pytest.mark.skipif(bool(MISSING), reason="needs initdb, pg_ctl, psql and sh on PATH")
 
 
 def run(args, env=None, sql=None):
@@ -59,6 +63,7 @@ def server(tmp_path_factory):
         done = run([TOOLS["sh"], (ROOT / "common" / "pg_init.sh").as_posix()],
                    env={**env, "POSTGRES_DB": "horkos", "HORKOS_SECRET_DIR": secrets_dir.as_posix()})
         assert done.returncode == 0, done.stderr
+        psql.port, psql.secrets_dir = port, secrets_dir
         yield psql
     finally:
         run([TOOLS["pg_ctl"], "-D", str(data), "-m", "immediate", "stop"])
@@ -129,3 +134,58 @@ def test_audit_chain_stays_linked_under_parallel_appends(server):
     for sql in ("UPDATE audit_log SET actor = 'x';", "DELETE FROM audit_log;", "TRUNCATE audit_log;"):
         denied(server(sql), "append-only")  # even for the table owner
     denied(server("DELETE FROM audit_log;", ADMIN))
+
+
+def test_admin_cannot_change_an_account_role_or_company(server):
+    denied(server("UPDATE admin_users SET role = 'api_owner', company = NULL;", ADMIN))
+    denied(server("UPDATE admin_users SET company = 'globex';", ADMIN))
+    ok(server("UPDATE admin_users SET disabled = false WHERE false;", ADMIN))
+
+
+def test_claim_state_is_final_once_settled(server):
+    ok(server("INSERT INTO claims (company, kind, reference, state) VALUES ('acme', 'payment', 'p-1', 'claimed');",
+              GATEWAY, "acme"))
+    ok(server("UPDATE claims SET state = 'settled' WHERE reference = 'p-1';", GATEWAY, "acme"))
+    denied(server("UPDATE claims SET state = 'released' WHERE reference = 'p-1';", GATEWAY, "acme"),
+           "claim state is final")
+    denied(server("UPDATE claims SET state = 'claimed' WHERE reference = 'p-1';", GATEWAY, "acme"),
+           "claim state is final")
+
+
+def test_released_claim_cannot_be_claimed_again(server):
+    ok(server("INSERT INTO claims (company, kind, reference, state) VALUES ('acme', 'coupon', 'r-1', 'claimed');",
+              GATEWAY, "acme"))
+    ok(server("UPDATE claims SET state = 'released' WHERE reference = 'r-1';", ADMIN, "acme"))
+    denied(server("UPDATE claims SET state = 'claimed' WHERE reference = 'r-1';", GATEWAY, "acme"),
+           "claim state is final")
+
+
+def test_writer_raises_count_and_nothing_else(server):
+    ok(server("INSERT INTO events (stream_position, event_id, kind, request_id, ts, decision, company) "
+              "VALUES ('s-1', 'e-1', 'decision', 'r-1', now(), 'allow', 'acme');", WRITER))
+    ok(server("UPDATE events SET count = count + 1 WHERE stream_position = 's-1';", WRITER))
+    assert ok(server("SELECT count FROM events WHERE stream_position = 's-1';", ADMIN, "acme")) == ["2"]
+    denied(server("UPDATE events SET decision = 'block' WHERE stream_position = 's-1';", WRITER))
+
+
+def test_gateway_maps_a_login_email_to_its_company(server):
+    ok(server("INSERT INTO app_users (company, user_id, email) VALUES ('acme', 'u-mail', 'lookup@acme.example');",
+              ADMIN, "acme"))
+    assert ok(server("SELECT company_for_email('lookup@acme.example');", GATEWAY)) == ["acme"]
+    assert ok(server("SELECT company_for_email('nobody@acme.example');", GATEWAY)) == []
+
+
+def test_audit_entry_must_name_actor_action_and_target(server):
+    denied(server("SELECT append_audit('acme', '', 'c', 't', '{}');", ADMIN), "audit entries need")
+    denied(server("SELECT append_audit('acme', 'a', '', 't', '{}');", ADMIN), "audit entries need")
+
+
+def test_db_connect_with_the_real_driver(server, monkeypatch):
+    pytest.importorskip("psycopg")
+    monkeypatch.setenv("PGHOST", "127.0.0.1")
+    monkeypatch.setenv("PGPORT", str(server.port))
+    monkeypatch.setenv("HORKOS_SECRETS_DIR", str(server.secrets_dir))
+    with db.connect(GATEWAY) as conn, conn.cursor() as cur:
+        db.set_company(cur, "acme")
+        cur.execute("SELECT current_user")
+        assert cur.fetchone()[0] == GATEWAY
