@@ -79,7 +79,7 @@ def test_measure_writes_the_table_and_results(measured, capsys):
     saved = json.loads(measured.read_text())
     assert saved["false_block_rate"] == 0 and saved["latency_source"] == "stack"
     assert saved["sequence_model"]["pass"] is True
-    assert "p99 overhead (stack)" in capsys.readouterr().out
+    assert "p99 overhead (stack, public GET /products only)" in capsys.readouterr().out
 
 
 def test_in_process_latency_never_passes_the_gate(measured):
