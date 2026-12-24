@@ -30,6 +30,7 @@ def ev() -> str:
 @pytest.fixture
 def app(redis, tmp_path, monkeypatch):
     use_mfa_key(monkeypatch, tmp_path)
+    monkeypatch.setattr("admin.routes_timeline._lift", lambda *a: None)  # PostgreSQL part: test_unblock_lifted_at.py
     return create_app(redis=redis, db_path=str(tmp_path / "a.db"), users=USERS)
 
 
