@@ -125,7 +125,7 @@ def model_pair(api: Api | None = None) -> dict:
 
 def raised_limits() -> dict:
     """Settings docker-compose.measure.yml raises, per service. They stay raised on the running stack until it is
-    restarted from docker-compose.yml alone (traffic/reset.py --yes), so a demo after a measurement needs that first."""
+    restarted from docker-compose.yml alone, so a demo after a measurement needs that first."""
     spec = yaml.safe_load((ROOT / "docker-compose.measure.yml").read_text(encoding="utf-8"))
     return {name: dict(svc.get("environment") or {}) for name, svc in (spec.get("services") or {}).items()
             if svc.get("environment")}
@@ -206,7 +206,7 @@ def main(argv=None) -> int:
     shown_leaks = f"{len(leaks)} hit(s)" if leaks is not None else f"not measured ({leak_error})"
     lines.append(f"log scan: {shown_leaks} (need 0)  {'PASS' if leak_ok else 'FAIL'}")
     lines.append(f"limits raised for this run: {f'not read ({limits_error})' if limits is None else sorted(limits)} "
-                 f"(restore with traffic/reset.py --yes before a demo)")
+                 f"(before a demo: docker compose -f docker-compose.yml up -d)")
     print("\n".join(lines))
 
     RESULTS.write_text(json.dumps({"attacks": results, "sequence_model": pair or {"error": pair_error},

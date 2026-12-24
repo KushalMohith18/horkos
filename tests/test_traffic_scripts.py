@@ -350,20 +350,6 @@ def test_the_default_normal_set_is_large_enough_for_the_false_block_line(measure
     assert json.loads(measured.read_text())["gateway_sessions_judged"] >= measure.MIN_NORMAL_SESSIONS
 
 
-def test_holdout_runner_follows_the_one_scheme_setting(monkeypatch):
-    import importlib
-
-    from traffic.holdout import run as holdout
-    monkeypatch.delenv("HORKOS_GATEWAY_URL", raising=False)
-    monkeypatch.setenv("HORKOS_SCHEME", "https")
-    try:
-        importlib.reload(holdout)
-        assert holdout.BASE.startswith("https://127.0.0.1:")
-    finally:
-        monkeypatch.delenv("HORKOS_SCHEME")
-        importlib.reload(holdout)
-
-
 def test_normal_pacer_keeps_each_account_under_the_per_minute_limit():
     now, starts = [0.0], []
 

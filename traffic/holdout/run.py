@@ -18,12 +18,11 @@ import urllib.request
 from datetime import datetime, timezone
 from pathlib import Path
 
-from traffic.client import gateway_url
 from traffic.holdout.generate import ATTACK_TYPES, CUSTOMERS, SEED, build
 
 ROOT = Path(__file__).resolve().parents[2]
 BLOCKED = {401, 403, 429, 503}  # the only refusals a client may get (contracts section 6)
-BASE = os.environ.get("HORKOS_GATEWAY_URL") or gateway_url()   # one HORKOS_SCHEME for every script (#33)
+BASE = os.environ.get("HORKOS_GATEWAY_URL") or f"http://127.0.0.1:{os.environ.get('HORKOS_GATEWAY_PORT', '8080')}"
 SECRETS = Path(os.environ.get("HORKOS_CLIENT_SECRETS") or ROOT / "secrets" / "client")
 UNAVAILABLE = {0, 503}  # no answer, or the gateway failing closed: neither proves an attack was detected
 # Refusals that prove an attack was stopped. 404 is the contract's answer for another company's or user's object.
