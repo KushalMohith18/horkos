@@ -32,6 +32,18 @@ function bucketTotal(bucket: TimelineBucket): number {
   return ORDER.reduce((sum, key) => sum + bucket[key], 0);
 }
 
+// A second cue besides colour (NFR-10). Allowed stays solid.
+const PATTERNS: Partial<Record<Decision, string>> = {
+  flag: "M-2 2L2-2M0 8L8 0M6 10L10 6", // diagonal
+  would_block: "M0 4H8", // horizontal
+  block: "M4 0V8", // vertical
+  revoke: "M0 4H8M4 0V8", // grid
+};
+
+function patternFill(key: Decision) {
+  return PATTERNS[key] ? `url(#pattern-${key})` : "none";
+}
+
 function StackedChart({ buckets }: { buckets: TimelineBucket[] }) {
   const width = 600;
   const height = 200;
@@ -42,13 +54,25 @@ function StackedChart({ buckets }: { buckets: TimelineBucket[] }) {
   return (
     <figure className="chart">
       <svg viewBox={`0 0 ${width} ${height}`} role="img" aria-label={`Last hour, all buckets: ${totals.join(", ")}.`} preserveAspectRatio="none">
+        <defs>
+          {ORDER.map((key) =>
+            PATTERNS[key] ? (
+              <pattern key={key} id={`pattern-${key}`} width="8" height="8" patternUnits="userSpaceOnUse">
+                <path d={PATTERNS[key]} fill="none" stroke="#ffffff" strokeWidth="2" />
+              </pattern>
+            ) : null,
+          )}
+        </defs>
         {buckets.map((bucket, i) => {
           let y = height;
           return ORDER.map((key) => {
             const h = (bucket[key] / max) * height;
             y -= h;
             return h > 0 ? (
-              <rect key={`${i}-${key}`} className={`seg seg-${key}`} x={i * slot + 8} y={y} width={slot - 16} height={h} />
+              <g key={`${i}-${key}`}>
+                <rect className={`seg seg-${key}`} x={i * slot + 8} y={y} width={slot - 16} height={h} />
+                <rect fill={patternFill(key)} x={i * slot + 8} y={y} width={slot - 16} height={h} />
+              </g>
             ) : null;
           });
         })}
@@ -56,7 +80,10 @@ function StackedChart({ buckets }: { buckets: TimelineBucket[] }) {
       <ul className="legend">
         {ORDER.map((key) => (
           <li key={key}>
-            <span className={`swatch seg-${key}`} aria-hidden="true" /> <span aria-hidden="true">{DECISION_INFO[key].icon}</span>{" "}
+            <svg className="swatch" aria-hidden="true">
+              <rect className={`seg-${key}`} width="100%" height="100%" />
+              <rect fill={patternFill(key)} width="100%" height="100%" />
+            </svg> <span aria-hidden="true">{DECISION_INFO[key].icon}</span>{" "}
             {DECISION_INFO[key].label}
           </li>
         ))}

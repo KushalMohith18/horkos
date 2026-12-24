@@ -153,6 +153,7 @@ export interface SpecResult {
 export const REASON_INFO: Record<string, { label: string; check: string }> = {
   BAD_REQUEST: { label: "Bad request", check: "Check the calling client; repeats may be probing." },
   UNKNOWN_ROUTE: { label: "Unknown route", check: "Upload the current specification, or treat as probing." },
+  RULE_NOT_APPROVED: { label: "Not approved", check: "Review and approve the operation in the access table." },
   TOKEN_MISSING: { label: "No token", check: "Confirm the client sends its token." },
   TOKEN_INVALID: { label: "Invalid token", check: "Repeats may mean forging or token reuse." },
   SESSION_REVOKED: { label: "Revoked session", check: "See the earlier revoke in Audit." },

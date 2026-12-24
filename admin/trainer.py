@@ -5,6 +5,7 @@ import json
 import time
 
 from common import keys
+from common.reasons import Reason
 from gateway import model as seqmodel
 
 
@@ -37,8 +38,10 @@ def _fit(rows: list[dict], previous: dict) -> tuple[dict, dict]:
         ref = row["session_ref"]
         if not ref:
             continue
-        if row["decision"] != "allow":
-            dropped.add(ref)  # any non-allow event drops the whole session
+        # a would_block only for a missing approval passed every other check (contracts.md section 10)
+        unapproved_only = row["decision"] == "would_block" and row["reasons"] == [Reason.RULE_NOT_APPROVED.value]
+        if row["decision"] != "allow" and not unapproved_only:
+            dropped.add(ref)  # any other non-allow event drops the whole session
             continue
         entry = sessions.setdefault(ref, {"role": row["role"], "rows": []})
         entry["rows"].append((row["ts"], seqmodel.token(row["operation"], row["status"])))
