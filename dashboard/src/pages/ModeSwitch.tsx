@@ -68,8 +68,8 @@ export default function ModeSwitch({ me }: { me: Me }) {
         </label>
       </fieldset>
 
-      {!admin && <p className="muted">{ADMIN_REQUIRED}</p>}
-      {admin && known && !data.all_approved && <p className="muted">Approve every access rule first.</p>}
+      {!admin && <p className="mode-hint">{ADMIN_REQUIRED}</p>}
+      {admin && known && !data.all_approved && <p className="mode-hint">Approve every access rule first.</p>}
       {err && (
         <p className="banner error" role="alert">
           {err}

@@ -1,24 +1,39 @@
-/* Styles for the access table, mode switch, learning badge and audit pages. Colours come from styles.css tokens. */
+/* Page-specific styles for Access table, Mode switch, Learning badge, Blocks, Shares, Audit & API-owner screens.
+   Uses dark NOC tokens from styles.css. */
 
 .page-head {
   display: flex;
-  align-items: baseline;
+  align-items: center;
   justify-content: space-between;
   gap: 16px;
-  margin-bottom: 16px;
+  margin-bottom: 18px;
 }
-
 .page-head h1 {
   margin: 0;
-  font-size: 22px;
+  font-size: 26px;
+  line-height: 1.15;
+}
+
+.section-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 12px;
+}
+.section-head h2 {
+  margin: 0;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
 }
 
 .toolbar {
   display: flex;
   flex-wrap: wrap;
-  align-items: flex-end;
+  align-items: center;
   gap: 12px;
-  margin: 12px 0;
+  margin: 0 0 14px;
 }
 
 .field-inline {
@@ -28,140 +43,198 @@
   font-size: 13px;
 }
 
-.mono {
-  overflow-wrap: anywhere;
-}
+.mono { overflow-wrap: anywhere; }
 
 .check {
   display: inline-flex;
   align-items: center;
-  gap: 4px;
-  min-height: 32px;
-}
-
-.btn-danger {
-  background: var(--block);
-  color: var(--surface);
-  border-color: var(--block);
+  gap: 6px;
+  min-height: 30px;
+  font-size: 13px;
+  cursor: pointer;
+  color: var(--text-secondary);
 }
 
 .status {
   display: inline-flex;
   align-items: center;
-  gap: 4px;
-  padding: 2px 8px;
-  border-radius: 4px;
-  font-size: 13px;
+  gap: 5px;
+  padding: 3px 8px;
+  border-radius: 5px;
+  font-size: 12px;
   font-weight: 500;
   white-space: nowrap;
+  border: 1px solid transparent;
 }
-
-.status-approved {
-  color: var(--allow);
-  background: var(--allow-bg);
-}
-
-.status-needs-approval {
-  color: var(--flag);
-  background: var(--flag-bg);
-}
-
-.status-new {
-  color: var(--would);
-  background: var(--would-bg);
-}
-
-.status-changed {
-  color: var(--text);
-  background: var(--changed-bg);
-}
-
-.status-removed {
-  color: var(--block);
-  background: var(--block-bg);
-}
+.status-approved { color: var(--allow); background: var(--allow-bg); border-color: rgba(52, 211, 153, 0.25); }
+.status-needs-approval { color: var(--flag); background: var(--flag-bg); border-color: rgba(251, 191, 36, 0.28); }
+.status-new { color: var(--would); background: var(--would-bg); border-color: rgba(192, 132, 252, 0.28); }
+.status-changed { color: var(--text); background: var(--changed-bg); border-color: var(--line-strong); }
+.status-removed { color: var(--block); background: var(--block-bg); border-color: rgba(248, 113, 113, 0.3); }
 
 .edit-form {
   margin-top: 16px;
   display: flex;
   flex-direction: column;
   gap: 12px;
+  border-top: 2px solid var(--primary);
 }
-
-.edit-form h3 {
-  margin: 0;
-  font-size: 18px;
-}
+.edit-form h3 { margin: 0; font-size: 16px; color: var(--text); }
 
 .form-group {
   display: flex;
   flex-direction: column;
-  gap: 4px;
+  gap: 6px;
   border: 0;
   padding: 0;
   margin: 0;
 }
-
-.form-group legend,
-.mode-group legend {
+.form-group legend, .mode-group legend {
   font-weight: 500;
   padding: 0;
   margin-bottom: 4px;
 }
+.form-group input[type='number'] { min-height: 36px; max-width: 320px; }
 
-.form-group input[type='number'] {
-  min-height: 32px;
-  max-width: 320px;
-}
-
-/* A floated legend joins the fieldset flex row, so the top bar stays one line high. */
-.mode-group legend {
-  float: left;
-  margin: 0;
-}
-
+/* Sidebar-compact ModeSwitch card */
 .mode-switch {
-  display: inline-flex;
+  display: flex;
   flex-direction: column;
-  gap: 8px;
+  gap: 4px;
+  padding: 10px 12px;
+  border-radius: var(--r-sm);
+  background: var(--surface);
+  border: 1px solid var(--line);
 }
-
 .mode-group {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 12px;
+  gap: 4px 12px;
   border: 0;
   padding: 0;
   margin: 0;
 }
-
-.learning {
-  position: relative;
+.mode-group legend {
+  font-size: 11px;
+  font-family: var(--mono);
+  color: var(--muted);
+  margin: 0 0 2px;
+  width: 100%;
+}
+.mode-switch .check {
+  min-height: 26px;
+  font-size: 12.5px;
+  color: var(--text);
+}
+.mode-hint {
+  margin: 0;
+  font-size: 11px;
+  line-height: 1.3;
+  color: var(--muted);
 }
 
+/* Sidebar LearningBadge + popover panel */
+.learning { position: relative; }
 .learning-badge {
-  min-height: 32px;
+  width: 100%;
+  justify-content: flex-start;
+  min-height: 36px;
+  font-size: 12.5px;
+  font-family: var(--mono);
 }
-
 .learning-panel {
-  position: absolute;
-  right: 0;
-  z-index: 10;
+  position: fixed;
+  left: 256px;
+  bottom: 84px;
+  z-index: 35;
   width: 360px;
+  max-width: calc(100vw - 32px);
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  gap: 10px;
+  background: var(--surface);
+  border: 1px solid var(--line-strong);
+  box-shadow: var(--shadow);
+  animation: rb-dialog-in 180ms var(--ease) both;
 }
 
-.dialog-body {
-  margin: 12px 0;
-}
-
+.dialog-body { margin: 12px 0; color: var(--text-secondary); }
 .dialog-actions {
   display: flex;
   justify-content: flex-end;
   flex-wrap: wrap;
   align-items: center;
   gap: 8px;
+}
+
+.empty-state {
+  padding: 32px 16px;
+  text-align: center;
+  color: var(--muted);
+  font-size: 13px;
+}
+
+/* Form grids & API-owner layouts */
+.form-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 0 16px;
+}
+@media (max-width: 900px) {
+  .form-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+@media (max-width: 600px) {
+  .form-grid { grid-template-columns: 1fr; }
+}
+.form-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 8px;
+}
+.path-id-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-top: 8px;
+}
+.path-id-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  padding: 10px 12px;
+  border-radius: var(--r-sm);
+  background: var(--surface-subtle);
+  border: 1px solid var(--line);
+}
+.path-id-row > .mono { min-width: 140px; font-weight: 500; color: var(--text); }
+.diff-summary {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
+  margin: 8px 0 12px;
+  font-size: 13px;
+  color: var(--text-secondary);
+}
+.diff-list {
+  list-style: none;
+  padding: 0;
+  margin: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.diff-list li { display: flex; align-items: center; gap: 8px; font-size: 13px; }
+.actions-cell { display: flex; flex-wrap: wrap; gap: 6px; }
+.card-section-title { margin: 0 0 12px; font-size: 16px; color: var(--text); }
+
+@media (max-width: 960px) {
+  .learning-panel {
+    position: absolute;
+    left: 0;
+    bottom: auto;
+    top: calc(100% + 6px);
+  }
 }
