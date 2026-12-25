@@ -158,6 +158,9 @@ def _tls(base: Path) -> None:
         sans = [x509.DNSName(n) for n in [svc, *extra, "localhost"]] + [x509.IPAddress(ipaddress.ip_address("127.0.0.1"))]
         leaf(svc, svc, ExtendedKeyUsageOID.SERVER_AUTH, sans, "tls")
     leaf("gateway", "horkos-gateway-client", ExtendedKeyUsageOID.CLIENT_AUTH, None, "client")
+    # Load balancers get their own directory, so Docker never bind-mounts a file init has not written yet (#189)
+    for name in ("tls_cert.pem", "tls_key.pem", "ca_cert.pem"):
+        _write(base / "lb" / name, (base / "gateway" / name).read_bytes(), private=name == "tls_key.pem")
     _own_keys(base)
 
 
@@ -168,6 +171,7 @@ def _own_keys(base: Path) -> None:
     for svc in TLS_SERVERS:
         os.chown(base / svc / "tls_key.pem", KEY_OWNER_UIDS.get(svc, KEY_OWNER_UID), -1)
     os.chown(base / "gateway" / "client_key.pem", KEY_OWNER_UID, -1)
+    os.chown(base / "lb" / "tls_key.pem", KEY_OWNER_UID, -1)  # same owner as the gateway key it copies
 
 
 def main(base: Path) -> None:
