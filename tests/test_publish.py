@@ -236,6 +236,23 @@ async def test_unmapped_path_id_on_a_public_operation_blocks_publish_until_mappe
     assert (await publish(client, owner, version=1, confirm=["GET /lookup/{thing_id}"])).status_code == 200
 
 
+async def test_republishing_the_same_spec_keeps_an_approved_private_row(client, owner, admin, app, redis):
+    await map_demo_ids(client, owner)
+    full = with_public_status(demo())
+    for spec, confirm in ((without_path(full, "/me"), ["GET /status", "removed: GET /me", "removed: PATCH /me"]),
+                                  (full, ["GET /status"])):
+        version = (await upload(client, owner, spec)).json()["version"]  # drop GET /me, then publish it again: it is added
+        r = await publish(client, owner, version=version, confirm=confirm)
+        assert r.status_code == 200, r.text
+    await approve_one(client, admin, "GET /me")  # a normal, private operation, so its drafted sensitivity is not forced
+    version = (await upload(client, owner, full)).json()["version"]
+
+    assert (await publish(client, owner, version=version, confirm=["GET /status"])).status_code == 200
+
+    me = next(i for i in await items(client, admin) if i["operation"] == "GET /me")
+    assert me["change"] == "unchanged" and me["approved"] is True
+
+
 async def test_company_admin_cannot_edit_api_owner_fields(client, admin, app):
     rows = await client.get(P + "/access-rules", headers=admin)
     rule = next(i for i in rows.json()["items"] if not i["public"] and "/admin/" not in i["path"])
@@ -317,11 +334,11 @@ async def test_publish_is_all_or_nothing_across_companies(client, owner, admin, 
     routes_before = await published_routes(redis)
     real_apply, calls = routes_rules._apply, []
 
-    def fail_second_company(c, company, spec, ceilings, sensitive):
+    def fail_second_company(c, company, spec, ceilings):
         calls.append(company)
         if len(calls) == 2:
             raise RuntimeError("disk full")
-        real_apply(c, company, spec, ceilings, sensitive)
+        real_apply(c, company, spec, ceilings)
 
     monkeypatch.setattr(routes_rules, "_apply", fail_second_company)
     with pytest.raises(RuntimeError):

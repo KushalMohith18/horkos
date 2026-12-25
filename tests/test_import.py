@@ -136,6 +136,18 @@ async def test_each_row_writes_only_for_the_company_it_names(client, owner, redi
     assert await redis.hget(keys.owner("order", "ord-new-6"), "owner") == "u-globex-c1"
 
 
+async def test_owner_named_only_by_a_rejected_account_is_refused(client, owner, redis):
+    taken = seed.ownership_import("acme")["accounts"][0]  # its email is already mapped, so this row is rejected
+    claim = {"email": taken["email"], "user_id": "u-acme-ghost", "company": "acme"}
+
+    r = await import_(client, owner, [row("acme", "ord-new-8", "u-acme-ghost")], accounts=[claim])
+
+    assert r.status_code == 200
+    assert sorted(x["reason"] for x in r.json()["rejected"]) == ["already mapped", "owner not known for this company"]
+    assert await redis.exists(keys.owner("order", "ord-new-8")) == 0
+    assert await redis.hget(keys.account(taken["email"]), "user_id") != "u-acme-ghost"
+
+
 async def test_valid_import_is_audited_for_the_company_it_names(client, owner, app):
     r = await import_(client, owner, [row("globex", "ord-new-7", "u-globex-c1")])
 

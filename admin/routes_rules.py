@@ -169,7 +169,7 @@ def _ceiling(c, operation: str) -> Optional[int]:
     return None
 
 
-def _apply(c, company: str, spec: dict, ceilings: dict, sensitive: bool) -> None:
+def _apply(c, company: str, spec: dict, ceilings: dict) -> None:
     """Brings the company's rows to `spec`, drafted with the company's own ID names (the caller set the company).
 
     A route change keeps the company's roles, admin_any_object and rate limit (capped at the new route value) and
@@ -181,9 +181,8 @@ def _apply(c, company: str, spec: dict, ceilings: dict, sensitive: bool) -> None
     for rule in wanted:
         old = existing.get(rule.operation)
         if old is None:
-            draft = rule.model_copy(update={"sensitivity": "sensitive" if sensitive else rule.sensitivity})
             c.execute("INSERT INTO access_rows (company, operation, draft, approved, change) VALUES (%s, %s, %s, NULL, 'added')",
-                      (company, rule.operation, draft.model_dump_json()))
+                      (company, rule.operation, rule.model_dump_json()))
             continue
         prev = Rule.model_validate_json(old[2])
         if _route_part(rule.model_dump()) == _route_part(prev.model_dump()):
@@ -195,8 +194,7 @@ def _apply(c, company: str, spec: dict, ceilings: dict, sensitive: bool) -> None
             fields = {name: getattr(prev, name) for name in COMPANY_FIELDS}
             approved = old[3]
         fields["rate_limit_per_min"] = min(fields["rate_limit_per_min"], ceilings.get(rule.operation, rule.rate_limit_per_min))
-        draft = rule.model_copy(update={**fields, "sensitivity": "sensitive" if sensitive else rule.sensitivity,
-                                        "approved": False})
+        draft = rule.model_copy(update={**fields, "approved": False})
         c.execute("UPDATE access_rows SET draft = %s, approved = %s, change = 'changed' WHERE company = %s AND id = %s",
                   (draft.model_dump_json(), approved, company, old[0]))
     keep = {rule.operation for rule in wanted}
@@ -377,7 +375,7 @@ async def on_startup(app) -> None:
     for company in seed.COMPANIES:
         with store.transaction(company) as c:
             if _prior_spec(c, company) is None:
-                _apply(c, company, demo, {}, sensitive=False)
+                _apply(c, company, demo, {})
                 c.execute("INSERT INTO rules_state (company, version, spec) VALUES (%s, 0, %s)",
                           (company, json.dumps(demo, default=str)))
                 if c.execute("SELECT 1 FROM route_table WHERE id = 1").fetchone() is None:
@@ -464,7 +462,7 @@ async def publish_spec(body: Publish, request: Request, user: User = Depends(req
                     problem = None
                     for company in seed.COMPANIES:
                         db.set_company(c, company)
-                        _apply(c, company, spec, {rule.operation: rule.rate_limit_per_min for rule in rules}, sensitive=True)
+                        _apply(c, company, spec, {rule.operation: rule.rate_limit_per_min for rule in rules})
                         _bump(c, company, json.dumps(spec, default=str))
                         store._append(c, company, user.username, "spec.publish", "specs", f"version {body.version}")
                     _set_routes(c, [rule.model_dump() for rule in rules])
@@ -562,10 +560,21 @@ async def import_ownership(body: OwnershipImport, request: Request, dry_run: boo
     A dry run reports the same result and writes nothing, not even the audit entry."""
     app, store, redis = request.app, request.app.state.store, request.app.state.redis
     known = {c: {acc["user_id"] for acc in seed.ownership_import(c)["accounts"]} for c in seed.COMPANIES}
-    for account in body.accounts:
-        if account.company in known:
-            known[account.company].add(account.user_id)
     rejected, objects, accounts, seen = [], [], [], set()
+    for account in body.accounts:  # first, so an object can only name an owner from an accepted account
+        if account.company not in known:
+            reason = "unknown company"
+        elif account.email.lower() in seen or await redis.exists(keys.account(account.email)):
+            reason = "already mapped"
+        elif not dry_run and not await _claim(redis, keys.account(account.email), account.company, "user_id", account.user_id):
+            reason = "already mapped"
+        else:
+            reason = None
+            seen.add(account.email.lower())
+            accounts.append(account)
+            known[account.company].add(account.user_id)
+        if reason:
+            rejected.append({"row": account.model_dump(), "reason": reason})
     for obj in body.objects:
         if obj.company not in known:
             reason = "unknown company"
@@ -579,24 +588,10 @@ async def import_ownership(body: OwnershipImport, request: Request, dry_run: boo
             objects.append(obj)
         if reason:
             rejected.append({"row": obj.model_dump(), "reason": reason})
-    for account in body.accounts:
-        if account.company not in known:
-            reason = "unknown company"
-        elif account.email.lower() in seen or await redis.exists(keys.account(account.email)):
-            reason = "already mapped"
-        else:
-            reason = None
-            seen.add(account.email.lower())
-            accounts.append(account)
-        if reason:
-            rejected.append({"row": account.model_dump(), "reason": reason})
     if not dry_run:
         for obj in objects:
             if not await _claim(redis, keys.owner(obj.type, obj.id), obj.company, "owner", obj.owner):
                 rejected.append({"row": obj.model_dump(), "reason": "already mapped"})
-        for account in accounts:
-            if not await _claim(redis, keys.account(account.email), account.company, "user_id", account.user_id):
-                rejected.append({"row": account.model_dump(), "reason": "already mapped"})
     done = {c: [0, 0] for c in known}  # objects and accounts written, per company named in the request
     for obj in objects:
         done[obj.company][0] += 1
