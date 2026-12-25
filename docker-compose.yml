@@ -92,7 +92,9 @@ services:
     command: ["nginx", "-g", "daemon off;", "-c", "/deploy/nginx.conf"]
     volumes: ["./deploy/edge:/deploy:ro"]
     ports: ["127.0.0.1:${HORKOS_GATEWAY_PORT:-8080}:8443"]
-    networks: [internal, edge]
+    networks:
+      internal: { ipv4_address: 172.31.250.10 }  # fixed: the load balancers trust this address for the client IP
+      edge: {}
     depends_on: [lb_a, lb_b]
 
   demo_api:
@@ -144,7 +146,7 @@ services:
       migrate: { condition: service_completed_successfully }
 
 networks:
-  internal: { internal: true }
+  internal: { internal: true, ipam: { config: [{ subnet: 172.31.250.0/24 }] } }
   edge: {}
 
 volumes:
