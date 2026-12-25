@@ -7,7 +7,9 @@ Errors are logged without record content and retried. Runs as its own service (w
 import asyncio
 import logging
 
+from admin import notify
 from common import config, keys
+from common.events import Event
 
 log = logging.getLogger("admin.event_writer")
 # Warned once when the stream reaches this length, before the gateway stops accepting decisions at its own limit.
@@ -36,6 +38,13 @@ async def run(redis, store) -> None:
             _, entries = batches[0]
             found = [(entry_id, fields["e"]) for entry_id, fields in entries if "e" in fields]
             store.ingest([e for _, e in found], entries[-1][0], [entry_id for entry_id, _ in found])
+            for _, record in found:  # after the commit: a retried batch is never re-read, so no alert is sent twice
+                try:
+                    event = Event.model_validate_json(record)
+                except ValueError:
+                    continue  # the store already skipped and logged this record
+                if event.company is not None:  # outcomes too: RESPONSE_LEAK is added after the decision; dispatch dedups by id
+                    notify.dispatch(event.company, event)
         except asyncio.CancelledError:
             raise
         except Exception:
