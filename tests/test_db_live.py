@@ -2,6 +2,7 @@
 
 Skipped when the PostgreSQL binaries (initdb, pg_ctl, psql) or a POSIX sh are not on PATH.
 """
+import contextlib
 import os
 import shutil
 import socket
@@ -27,9 +28,8 @@ def run(args, env=None, sql=None):
     return subprocess.run(args, env=env, input=sql, capture_output=True, text=True, timeout=120)
 
 
-@pytest.fixture(scope="module")
-def server(tmp_path_factory):
-    base = tmp_path_factory.mktemp("pg")
+@contextlib.contextmanager
+def throwaway_server(base):
     init_secrets.main(base / "secrets")
     secrets_dir = base / "secrets" / "postgres"
     data = base / "data"
@@ -43,6 +43,9 @@ def server(tmp_path_factory):
     assert done.returncode == 0, done.stderr
     # Elsewhere than Windows the default socket directory may not be writable.
     sockets = "" if os.name == "nt" else f" -c unix_socket_directories={base}"
+    # Clients connect with sslmode=verify-full, so the server must offer TLS with the local certificate.
+    sockets += (f" -c ssl=on -c ssl_cert_file={(secrets_dir / 'tls_cert.pem').as_posix()}"
+                f" -c ssl_key_file={(secrets_dir / 'tls_key.pem').as_posix()}")
     # No pipes: on Windows the server process would inherit them and the call would never return.
     started = subprocess.run([TOOLS["pg_ctl"], "-D", str(data), "-l", str(base / "server.log"), "-w",
                               "-o", f"-p {port} -c listen_addresses=127.0.0.1{sockets}", "start"],
@@ -68,6 +71,12 @@ def server(tmp_path_factory):
         yield psql
     finally:
         run([TOOLS["pg_ctl"], "-D", str(data), "-m", "immediate", "stop"])
+
+
+@pytest.fixture(scope="module")
+def server(tmp_path_factory):
+    with throwaway_server(tmp_path_factory.mktemp("pg")) as psql:
+        yield psql
 
 
 def ok(result):

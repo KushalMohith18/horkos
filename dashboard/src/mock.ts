@@ -42,6 +42,7 @@ function detail(id: string): EventDetail {
     action: "Logged only.",
     call_chain: ["GET /cart", item.operation],
     session_revoked: false,
+    claim: null,
   };
 }
 
@@ -123,6 +124,12 @@ export async function mockApi<T>(method: string, path: string, body?: unknown): 
   if (method === "POST" && route === "/specs") return { added: [], changed: [], removed: [] } as T;
   if (route.startsWith("/learning")) {
     return { status: "not_trained", trained_at: null, data_hash: null, counts: {} } as T;
+  }
+  if (method === "GET" && route === "/blocks") {
+    return {
+      revoked_sessions: [{ session_ref: "sess-ref-1", user_id: "user-2", reason: "NOT_OWNER", since: now - 600, until: now + 3000 }],
+      locked_users: [{ user_id: "user-5", reason: "BURST", since: now - 120, until: now + 900 }],
+    } as T;
   }
   if (method === "GET" && route === "/audit") {
     return { items: [{ ts: now, actor: "mock.admin", action: "login", target: "demo", detail: "" }], next: null } as T;

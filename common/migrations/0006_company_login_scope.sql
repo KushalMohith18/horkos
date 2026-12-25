@@ -44,8 +44,10 @@ BEGIN
   IF v_session_company IS NOT NULL AND p_company IS DISTINCT FROM v_session_company THEN
     RAISE EXCEPTION 'audit company must match the session company';
   END IF;
+  -- The one exception: the API owner login records a publish in each company it changed.
   IF pg_has_role(session_user, 'horkos_admin', 'MEMBER') AND (p_company IS DISTINCT FROM v_session_company
-      OR (p_company IS NULL AND NOT horkos_login_api_owner())) THEN
+      OR (p_company IS NULL AND NOT horkos_login_api_owner()))
+      AND NOT (horkos_login_api_owner() AND p_action = 'spec.publish') THEN
     RAISE EXCEPTION 'audit company must match the session company';
   END IF;
   LOCK TABLE audit_log IN EXCLUSIVE MODE;
@@ -104,3 +106,29 @@ CREATE POLICY company_isolation ON audit_log FOR SELECT TO horkos_admin
 DROP POLICY IF EXISTS owner_scope ON events;
 CREATE POLICY owner_scope ON events FOR SELECT TO horkos_admin
   USING (company = horkos_login_company() OR (company IS NULL AND horkos_login_api_owner()));
+-- Admin store tables (0002_admin_store.sql scoped them by a session setting, which any client can change).
+DROP POLICY IF EXISTS company_isolation ON feedback;
+CREATE POLICY company_isolation ON feedback
+  USING (company = horkos_login_company()) WITH CHECK (company = horkos_login_company());
+DROP POLICY IF EXISTS company_isolation ON company_mode;
+CREATE POLICY company_isolation ON company_mode
+  USING (company = horkos_login_company()) WITH CHECK (company = horkos_login_company());
+DROP POLICY IF EXISTS company_isolation ON rules_state;
+CREATE POLICY company_isolation ON rules_state
+  USING (company = horkos_login_company()) WITH CHECK (company = horkos_login_company());
+DROP POLICY IF EXISTS company_isolation ON access_rows;
+CREATE POLICY company_isolation ON access_rows
+  USING (company = horkos_login_company()) WITH CHECK (company = horkos_login_company());
+DROP POLICY IF EXISTS company_isolation ON id_names;
+CREATE POLICY company_isolation ON id_names
+  USING (company = horkos_login_company()) WITH CHECK (company = horkos_login_company());
+-- Publishing a specification is one transaction over every company, and only the API owner does it (D6). Its login gets
+-- the rows a publish writes (access_rows, rules_state) and reads the ID names. No other table.
+DROP POLICY IF EXISTS publisher ON access_rows;
+CREATE POLICY publisher ON access_rows TO horkos_admin
+  USING (horkos_login_api_owner()) WITH CHECK (horkos_login_api_owner());
+DROP POLICY IF EXISTS publisher ON rules_state;
+CREATE POLICY publisher ON rules_state TO horkos_admin
+  USING (horkos_login_api_owner()) WITH CHECK (horkos_login_api_owner());
+DROP POLICY IF EXISTS publisher ON id_names;
+CREATE POLICY publisher ON id_names FOR SELECT TO horkos_admin USING (horkos_login_api_owner());

@@ -142,6 +142,13 @@ def test_latency_without_a_p99_line_is_not_a_measurement(monkeypatch, capsys):
     assert measure.latency(argparse.Namespace(compose_latency=True)) is None
 
 
+def test_latency_takes_the_worst_route_not_the_first_line(monkeypatch, capsys):
+    out = ("added overhead: p50=1.00 ms p99=5.00 ms (paired, n=2000)\n"
+           "added overhead: p50=2.00 ms p99=25.00 ms (paired, n=2000)\n")
+    monkeypatch.setattr(measure.subprocess, "run", fake_latency_run(out, 0))
+    assert measure.latency(argparse.Namespace(compose_latency=True)) == 25.0
+
+
 def test_latency_over_the_line_fails_the_gate(stub_gate, monkeypatch):
     monkeypatch.setattr(measure, "latency", lambda args: 20.5)
     assert measure.main(COMPOSE) == 1

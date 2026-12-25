@@ -1,13 +1,15 @@
-import { useEffect, useId, useRef, useState, type ChangeEvent } from 'react';
+import { useEffect, useId, useRef, useState } from 'react';
 import { api, ApiError } from '../api';
-import type { AccessItem, AccessList, IconName, Sensitivity, SpecResult } from '../types';
-import { ADMIN_REQUIRED, ConfirmDialog, ConnectionLost, LoadError, Skeleton, isAdminRefusal, messageOf, unknownOutcome, useLoad, writeError, type Me } from './ui';
+import type { AccessItem, AccessList, IconName, Sensitivity } from '../types';
+import { ADMIN_REQUIRED, ConfirmDialog, ConnectionLost, LoadError, Skeleton, isAdminRefusal, unknownOutcome, useLoad, writeError, type Me } from './ui';
 import { Icon } from './Icon';
 
 // Role names follow docs/contracts.md section 10.
 const ROLES: string[] = ['customer', 'admin'];
+interface Resolution {
+  path_ids: { operation: string; name: string }[];
+}
 const SENSITIVITY_LABEL: Record<Sensitivity, string> = { public_read: 'Public read', normal: 'Normal', sensitive: 'Sensitive' };
-const MAX_SPEC_BYTES = 1024 * 1024;
 const CONFLICT = 'Someone else changed this table. Check the latest version, then save again.';
 const ROW_CHANGED = 'Someone else changed this rule. The form now shows the latest values: make your change again.';
 
@@ -60,10 +62,13 @@ export default function AccessTable({ me }: { me: Me }) {
   const { data, error, loading, reload, updatedAt } = useLoad<AccessList>(() =>
     api<AccessList>('GET', '/access-rules'),
   );
+  // Unmapped path IDs block approval of selected non-public rules (docs/design.md section 7).
+  // The API owner has no access table; it maps path IDs on the Specification page (PathIds).
+  const ids = useLoad<Resolution>(() => api<Resolution>('GET', '/identifiers'));
+  const pathIds = ids.data?.path_ids ?? [];
   const [selected, setSelected] = useState<Set<number>>(new Set());
   const [notice, setNotice] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
-  const [diff, setDiff] = useState<SpecResult | null>(null);
   const [busy, setBusy] = useState(false);
   const [editId, setEditId] = useState<number | null>(null);
   const [draft, setDraft] = useState<Draft | null>(null);
@@ -75,6 +80,9 @@ export default function AccessTable({ me }: { me: Me }) {
 
   const items = data?.items ?? [];
   const unapproved = items.filter((r) => !r.approved).length;
+  // The server refuses only selected non-public rules that use an unmapped path ID (same check, by operation).
+  const selectedOps = new Set(items.filter((r) => selected.has(r.id) && !r.public).map((r) => r.operation));
+  const blockedIds = [...new Set(pathIds.filter((p) => selectedOps.has(p.operation)).map((p) => p.name))];
 
   // A new table version may have changed a ticked rule: it must be looked at and ticked again.
   useEffect(() => setSelected(new Set()), [data?.version]);
@@ -115,40 +123,8 @@ export default function AccessTable({ me }: { me: Me }) {
     });
   }
 
-  async function upload(ev: ChangeEvent<HTMLInputElement>) {
-    const file = ev.target.files?.[0];
-    ev.target.value = '';
-    if (!file) return;
-    setNotice(null);
-    setActionError(null);
-    setDiff(null);
-    if (!/\.(json|ya?ml)$/i.test(file.name)) {
-      setActionError('Specification rejected: use a .json, .yaml or .yml file. The current table is unchanged.');
-      return;
-    }
-    if (file.size > MAX_SPEC_BYTES) {
-      setActionError('Specification rejected: the file is larger than 1 MB. The current table is unchanged.');
-      return;
-    }
-    const form = new FormData();
-    form.append('file', file);
-    setBusy(true);
-    try {
-      setDiff(await api<SpecResult>('POST', '/specs', form));
-      setSelected(new Set());
-      reload();
-    } catch (e) {
-      if (unknownOutcome(e)) {
-        setActionError(writeError(e));
-        reload();
-      } else setActionError(`Specification rejected: ${messageOf(e)}. The current table is unchanged.`);
-    } finally {
-      setBusy(false);
-    }
-  }
-
   async function approve() {
-    if (!data || selected.size === 0) return;
+    if (!data || selected.size === 0 || blockedIds.length > 0) return;
     setBusy(true);
     setNotice(null);
     setActionError(null);
@@ -261,26 +237,15 @@ export default function AccessTable({ me }: { me: Me }) {
       </div>
 
       <div className="toolbar">
-        <label className="field-inline">
-          <span>Upload specification (.json, .yaml, max 1 MB)</span>
-          <input
-            type="file"
-            accept=".json,.yaml,.yml,application/json,application/yaml,text/yaml"
-            onChange={upload}
-            disabled={!admin || busy}
-          />
-        </label>
-        <button type="button" className="btn btn-primary" onClick={approve} disabled={!admin || busy || selected.size === 0}>
+        <button type="button" className="btn btn-primary" onClick={approve} disabled={!admin || busy || selected.size === 0 || blockedIds.length > 0}>
           Approve selected ({selected.size})
         </button>
+        {blockedIds.length > 0 && (
+          <span className="muted">Unmapped path IDs in the selection: {blockedIds.join(', ')}. The API owner must map them.</span>
+        )}
         {!admin && <span className="muted">{ADMIN_REQUIRED}</span>}
       </div>
 
-      {diff && (
-        <p className="banner" role="status">
-          Added {diff.added.length}, changed {diff.changed.length}, removed {diff.removed.length}.
-        </p>
-      )}
       {notice && <p className="banner" role="status">{notice}</p>}
       {actionError && <p className="banner error" role="alert">{actionError}</p>}
 
@@ -341,6 +306,7 @@ export default function AccessTable({ me }: { me: Me }) {
                       <span className={`status status-${st.word.toLowerCase().replace(/\s+/g, '-')}`}>
                         <Icon name={st.icon} /> {st.word}
                       </span>
+                      {!r.approved && <div className="muted">Not approved. Refused in block mode.</div>}
                     </td>
                     <td>
                       {/* The server refuses edits to public operations (422). */}

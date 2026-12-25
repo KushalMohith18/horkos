@@ -10,19 +10,63 @@ services:
     volumes: ["./secrets:/secrets"]
     network_mode: none
 
-  postgres:
+  # Two PostgreSQL nodes under Patroni. Either can be primary; Patroni fences the old one and rejoins it as a standby.
+  # Clients list both hosts and take the one that accepts writes (PGHOST, target_session_attrs=read-write).
+  postgres: &pgnode
     <<: *app
-    image: postgres:17-alpine
-    environment: { POSTGRES_DB: horkos, POSTGRES_USER: postgres, POSTGRES_PASSWORD_FILE: /run/horkos/postgres_password }
+    build: { context: ., dockerfile: deploy/postgres/Dockerfile }
+    command: ["sh", "/deploy/postgres/patroni.sh"]
+    environment: { PG_NODE: postgres }
     volumes:
+      - ./deploy/postgres:/deploy/postgres:ro
+      - ./common/schema.sql:/opt/horkos/schema.sql:ro
+      - ./common/pg_init.sh:/opt/horkos/pg_init.sh:ro
       - ./secrets/postgres:/run/horkos:ro
       - postgres_data:/var/lib/postgresql/data
-      - ./common/schema.sql:/docker-entrypoint-initdb.d/10-schema.sql:ro
-      - ./common/pg_init.sh:/docker-entrypoint-initdb.d/20-logins.sh:ro
-    # Healthy only when the server is up and all eight service logins exist (3 service, 2 per company for gateway and admin, 1 API owner) (a failed login setup must not look healthy).
-    healthcheck: { test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U postgres -d horkos && [ \"$$(psql -tA -U postgres -d horkos -c \"SELECT count(*) FROM pg_roles WHERE rolcanlogin AND rolname LIKE 'horkos%'\")\" = 8 ]"], interval: 5s, timeout: 3s, retries: 20 }
-    networks: [internal]
+    # Healthy only when this node answers and all three service logins exist (a failed login setup must not look healthy).
+    healthcheck: { test: ["CMD-SHELL", "su-exec postgres sh /deploy/postgres/healthcheck.sh"], interval: 5s, timeout: 3s, retries: 20 }
+    networks: [internal, pgcluster]
+    depends_on:
+      init: { condition: service_completed_successfully }
+      etcd1: { condition: service_started }
+      etcd2: { condition: service_started }
+      etcd3: { condition: service_started }
+
+  postgres_standby:
+    <<: *pgnode
+    environment: { PG_NODE: postgres_standby }
+    volumes:
+      - ./deploy/postgres:/deploy/postgres:ro
+      - ./common/schema.sql:/opt/horkos/schema.sql:ro
+      - ./common/pg_init.sh:/opt/horkos/pg_init.sh:ro
+      - ./secrets/postgres_standby:/run/horkos:ro
+      - postgres_standby_data:/var/lib/postgresql/data
+
+  # Coordinator: three etcd members (majority 2). Holds the leader key that decides which PostgreSQL node is primary.
+  # Internal network only, nothing published.
+  etcd1:
+    <<: *app
+    image: quay.io/coreos/etcd:v3.5.17
+    command: ["/usr/local/bin/etcd", "--name", "etcd1", "--data-dir", "/etcd-data", "--listen-client-urls", "https://0.0.0.0:2379", "--advertise-client-urls", "https://etcd1:2379", "--listen-peer-urls", "https://0.0.0.0:2380", "--initial-advertise-peer-urls", "https://etcd1:2380", "--initial-cluster", "etcd1=https://etcd1:2380,etcd2=https://etcd2:2380,etcd3=https://etcd3:2380", "--initial-cluster-state", "new", "--initial-cluster-token", "horkos-pg", "--cert-file", "/run/horkos/tls_cert.pem", "--key-file", "/run/horkos/tls_key.pem", "--trusted-ca-file", "/run/horkos/ca_cert.pem", "--client-cert-auth", "--peer-cert-file", "/run/horkos/tls_cert.pem", "--peer-key-file", "/run/horkos/tls_key.pem", "--peer-trusted-ca-file", "/run/horkos/ca_cert.pem", "--peer-client-cert-auth"]
+    volumes: ["etcd1_data:/etcd-data", "./secrets/etcd1:/run/horkos:ro"]
     depends_on: { init: { condition: service_completed_successfully } }
+    networks: [pgcluster]
+
+  etcd2:
+    <<: *app
+    image: quay.io/coreos/etcd:v3.5.17
+    command: ["/usr/local/bin/etcd", "--name", "etcd2", "--data-dir", "/etcd-data", "--listen-client-urls", "https://0.0.0.0:2379", "--advertise-client-urls", "https://etcd2:2379", "--listen-peer-urls", "https://0.0.0.0:2380", "--initial-advertise-peer-urls", "https://etcd2:2380", "--initial-cluster", "etcd1=https://etcd1:2380,etcd2=https://etcd2:2380,etcd3=https://etcd3:2380", "--initial-cluster-state", "new", "--initial-cluster-token", "horkos-pg", "--cert-file", "/run/horkos/tls_cert.pem", "--key-file", "/run/horkos/tls_key.pem", "--trusted-ca-file", "/run/horkos/ca_cert.pem", "--client-cert-auth", "--peer-cert-file", "/run/horkos/tls_cert.pem", "--peer-key-file", "/run/horkos/tls_key.pem", "--peer-trusted-ca-file", "/run/horkos/ca_cert.pem", "--peer-client-cert-auth"]
+    volumes: ["etcd2_data:/etcd-data", "./secrets/etcd2:/run/horkos:ro"]
+    depends_on: { init: { condition: service_completed_successfully } }
+    networks: [pgcluster]
+
+  etcd3:
+    <<: *app
+    image: quay.io/coreos/etcd:v3.5.17
+    command: ["/usr/local/bin/etcd", "--name", "etcd3", "--data-dir", "/etcd-data", "--listen-client-urls", "https://0.0.0.0:2379", "--advertise-client-urls", "https://etcd3:2379", "--listen-peer-urls", "https://0.0.0.0:2380", "--initial-advertise-peer-urls", "https://etcd3:2380", "--initial-cluster", "etcd1=https://etcd1:2380,etcd2=https://etcd2:2380,etcd3=https://etcd3:2380", "--initial-cluster-state", "new", "--initial-cluster-token", "horkos-pg", "--cert-file", "/run/horkos/tls_cert.pem", "--key-file", "/run/horkos/tls_key.pem", "--trusted-ca-file", "/run/horkos/ca_cert.pem", "--client-cert-auth", "--peer-cert-file", "/run/horkos/tls_cert.pem", "--peer-key-file", "/run/horkos/tls_key.pem", "--peer-trusted-ca-file", "/run/horkos/ca_cert.pem", "--peer-client-cert-auth"]
+    volumes: ["etcd3_data:/etcd-data", "./secrets/etcd3:/run/horkos:ro"]
+    depends_on: { init: { condition: service_completed_successfully } }
+    networks: [pgcluster]
 
   # Applies common/migrations to a database that already exists, then exits. schema.sql covers a new one.
   migrate:
@@ -30,22 +74,80 @@ services:
     restart: "no"
     build: { context: ., dockerfile: admin/Dockerfile }
     command: ["python", "-m", "common.migrate"]
+    environment: { PGHOST: "postgres,postgres_standby" }
     volumes: ["./secrets/postgres:/run/horkos:ro"]
     networks: [internal]
-    depends_on: { postgres: { condition: service_started } }  # waits for the server itself in common/migrate.py; health needs the service logins, which this step may create
+    depends_on: { postgres: { condition: service_healthy }, postgres_standby: { condition: service_healthy } }
 
   redis:
     <<: *app
     image: redis:7-alpine
-    command: ["sh", "-c", 'exec redis-server --requirepass "$$(cat /run/horkos/redis_password)" --appendonly yes --appendfsync everysec --maxmemory-policy noeviction']
+    command: ["sh", "-c", 'exec redis-server --requirepass "$$(cat /run/horkos/redis_password)" --masterauth "$$(cat /run/horkos/redis_password)" --replica-announce-ip 198.18.250.2 --port 0 --tls-port 6379 --tls-replication yes --tls-cert-file /run/horkos/tls_cert.pem --tls-key-file /run/horkos/tls_key.pem --tls-ca-cert-file /run/horkos/ca_cert.pem --tls-auth-clients no --appendonly yes --appendfsync everysec --maxmemory-policy noeviction']
     volumes: ["./secrets/redis:/run/horkos:ro", "redis_data:/data"]
-    networks: [internal]
+    networks: { internal: { ipv4_address: 198.18.250.2 } }
     depends_on: { init: { condition: service_completed_successfully } }
+
+  # Copies every write from the primary. Sentinel promotes it when the primary is lost.
+  redis_replica:
+    <<: *app
+    image: redis:7-alpine
+    command: ["sh", "-c", 'exec redis-server --requirepass "$$(cat /run/horkos/redis_password)" --masterauth "$$(cat /run/horkos/redis_password)" --replicaof 198.18.250.2 6379 --replica-announce-ip 198.18.250.3 --port 0 --tls-port 6379 --tls-replication yes --tls-cert-file /run/horkos/tls_cert.pem --tls-key-file /run/horkos/tls_key.pem --tls-ca-cert-file /run/horkos/ca_cert.pem --tls-auth-clients no --appendonly yes --appendfsync everysec --maxmemory-policy noeviction']
+    volumes: ["./secrets/redis:/run/horkos:ro", "redis_replica_data:/data"]
+    networks: { internal: { ipv4_address: 198.18.250.3 } }
+    depends_on: { redis: { condition: service_started } }
+
+  # Three Sentinels (quorum 2) pick the primary. Clients ask them where the primary is; no fixed primary address.
+  sentinel1: &sentinel
+    <<: *app
+    image: redis:7-alpine
+    command: ["sh", "-c", 'cp /deploy/sentinel.conf /tmp/sentinel.conf && { echo "requirepass \"$$(cat /run/horkos/redis_password)\""; echo "sentinel sentinel-pass \"$$(cat /run/horkos/redis_password)\""; echo "sentinel auth-pass horkos-primary \"$$(cat /run/horkos/redis_password)\""; } >> /tmp/sentinel.conf && exec redis-sentinel /tmp/sentinel.conf']
+    volumes: ["./deploy/redis:/deploy:ro", "./secrets/redis:/run/horkos:ro"]
+    networks: { internal: { ipv4_address: 198.18.250.4 } }
+    depends_on: { redis: { condition: service_started } }
+
+  sentinel2:
+    <<: *sentinel
+    networks: { internal: { ipv4_address: 198.18.250.5 } }
+  sentinel3:
+    <<: *sentinel
+    networks: { internal: { ipv4_address: 198.18.250.6 } }
+
+  # Two load balancer instances with the same config. The edge below is the one published entry point.
+  lb_a:
+    <<: *app
+    image: nginx:1.27-alpine
+    command: ["nginx", "-g", "daemon off;", "-c", "/deploy/nginx.conf"]
+    # Only the TLS files, in their own directory: the load balancer holds no HMAC, Redis, PostgreSQL or client keys.
+    volumes: ["./deploy/lb:/deploy:ro", "./secrets/lb:/run/horkos:ro"]
+    networks: [internal]
+    # init must finish first: it writes secrets/lb, and Docker creates an empty directory for a missing bind source
+    depends_on: { gateway: { condition: service_started }, init: { condition: service_completed_successfully } }
+
+  lb_b:
+    <<: *app
+    image: nginx:1.27-alpine
+    command: ["nginx", "-g", "daemon off;", "-c", "/deploy/nginx.conf"]
+    volumes: ["./deploy/lb:/deploy:ro", "./secrets/lb:/run/horkos:ro"]
+    networks: [internal]
+    # init must finish first: it writes secrets/lb, and Docker creates an empty directory for a missing bind source
+    depends_on: { gateway: { condition: service_started }, init: { condition: service_completed_successfully } }
+
+  # The single client entry point: TCP pass-through to lb_a or lb_b, whichever answers.
+  edge:
+    <<: *app
+    image: nginx:1.27-alpine
+    command: ["nginx", "-g", "daemon off;", "-c", "/deploy/nginx.conf"]
+    volumes: ["./deploy/edge:/deploy:ro"]
+    ports: ["127.0.0.1:${HORKOS_GATEWAY_PORT:-8080}:8443"]
+    networks:
+      internal: { ipv4_address: 198.18.250.10 }  # fixed: the load balancers trust this address for the client IP
+      edge: {}
+    depends_on: [lb_a, lb_b]
 
   demo_api:
     <<: *app
     build: { context: ., dockerfile: demo_api/Dockerfile }
-    environment: { PAYMENT_URL: "http://payment_fake:8000", DEMO_TEST_ENDPOINTS: "1" }
+    environment: { PAYMENT_URL: "https://payment_fake:8000", DEMO_TEST_ENDPOINTS: "1" }
     volumes: ["./secrets/demo_api:/run/horkos:ro"]
     networks: [internal]
     depends_on: { init: { condition: service_completed_successfully } }
@@ -53,7 +155,7 @@ services:
   payment_fake:
     <<: *app
     build: { context: ., dockerfile: payment_fake/Dockerfile }
-    environment: { WEBHOOK_URL: "http://gateway:8000/webhooks/payment" }
+    environment: { WEBHOOK_URL: "https://gateway:8000/webhooks/payment" }
     volumes: ["./secrets/payment_fake:/run/horkos:ro"]
     networks: [internal]
     depends_on: { init: { condition: service_completed_successfully } }
@@ -61,26 +163,50 @@ services:
   gateway:
     <<: *app
     build: { context: ., dockerfile: gateway/Dockerfile }
-    environment: { UPSTREAM_URL: "http://demo_api:8000", REDIS_HOST: redis, HORKOS_CHECK_TIMEOUT_MS: "50" }
+    deploy: { replicas: 2 }
+    environment: { UPSTREAM_URL: "https://demo_api:8000", REDIS_SENTINELS: "sentinel1:26379,sentinel2:26379,sentinel3:26379", HORKOS_CHECK_TIMEOUT_MS: "50", HORKOS_TRUSTED_PROXY_HOPS: "1", PGHOST: "postgres,postgres_standby" }
     volumes: ["./secrets/gateway:/run/horkos:ro"]
-    ports: ["127.0.0.1:${HORKOS_GATEWAY_PORT:-8080}:8000"]
-    networks: [internal, edge]
-    depends_on: [redis, demo_api]
+    networks: [internal]
+    depends_on: [sentinel1, sentinel2, sentinel3, demo_api]
 
   admin:
     <<: *app
     build: { context: ., dockerfile: admin/Dockerfile }
-    environment: { REDIS_HOST: redis, HORKOS_DB: /data/horkos.db }
-    volumes: ["./secrets/admin:/run/horkos:ro", "admin_data:/data"]
+    environment: { REDIS_SENTINELS: "sentinel1:26379,sentinel2:26379,sentinel3:26379", PGHOST: "postgres,postgres_standby" }
+    volumes: ["./secrets/admin:/run/horkos:ro"]
     ports: ["127.0.0.1:${HORKOS_DASHBOARD_PORT:-8081}:8000"]
     networks: [internal, edge]
-    depends_on: [redis]
+    depends_on:
+      sentinel1: { condition: service_started }
+      migrate: { condition: service_completed_successfully }
+
+  # Two copies: the one holding the PostgreSQL advisory lock writes; the other waits and takes over when it stops.
+  record_writer:
+    <<: *app
+    build: { context: ., dockerfile: writer/Dockerfile }
+    deploy: { replicas: 2 }
+    environment: { REDIS_SENTINELS: "sentinel1:26379,sentinel2:26379,sentinel3:26379", PGHOST: "postgres,postgres_standby" }
+    volumes: ["./secrets/record_writer:/run/horkos:ro", "writer_data:/data"]
+    # alerts is the only non-internal network, and only record_writer joins it, so the alert webhook can leave the stack.
+    networks: [internal, alerts]
+    depends_on:
+      sentinel1: { condition: service_started }
+      migrate: { condition: service_completed_successfully }
 
 networks:
-  internal: { internal: true }
+  alerts: {}
+  # ip_range keeps Docker's dynamic addresses out of the upper half, so the pinned edge address (.10) cannot be taken first.
+  # Coordinator and PostgreSQL peer traffic only: etcd is reachable from the two PostgreSQL nodes alone.
+  pgcluster: { internal: true }
+  internal: { internal: true, ipam: { config: [{ subnet: 198.18.250.0/24, ip_range: 198.18.250.128/25 }] } }
   edge: {}
 
 volumes:
   postgres_data: {}
+  postgres_standby_data: {}
+  etcd1_data: {}
+  etcd2_data: {}
+  etcd3_data: {}
   redis_data: {}
-  admin_data: {}
+  redis_replica_data: {}
+  writer_data: {}

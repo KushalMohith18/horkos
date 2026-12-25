@@ -26,6 +26,12 @@ def verify_token(authorization: str, public_key: bytes) -> Claims:
     return claims
 
 
+async def record_user(redis, claims: Claims) -> None:
+    """Remembers the company of a user seen with a verified token. Taken from the token only; an existing record is
+    never overwritten, so another company cannot claim the user ID (the admin import checks this record)."""
+    await redis.hsetnx(keys.user(claims.sub), "company", claims.company)
+
+
 async def public_company(ctx: Ctx) -> str | None:
     """Company for login, OTP and webhook requests, from records the gateway itself holds."""
     body = ctx.json if isinstance(ctx.json, dict) else {}

@@ -10,7 +10,7 @@ import shutil
 import pytest
 
 from common import db
-from tests.test_db_live import ADMIN, AUDIT, GATEWAY, WRITER, ok, server  # noqa: F401  (server is a fixture)
+from tests.test_db_live import ADMIN, GATEWAY, denied, ok, server  # noqa: F401  (server is a fixture)
 
 LIVE_TOOLS = all(shutil.which(name) for name in ("initdb", "pg_ctl", "psql", "sh"))
 live = pytest.mark.skipif(not LIVE_TOOLS, reason="needs initdb, pg_ctl, psql and sh on PATH")
@@ -95,3 +95,47 @@ def test_admin_login_cannot_add_an_api_owner_account_by_declaring_the_flag(serve
            "VALUES (NULL, 'a-118-owner', 'api_owner', 'h');")
     result = server(API_OWNER_ON + add, ADMIN)
     assert result.returncode != 0, result.stdout + result.stderr
+
+
+# One row of globex per company table, inserted by the superuser.
+ROWS = {
+    "access_rules": "(company, operation, roles, sensitivity, rate_limit_per_min) VALUES ('globex', 'n118', '{}', 'low', 1)",
+    "object_owners": "VALUES ('demo', 'order', 'n118', 'globex', 'u1')",
+    "share_grants": "(company, type, object_id, grantee, actions, expires_at, reason, created_by) "
+                    "VALUES ('globex', 'order', 'n118', 'u', '{read}', now(), 'r', 'a')",
+    "claims": "(company, kind, reference, state) VALUES ('globex', 'coupon', 'n118', 'claimed')",
+    "events": "(stream_position, event_id, kind, request_id, ts, company, decision) "
+              "VALUES ('n118', 'n118', 'decision', 'r', now(), 'globex', 'allow')",
+    "app_users": "(company, user_id) VALUES ('globex', 'n118')",
+    "revocations": "(company, session_ref, reason, created_by, expires_at) VALUES ('globex', 'n118', 'r', 'a', now())",
+    "locks": "(company, user_id, reason, created_by, expires_at) VALUES ('globex', 'n118', 'r', 'a', now())",
+    "admin_users": "(company, username, role, password_hash) VALUES ('globex', 'n118', 'viewer', 'h')",
+    "feedback": "(company, event_id, verdict, actor) VALUES ('globex', 'n118', 'v', 'a')",
+    "company_mode": "(company, mode) VALUES ('globex', 'block')",
+    "rules_state": "(company, version) VALUES ('globex', 1)",
+    "access_rows": "(company, operation, draft, change) VALUES ('globex', 'n118', '{}', 'added')",
+    "id_names": "(company, name) VALUES ('globex', 'n118')",
+}
+
+
+@live
+@pytest.mark.parametrize("table", ROWS)
+def test_no_company_table_opens_to_a_session_setting(server, table):
+    ok(server(f"INSERT INTO {table} {ROWS[table]} ON CONFLICT DO NOTHING;"))
+    count = f"SELECT count(*) FROM {table} WHERE company = 'globex';"
+    assert ok(server(count, ADMIN, "globex")) != ["0"]  # control: the row is there for its own company
+    assert ok(server(WIDEN + count, ADMIN, "acme")) == ["0"]
+    assert ok(server(WIDEN + API_OWNER_ON + count, ADMIN)) == ["0"]
+
+
+@live
+def test_api_owner_login_writes_the_publish_tables_and_nothing_else(server):
+    ok(server("INSERT INTO rules_state (company, version) VALUES ('globex', 1) ON CONFLICT DO NOTHING;"))
+    ok(server("INSERT INTO company_mode (company, mode) VALUES ('globex', 'block') ON CONFLICT DO NOTHING;"))
+    assert ok(server("SELECT count(*) FROM rules_state WHERE company = 'globex';", ADMIN, api_owner=True)) == ["1"]
+    assert ok(server("SELECT count(*) FROM company_mode;", ADMIN, api_owner=True)) == ["0"]
+    entry = "SELECT append_audit('globex', 'owner', '{}', 't', '{{}}');"
+    ok(server(entry.format("spec.publish"), ADMIN, api_owner=True))
+    denied(server(entry.format("claim.release"), ADMIN, api_owner=True), "session company")
+    denied(server(entry.format("spec.publish"), ADMIN, "acme"), "session company")
+

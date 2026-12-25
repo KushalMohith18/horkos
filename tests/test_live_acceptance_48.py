@@ -34,9 +34,8 @@ def test_log_scan_flags_a_known_secret_value_and_stays_quiet_on_clean_logs():
     assert secret_scan.scan_text("stack-logs", clean, [FAKE_VALUE], logs=True) == []
 
 
-@pytest.mark.xfail(strict=True, reason="latency probes GET /products only; the 20 ms gate also needs a protected route")
 def test_latency_run_reports_a_protected_route(capsys):
-    assert latency.main(["--n", "20", "--rate", "50"]) == 0
+    assert latency.main(["--n", "20", "--rate", "50", "--me-n", "3", "--me-rate", "2"]) == 0
     assert "protected" in capsys.readouterr().out
 
 

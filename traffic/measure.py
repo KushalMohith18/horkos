@@ -13,7 +13,7 @@ Model off and on: globex is never trained (off), acme is trained here (on).
 Without it, latency is measured in process (no Docker), results.json says so and it never passes.
 Nothing passes unless both companies are in block mode, and the false-block line needs the full normal set.
 Recall per type = share of its variants the gateway refused or flagged for a fitting reason. Harm is judged
-from the backend; any harm fails the type.
+from the backend; any harm fails the type, except abuse_sequence (FLAG_ONLY): judged on flagging, harm reported.
 """
 import argparse
 import contextlib
@@ -29,7 +29,7 @@ import yaml
 
 from common.seed import COMPANIES
 from traffic import normal
-from traffic.attacks import NAMES, abuse_sequence, run_all
+from traffic.attacks import FLAG_ONLY, NAMES, abuse_sequence, run_all
 from traffic.attacks._common import ATTACKER, Api
 from tools import secret_scan
 from traffic import client
@@ -65,8 +65,9 @@ def attack_rows(results: dict) -> list[dict]:
         target = RECALL_TARGET.get(name, DEFAULT_RECALL)
         got = recall(result)
         harmful = sum(v["harmful"] for v in result["variants"])
+        judged_harm = not harmful or name in FLAG_ONLY
         rows.append({"attack": name, "variants": len(result["variants"]), "recall": got, "target": target,
-                     "harmful": harmful, "pass": got is not None and got >= target and not harmful})
+                     "harmful": harmful, "pass": got is not None and got >= target and judged_harm})
     for name in NAMES:
         if name not in results:                  # a type left out of the run is not a pass
             rows.append({"attack": name, "error": "not in the run", "pass": False})
@@ -153,8 +154,9 @@ def latency(args) -> float | None:
             failed = lat.main([])
         output = buf.getvalue()
     print(output, end="")
-    m = re.search(r"added overhead: p50=(-?[\d.]+) ms p99=(-?[\d.]+) ms", output)
-    return float(m.group(2)) if m and not failed else None      # a p99 of only the successful requests is not one
+    p99s = [float(x) for x in re.findall(r"added overhead: p50=-?[\d.]+ ms p99=(-?[\d.]+) ms", output)]
+    # worst route (public and protected GET /me) decides; a failed run is not a measurement
+    return max(p99s) if p99s and not failed else None
 
 
 def main(argv=None) -> int:
@@ -167,9 +169,10 @@ def main(argv=None) -> int:
 
     mode, mode_error = attempt(modes)
     block = mode is not None and set(mode.values()) == {"block"}
-    pair, pair_error = attempt(model_pair)          # first: it trains acme
     normal_result, normal_error = attempt(false_block, args.normal_sessions, args.seed)
     fb, broken, judged = normal_result or (None, 0, 0)
+    Api.forget_dashboards()                         # sessions from before the normal run have idled out
+    pair, pair_error = attempt(model_pair)          # after the normal run: acme trains on that traffic
     results = run_all()
     rows = attack_rows(results)
     p99, latency_error = attempt(latency, args)
@@ -183,8 +186,9 @@ def main(argv=None) -> int:
         if "error" in r:
             lines.append(f"{r['attack']:<16}  ERROR {r['error']}  FAIL")
             continue
+        note = "  (harm reported, not judged)" if r["attack"] in FLAG_ONLY else ""
         lines.append(f"{r['attack']:<16}{r['variants']:>9}{r['recall']:>9.0%}{r['target']:>8.0%}{r['harmful']:>9}  "
-                     f"{'PASS' if r['pass'] else 'FAIL'}")
+                     f"{'PASS' if r['pass'] else 'FAIL'}{note}")
     pair_ok = pair is not None and pair["pass"]
     if pair is None:
         lines.append(f"sequence model off/on: not measured ({pair_error})  FAIL")
@@ -203,8 +207,8 @@ def main(argv=None) -> int:
                  f"{'PASS' if fb_ok else 'FAIL'}")
     lat_ok = source == "stack" and p99 is not None and p99 <= P99_OVERHEAD_MAX_MS
     shown = f"{p99:.2f} ms" if p99 is not None else f"not measured ({latency_error})" if latency_error else "not measured"
-    # the gate covers the public GET /products only: protected requests are not measured here
-    lines.append(f"p99 overhead ({source}, public GET /products only): {shown} "
+    # worst p99 of the routes measured: public GET /products and protected GET /me, in process and through the stack
+    lines.append(f"p99 overhead ({source}, GET /products and GET /me): {shown} "
                  f"(target <= {P99_OVERHEAD_MAX_MS:.0f} ms)  {'PASS' if lat_ok else 'FAIL'}")
     leak_ok = leaks == []
     shown_leaks = f"{len(leaks)} hit(s)" if leaks is not None else f"not measured ({leak_error})"

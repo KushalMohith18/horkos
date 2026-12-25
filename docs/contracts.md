@@ -6,7 +6,7 @@ Frozen interfaces. Change only by agreement, in its own commit. Python sources o
 | Service | In compose | Published | Holds |
 |---|---|---|---|
 | gateway | gateway:8000 | 127.0.0.1:8080 | JWT public key, gateway HMAC, webhook HMAC, signals HMAC |
-| admin + dashboard | admin:8000 | 127.0.0.1:8081 | dashboard users, SQLite |
+| admin + dashboard | admin:8000 | 127.0.0.1:8081 | dashboard users, PostgreSQL |
 | demo_api | demo_api:8000 | none | JWT private key, gateway HMAC |
 | payment_fake | payment_fake:8000 | none | webhook HMAC |
 | redis | redis:6379 | none | password, AOF, noeviction |
@@ -21,7 +21,7 @@ Host ports can be overridden with `HORKOS_GATEWAY_PORT` and `HORKOS_DASHBOARD_PO
 | UPSTREAM_URL | http://demo_api:8000 | gateway |
 | HORKOS_CHECK_TIMEOUT_MS | 50 | gateway |
 | HORKOS_TRUSTED_PROXY_HOPS | 0 (proxies in front; each must append to X-Forwarded-For) | gateway |
-| HORKOS_DB | /data/horkos.db | admin |
+| PGHOST / PGPORT / PGDATABASE | postgres / 5432 / horkos | admin, migrate |
 | DASHBOARD_DIR | dashboard/dist | admin |
 | PAYMENT_URL | http://payment_fake:8000 | demo_api |
 | DEMO_TEST_ENDPOINTS | 0 (compose: 1) | demo_api |
@@ -29,6 +29,7 @@ Host ports can be overridden with `HORKOS_GATEWAY_PORT` and `HORKOS_DASHBOARD_PO
 
 Secret files are generated once into `./secrets/<service>/` (gitignored). Host scripts read `secrets/client/`:
 `demo_users.json` ({email: password}), `test_key`, `dashboard_users.json` ([{username, company, role, password}]).
+`alert_hmac` (generated, record_writer only) signs alert webhooks: `X-Horkos-Alert-Timestamp` and `X-Horkos-Alert-Signature` = hex HMAC-SHA256(alert_hmac, ts + "." + body). `secrets/record_writer/alert_destinations` is written by the operator, never generated: JSON {company: https URL}; a missing or bad file turns alerts off. Only `record_writer` joins the non-internal `alerts` network, so it is the only service that can reach these URLs; `edge` and the internal services stay off it. Alert body: event_id, ts, severity, decision, reasons, operation, status only.
 
 ## 3. Seed data (`common/seed.py`)
 - Companies: `acme`, `globex`. Per company: customers `c1`, `c2`; admins `a1`, `a2`.
@@ -116,6 +117,7 @@ SEQUENCE_UNUSUAL, SEQUENCE_LOOP, CHECK_FAILED, DEVICE_CHANGED.
 | h:api:demo:routes, routes_version | route table from the specification (public and flow are fixed here) |
 | h:api:demo:own:{type}:{id} | hash company, owner |
 | h:api:demo:acct:{email digest} | hash company, user_id |
+| h:api:demo:user:{user_id} | hash company: the company of a user seen with a verified token (gateway; first write wins) |
 | h:api:demo:chal:{challenge_id} | account digest, 10 min |
 | h:api:demo:pay_company:{payment_id} | company |
 | h:api:demo:otp:{account,challenge,ip,resend,login}:{digest} | counters |
@@ -191,23 +193,34 @@ no session is 401. Times are unix seconds. Errors: {error}.
 | POST /auth/logout; GET /auth/me | 204; same body as verify |
 | GET /summary?minutes=60 | {mode (alert, block, or null when none is published), learning, totals:{allow,flag,would_block,block,revoke}, open_incidents} |
 | GET /timeline?minutes=60&bucket=10 | {buckets:[{ts,allow,flag,would_block,block,revoke}]} |
-| GET /events?decision=&user=&before=&limit=50 | {items:[{id,ts,user_id,role,operation,decision,reasons,status,count}], next}; `next` is an opaque string, pass it back as `before` |
-| GET /events/{id} | event record + {messages:[text], action, call_chain:[op], session_revoked} |
+| GET /events?decision=&user=&before=&limit=50 | {items:[{id,ts,user_id,role,operation,decision,reasons,status,count,severity}], next}; `next` is an opaque string, pass it back as `before`; severity is high, medium or low, derived from decision and reasons (admin/severity.py) |
+| GET /events/{id} | event record + {severity, messages:[text], action, call_chain:[op], session_revoked} |
 | POST /events/{id}/feedback | {verdict:"false_positive"/"confirmed"} -> 204 (admin) |
+| GET /discovery | {suggestions:[{operation,evidence:[{source,...}]}], graph}: drafted rules and the relationship graph of the caller's company only (any signed-in company user); reads only, nothing changes |
+| POST /discovery/scan | multipart `file` (JSON scan, max 1 MB, Content-Length required) -> same shape as GET /discovery; company admin with step-up; the scan is not stored, no rule changes, audited as discovery.scan |
+| GET /blocks | {revoked_sessions:[{session_ref,user_id,reason,since,until}], locked_users:[{user_id,reason,since,until}]}: the company's unlifted, unexpired revocations and locks (viewer and admin; API owner denied) |
+| POST /claims/{id}/release | {reason} -> 204: company admin with step-up, audited as claim.release in the same commit as the change; claimed -> released only. Unknown or foreign id is 404; settled (final) or already released is 409. Limit: release only a stuck attempt (backend outcome unknown or 5xx), and only after checking the backend. An early release lets a second request take the claim; the first request's settle then matches nothing, so a successful use can stay reusable |
 | POST /sessions/{session_ref}/revoke, /unblock; POST /users/{user_id}/unblock | {reason} -> 204 (admin) |
-| POST /specs | multipart `file` (max 1 MB, local $ref only, string keys, no YAML aliases) -> {added:[],changed:[],removed:[]} when it matches the published routes (admin). Any route change -> 403, audited as spec.upload.refused; the route table is shared, so only the API owner may change it (D6). A repeated path parameter -> 422. No Content-Length or a chunked body -> 411; a declared body over 1 MB + 64 KB -> 413 |
+| POST /specs | API owner with a fresh code only (company admins get 403, audited as auth.role_refused). Multipart `file` (max 1 MB, local $ref only, string keys, no YAML aliases) -> 200 {added:[],changed:[],removed:[],version:int}. Stores the draft in `route_table.draft_spec` and bumps `draft_version`; no gateway key, company row or rule changes. Route fields are compared with the published routes. A repeated path parameter -> 422. No Content-Length or a chunked body -> 411; a declared body over 1 MB + 64 KB -> 413 |
+| POST /specs/publish | API owner with a fresh code only (company admin 403, audited). {version:int, confirm:[string]} -> 200 {published:true,version}. Applies the draft to every company in one database transaction, then sends it to the gateway; audited spec.publish per company. Refusals change nothing and are audited as spec.publish.refused in the service log: 409 when there is no draft or `version` is not the draft's (so a second publish of the same draft is 409); 422 when `confirm` misses a line of the computed list, or a public path ID has no mapping (`map these public path IDs...`). The computed list: each newly public operation (new, or private to public) as its operation string; `removed: <operation>` for each removed operation and for each surviving operation that loses or retypes a record check, in the published routes or in what a company enforces (its approved row, else its draft). A failure after the commit returns 503 and the next sweep sends the state again |
 | GET /access-rules | {version, items:[row + {id:int, change}]} |
 | PATCH /access-rules/{id} | {version, roles?, admin_any_object?, rate_limit_per_min?} -> row; company admin only, audited; 422 for any other field or a rate limit above the route value; 409 if stale |
 | POST /access-rules/approve | {version, ids:[int]} -> {applied:bool}; 422, audited, nothing applied, while a non-public row has a path ID with no ownership check and no unowned mark |
-| GET /identifiers | {path_ids:[{operation,name}], fields:[{operation,location,name}], names:[{name,type}]}: path IDs still unmapped, unmatched query and body `*_id` fields, the company's mappings (type null = unowned) |
-| PUT /identifiers/{name} | exactly one of {type} or {unowned:true} -> {name,type}; company admin with step-up until the API owner role exists, audited as identifier.map; built-in ID names are 422. Changed rows need approval again. Owners of an added type come only from the API owner import, so until then its records are refused (UNKNOWN_OWNER) |
-| POST /ownership/import | {objects:[{type,id,owner}], accounts:[{email,user_id}]}: company admins get 403, audited as ownership.import.refused, nothing written (D9: an unregistered ID cannot be claimed by a company). Demo owners are seeded at admin startup from common/seed. The API owner role will take this over |
+| GET /identifiers?company= | {path_ids:[{operation,name}], fields:[{operation,location,name}], names:[{name,type}]}: path IDs still unmapped, unmatched query and body `*_id` fields, the company's mappings (type null = unowned). Company admins and viewers read their own company (the query is ignored). API owner: `company` required (known company, else 422) with a fresh code (403 without); audited as identifier.read in that company's log, counts and names not included. For the API owner, path IDs and fields are read from the pending draft when one exists (the names publish refuses), else from the published specification |
+| PUT /identifiers/{name} | {company, type} or {company, unowned:true}, exactly one of type or unowned; company is required, a known company name (else 422) and only accepted here -> {name,type}. API owner with a fresh code (company admins get 403). Its rows, log and publish use that company; audited as identifier.map with the API owner as actor; built-in ID names are 422. Changed rows need approval again. Owners of an added type come only from the API owner import, so until then its records are refused (UNKNOWN_OWNER) |
+| GET /accounts | API owner with a fresh code (step-up) -> {items:[{username,company,role,disabled}]}. Company admins and viewers get 403 |
+| POST /accounts | {username, company (null for api_owner), role: admin\|viewer\|api_owner} -> 201 {username,company,role,setup_code}, shown once. The setup code is also the first password, which must be changed at once. 409 if the name is taken. Audited as account.created |
+| PATCH /accounts/{username} | {role} -> {username,company,role}. API owner with a fresh code. Nobody changes their own role (403). Ends the account's sessions. Audited as account.role_changed |
+| POST /accounts/{username}/disable | API owner with a fresh code -> 204. Ends the account's sessions; sign-in then fails with the usual 401. Nobody disables their own account (403). Audited as account.disabled |
+| POST /accounts/{username}/reset | API owner with a fresh code -> 200 {username,setup_code}, setup code shown once. The setup code is also the temporary password: the old password stops working at once, the account must change the password with the setup code, then enrol a new second factor. Ends the account's sessions. Audited as account.reset |
+| POST /ownership/import?dry_run=1 | {objects:[{type,id,owner,company}], accounts:[{email,user_id,company}]} -> 200 {imported:int, rejected:[{row,reason}]}. API owner with a fresh code only (company admins 403, audited as auth.role_refused, nothing written). Each row names its own company. A row is rejected for an unknown company, an owner not known for that company (seeded, in this import's accounts, or recorded from a verified token), a record or email that already has a mapping, or a repeat in the same request. Existing mappings are never overwritten. dry_run=1 reports the same result and writes nothing, including Redis and the audit log. Otherwise each company named gets one audit entry, ownership.import, with counts only (no emails). Dashboard import files: CSV, UTF-8, comma-separated, LF or CRLF, max 1 MB, one header row, no quoted fields (a file with a quote character is refused in the dashboard). Users file header `email,user_id,company`; owners file header `type,id,owner,company`; extra columns are ignored and column order is free; blank lines are skipped; every data row needs the same number of values as the header; each file needs at least one data row |
 | GET /shares | {items:[{id,type,record_id,user_id,level,expires_at}]} live explicit grants of the company (company admin) |
 | POST /shares | {type,id,email (same company),level: read/update,reason (required, 200 max),expires_at (unix seconds, required, future)} -> 201 {id,type,record_id,user_id,level,expires_at}; type must be `order` (the only type with an end-to-end grant route; others 422, audited as share.create.refused, nothing written); a record or grantee of another company is 404; writes the gateway grant key (section 8); company admin with step-up, audited as share.create before it takes effect |
 | DELETE /shares/{id} | -> 204; removes the grant key, so the next request is refused; company admin with step-up, audited as share.withdraw; another company's id is 404 |
 | GET /learning; POST /learning/train | {status:"not_trained"/"training"/"ready", trained_at, data_hash, counts} |
 | GET /settings; PUT /settings/mode | {mode (alert, block, or null when none is published), all_approved}; {mode} -> same; block with unapproved rows is 409 |
 | PUT /settings/signals | {device_signals: bool, signals_retention_days: int 1..90} -> 200 {device_signals, signals_retention_days}; company admin with step-up, audited as settings.signals before it takes effect; out of range is 422 |
+| GET /insights?minutes=1440 (1..10080) | {window_minutes, operations:[{operation,refused}] (refused = block + revoke, ranked), latency:{count,p50_ms,p95_ms} (nulls without outcome latency), false_positives (events whose latest feedback verdict is false_positive), before_after:{before:{mode:"alert",refused,label}\|null, after:{mode:"block",refused,label}\|null}}. Any company user; company from the session only; stored events and feedback only |
 | GET /audit?before=&limit=50 | {items:[{ts,actor,action,target,detail}], next} |
 | GET /rate-limits/missing | {items:[operation]} (later) |
 
@@ -235,7 +248,8 @@ The app is called only on a forward. Identity comes only from the verified beare
 | Duplicate request header | 400 `{"error":"duplicate header"}` | decision, status 400, BAD_REQUEST, mode block |
 | Path with `%`, `\`, `//`, `/./`, `/../` (decoded path) | 400 `{"error":"bad path"}` | decision, status 400, BAD_REQUEST, mode block |
 | `#` in the raw query | 400 `{"error":"bad query"}` | decision, status 400, BAD_REQUEST, mode block |
-| Gateway or app raises | 503 `{"error":"unavailable"}` | decision, status 503, CHECK_FAILED, mode block |
+| App raises before its response starts | upstream 500 with no detail (the gateway's after-checks run on it) | gateway decision and outcome |
+| App raises after its response started, or gateway raises (no answer) | 503 `{"error":"unavailable"}` | decision, status 503, CHECK_FAILED, mode block |
 | websocket | close code 1008, nothing forwarded | none |
 | Other ASGI scope types | RuntimeError (fail closed) | none |
 
@@ -243,3 +257,34 @@ Every JSON body carries `request_id`, which is also returned in `x-request-id`. 
 from the gateway: `content-type`, `x-request-id`. The app receives only the gateway's forward allow-list
 (`gateway/app.py` FORWARD_HEADERS), so it does not see other request headers.
 Limits: request body buffered up to 64 KB; the app must not be reachable except through this middleware.
+
+## 14. Envoy ext_authz adapter (`integrations/envoy_ext_authz.py`, issue #60)
+Second gateway: Envoy with `ext_authz` over HTTP (`http_service`). Import: `from integrations.envoy_ext_authz import create_app`;
+`create_app(redis=..., public_key=..., hmac_key=...)` returns an ASGI app. It wraps `integrations.asgi.Gate` (section 13), so the
+same gateway checks run in process. The stub upstream answers 200 with an empty body.
+Envoy sends the method, path and headers of each client request. Envoy allows the request only on a 200; any other status is
+returned to the client with the gateway's JSON body.
+
+| Case | Result to Envoy | Event |
+|---|---|---|
+| Gateway allows | 200, empty body | gateway decision and outcome |
+| Gateway verdict (401, 403, 429, 503, 400) | gateway's status and JSON body | gateway decision |
+| Body over 64 KB, duplicate header, bad path, `#` in the query | 413 or 400 with the section 13 body | decision, mode block |
+| Gateway or adapter raises, or times out | 503 `{"error":"unavailable"}` | decision, CHECK_FAILED |
+| Websocket or other non-HTTP scope | close 1008 or RuntimeError (as section 13) | none |
+| Any method other than GET, HEAD or OPTIONS (POST, PUT, PATCH, DELETE, ...); any request with a nonzero `content-length` or a `transfer-encoding` header | 403 `{"error":"request method or body not allowed on this path"}` | decision, status 403, BAD_REQUEST, mode block; gateway not run |
+| Route with a response object ref (`location: response`), any caller including the owner | 403 (RESPONSE_LEAK) | gateway decision |
+
+This path serves GET, HEAD and OPTIONS only. The refusal runs before the gateway, so a body can never be forwarded after a 200.
+The body-header check is a backstop, not a guarantee: the adapter cannot see the client's body length, GET included.
+Routes with body object refs or body-based checks must not be exposed through this adapter.
+Identity comes only from the verified bearer token. Client identity and tenant headers are never trusted.
+Envoy must set `failure_mode_allow: false` (the default), so an unreachable adapter denies.
+Envoy must not send request bodies (`with_request_body` unset). Body-based checks (OTP, payment signature, coupon, body
+object refs) cannot judge a body on this path, so they must stay on the Gate path (section 13).
+Response object refs fail closed here: the stub upstream answers an empty 200, which the response check cannot verify, so
+the owner is refused too. Routes with response object refs are not served by this adapter.
+Response checks cannot run on this path: there is no upstream response to judge, so after-checks see an empty 200.
+Truncated bodies: the Gate reads up to 64 KB (section 13). A larger body answers 413 before the gateway runs; the gateway
+never judges or forwards a truncated body.
+Only `content-type` and `x-request-id` are returned to Envoy. The adapter must not be reachable except from Envoy.

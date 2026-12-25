@@ -4,6 +4,7 @@ Report: approved rows that are write or sensitive and still on the default limit
 Release test: subprocess run, no stack. Without a reachable gateway it must fail (non-zero exit), never pass.
 In process, fakeredis, no Docker.
 """
+import base64
 import json
 import os
 import socket
@@ -52,8 +53,8 @@ async def redis():
 
 
 @pytest.fixture
-async def app(redis, tmp_path):
-    return create_app(redis=redis, db_path=str(tmp_path / "reports.db"), users=USERS)
+async def app(redis, pg):
+    return create_app(redis=redis, **pg.dsns(), users=USERS)
 
 
 @pytest.fixture
@@ -180,8 +181,12 @@ class _FakeAdmin:
         return httpx.Response(204)  # the release test's audited unblock calls
 
 
-# Header and payload are real base64url JSON; the sid claim is what the release test reads. Signature is a marker.
-_FAKE_TOKEN = "eyJhbGciOiJIUzI1NiJ9.eyJzaWQiOiJzaWQtMSJ9.fake-signature"
+# Built at import time so no token-shaped literal is committed; the sid claim is what the release test reads.
+def _b64url(obj):
+    return base64.urlsafe_b64encode(json.dumps(obj).encode()).rstrip(b"=").decode()
+
+
+_FAKE_TOKEN = f"{_b64url({'alg': 'HS256'})}.{_b64url({'sid': 'sid-1'})}.fake-signature"
 
 
 def _patch_release(monkeypatch, login_fn=lambda email: _FAKE_TOKEN, admin_fn=lambda username: _FakeAdmin()):

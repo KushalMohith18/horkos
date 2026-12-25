@@ -1,4 +1,5 @@
 """PostgreSQL helpers. Cursors are plain DB-API (placeholders are %s); only connect() needs the driver."""
+import re
 from pathlib import Path
 
 from common import config
@@ -17,7 +18,11 @@ COMPANY_ROLES = (GATEWAY_ROLE, ADMIN_ROLE)  # the record writer is one trusted l
 
 def login_name(role: str, company: str | None = None) -> str:
     """The login for a service role. Gateway and admin get one login per company, so the database scopes the session."""
-    return f"{role}_{company}" if company is not None and role in COMPANY_ROLES else role
+    if company is None or role not in COMPANY_ROLES:
+        return role
+    if not re.fullmatch(r"[a-z0-9_-]{1,64}", company):  # it becomes part of a role name and a secret file name
+        raise ValueError("unusable company name")
+    return f"{role}_{company}"
 
 
 def password_file(login: str) -> str:
@@ -31,7 +36,8 @@ def connect(role: str, company: str | None = None):
     login = login_name(role, company)
     return psycopg.connect(host=config.env("PGHOST", "postgres"), port=int(config.env("PGPORT", "5432")),
                            dbname=config.env("PGDATABASE", "horkos"), user=login,
-                           password=config.secret(password_file(login)).decode(), connect_timeout=5)
+                           password=config.secret(password_file(login)).decode(), connect_timeout=5, target_session_attrs="read-write",
+                           sslmode="verify-full", sslrootcert=config.ca_file())
 
 
 def schema_sql() -> str:

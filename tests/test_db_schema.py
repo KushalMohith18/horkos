@@ -14,10 +14,12 @@ import yaml
 from common import db, init_secrets, migrate
 
 SQL = db.schema_sql()
-COMPANY_TABLES = ["access_rules", "object_owners", "share_grants", "claims", "events", "app_users", "revocations", "locks"]
+COMPANY_TABLES = ["access_rules", "object_owners", "share_grants", "claims", "events", "app_users", "revocations", "locks",
+                  "feedback", "company_mode", "rules_state", "access_rows", "id_names"]
 # admin_users has its own policy (company IS NULL for the API owner); tests/test_db_live.py covers it.
 TABLES = ["api_specs", "access_rules", "object_owners", "share_grants", "claims", "events", "audit_log", "admin_users",
-          "app_users", "revocations", "locks", "db_logins"]
+          "app_users", "revocations", "locks", "db_logins", "consumer", "accounts", "feedback", "company_mode", "rules_state",
+          "access_rows", "route_table", "id_names"]
 
 
 def grants_for(role):
@@ -79,7 +81,7 @@ def test_no_public_rights():
 def test_no_company_column_accepts_an_empty_string():
     # An empty company would read as "no company" to unscoped sessions, so every company column refuses it.
     columns = re.findall(r"^  company text[^\n]*,$", SQL, re.M)
-    assert len(columns) == 11
+    assert len(columns) == 16
     assert all("CHECK (company <> '')" in column for column in columns)
 
 
@@ -102,6 +104,13 @@ def test_revoked_share_grants_cannot_be_revived():
 
 def test_audit_function_refuses_another_company_than_the_session():
     assert "p_company IS DISTINCT FROM v_session_company" in SQL
+
+
+def test_admin_store_tables_go_only_to_the_role_that_uses_them():
+    admin_tables = {"accounts", "feedback", "company_mode", "rules_state", "access_rows", "route_table", "id_names"}
+    assert not admin_tables & {obj for role in ("horkos_gateway", "horkos_record_writer") for _, obj in grants_for(role)}
+    assert "consumer" not in {obj for role in ("horkos_gateway", "horkos_admin") for _, obj in grants_for(role)}
+    assert "consumer" in {obj for _, obj in grants_for("horkos_record_writer")}
 
 
 def test_no_secrets_in_schema():
@@ -163,8 +172,8 @@ def test_compose_runs_migrations_once_after_postgres_starts():
     compose = yaml.safe_load((migrate.MIGRATIONS.parents[1] / "docker-compose.yml").read_text(encoding="utf-8"))
     service = compose["services"]["migrate"]
     assert service["command"] == ["python", "-m", "common.migrate"] and service["restart"] == "no"
-    # Not healthy: the health check needs the service logins, which the migrate step creates on an existing database.
-    assert service["depends_on"] == {"postgres": {"condition": "service_started"}} and "ports" not in service
+    healthy = {"condition": "service_healthy"}
+    assert service["depends_on"] == {"postgres": healthy, "postgres_standby": healthy} and "ports" not in service
 
 
 def test_company_less_rows_need_an_api_owner_session():
@@ -177,8 +186,35 @@ def test_company_comes_from_the_login_not_a_session_setting():
 
 
 def test_compose_healthcheck_requires_all_service_logins():
-    compose = (Path(__file__).resolve().parents[1] / "docker-compose.yml").read_text(encoding="utf-8")
-    assert "rolcanlogin" in compose and "= 8 ]" in compose
+    root = Path(__file__).resolve().parents[1]
+    compose = (root / "docker-compose.yml").read_text(encoding="utf-8")
+    script = (root / "deploy" / "postgres" / "healthcheck.sh").read_text(encoding="utf-8")
+    assert "/deploy/postgres/healthcheck.sh" in compose
+    assert "rolcanlogin" in script and "= 3 ]" in script
+    for role in ("horkos_gateway", "horkos_record_writer", "horkos_admin"):
+        assert role in script
+
+
+REBUILD_SQL = Path(__file__).resolve().parents[1] / "gateway" / "rebuild.py"
+MIGRATION = Path(__file__).resolve().parents[1] / "common" / "migrations" / "0002_gateway_read_durable_state.sql"
+
+
+def test_gateway_grants_cover_every_table_rebuild_touches():
+    # Proves: every table gateway/rebuild.py reads or writes has the grant the gateway role needs (#32 blocker:
+    # without SELECT on revocations and locks the rebuild fails and every company stays at 503).
+    src = REBUILD_SQL.read_text(encoding="utf-8")
+    needed = ({("SELECT", t) for t in re.findall(r'FROM (\w+)(?= WHERE| ")', src)}
+              | {("INSERT", t) for t in re.findall(r"INSERT INTO (\w+)", src)}
+              | {("UPDATE", t) for t in re.findall(r"UPDATE (\w+) SET", src)}
+              | {("SELECT", "claims")})          # RETURNING id and ON CONFLICT read the claims row
+    granted = {(privs.split()[0], obj) for privs, obj in grants_for("horkos_gateway")}
+    assert needed - granted == set()
+
+
+def test_migration_grants_gateway_read_on_durable_state_for_existing_databases():
+    text = MIGRATION.read_text(encoding="utf-8")
+    assert "GRANT SELECT ON revocations TO horkos_gateway;" in text
+    assert "GRANT SELECT ON locks TO horkos_gateway;" in text
 
 
 def test_provision_logins_silences_the_log_before_the_first_password_statement(tmp_path):

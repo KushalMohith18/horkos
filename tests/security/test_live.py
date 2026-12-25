@@ -8,6 +8,7 @@ import asyncio
 import json
 import os
 import re
+import ssl
 import subprocess
 import sys
 import time
@@ -17,23 +18,26 @@ from pathlib import Path
 import httpx
 import pytest
 
+from traffic.client import gateway_url
+
 REPO = Path(__file__).resolve().parents[2]
-GATEWAY = f"http://127.0.0.1:{os.environ.get('HORKOS_GATEWAY_PORT', '8080')}"
+GATEWAY = gateway_url()  # HORKOS_SCHEME decides http or https, as for every other script
+CA_FILE = REPO / "secrets" / "ca" / "ca_cert.pem"
+# Verification stays on: https is checked against the stack CA, never switched off.
+VERIFY = ssl.create_default_context(cafile=str(CA_FILE)) if CA_FILE.exists() else True
 pytestmark = pytest.mark.live
 
 
 async def test_path_tricks_refused_on_live_gateway():
-    async with httpx.AsyncClient(base_url=GATEWAY, timeout=10) as c:
+    async with httpx.AsyncClient(base_url=GATEWAY, verify=VERIFY, timeout=10) as c:
         for path in ("/products%2fp-1", "/products/%2e%2e/admin", "/products/p-1%5c..%5cadmin"):
             assert (await c.get(path)).status_code == 403, path
 
 
 async def test_spoofed_headers_do_not_change_a_tenant_scoped_read():
     # A public read would pass even if a tenant header were honoured, so compare a logged-in, company-scoped read.
-    from traffic.holdout.run import Env
-    token, status = Env().login("c1@acme.test")
-    assert token, f"login failed with {status}"
-    async with httpx.AsyncClient(base_url=GATEWAY, timeout=10, headers={"Authorization": f"Bearer {token}"}) as c:
+    _, token = sign_in("c1@acme.test")
+    async with httpx.AsyncClient(base_url=GATEWAY, verify=VERIFY, timeout=10, headers={"Authorization": f"Bearer {token}"}) as c:
         plain = await c.get("/orders")
         spoofed = await c.get("/orders", headers={"X-Tenant-Id": "globex", "X-Company": "globex",
                                                   "X-Horkos-Signature": "forged"})
@@ -43,23 +47,25 @@ async def test_spoofed_headers_do_not_change_a_tenant_scoped_read():
 
 
 async def test_script_text_in_path_refused_on_live_gateway():
-    async with httpx.AsyncClient(base_url=GATEWAY, timeout=10) as c:
+    async with httpx.AsyncClient(base_url=GATEWAY, verify=VERIFY, timeout=10) as c:
         assert (await c.get("/products/%3Cscript%3Ealert(1)%3C%2Fscript%3E")).status_code == 403
 
 
 async def test_other_company_order_refused_on_live_gateway():
-    from traffic.holdout.run import Env
-    token, status = Env().login("c1@acme.test")
-    assert token, f"login failed with {status}"
-    async with httpx.AsyncClient(base_url=GATEWAY, timeout=10, headers={"Authorization": f"Bearer {token}"}) as c:
+    _, token = sign_in("c1@acme.test")
+    async with httpx.AsyncClient(base_url=GATEWAY, verify=VERIFY, timeout=10, headers={"Authorization": f"Bearer {token}"}) as c:
         # Control: the same session reads its own order, so the refusal is not a missing route or a dead login.
         assert (await c.get("/orders/ord-1001")).status_code == 200
         assert (await c.get("/orders/ord-1005")).status_code == 403
 
 
 def sign_in(email: str):
-    """(Env, token) for a seeded demo account."""
+    """(Env, token) for a seeded demo account, signed in over the scheme-aware gateway and the stack CA."""
+    from traffic.holdout import run
     from traffic.holdout.run import Env
+    run.BASE = GATEWAY  # holdout defaults to http unless HORKOS_GATEWAY_URL is set
+    if CA_FILE.exists():
+        os.environ["SSL_CERT_FILE"] = str(CA_FILE)  # urllib verifies against the stack CA, never disabled
     env = Env()
     token, status = env.login(email)
     assert token, f"login failed with {status}"
@@ -67,7 +73,7 @@ def sign_in(email: str):
 
 
 def gateway(token: str) -> httpx.AsyncClient:
-    return httpx.AsyncClient(base_url=GATEWAY, timeout=20, headers={"Authorization": f"Bearer {token}"})
+    return httpx.AsyncClient(base_url=GATEWAY, verify=VERIFY, timeout=20, headers={"Authorization": f"Bearer {token}"})
 
 
 async def test_other_company_invoice_account_profile_and_payment_refused_on_live_gateway():
@@ -106,7 +112,7 @@ async def test_parallel_coupon_redeem_succeeds_once_on_live_gateway():
 async def test_parallel_otp_guesses_are_limited_on_live_gateway():
     from traffic.holdout.run import Env
     env = Env()
-    async with httpx.AsyncClient(base_url=GATEWAY, timeout=20) as c:
+    async with httpx.AsyncClient(base_url=GATEWAY, verify=VERIFY, timeout=20) as c:
         login = await c.post("/auth/login", json={"email": "c2@globex.test",
                                                   "password": env.passwords["c2@globex.test"]})
         assert login.status_code == 200
@@ -137,7 +143,7 @@ async def test_live_events_hold_no_token_password_or_code():
     from traffic.holdout.run import Env
     env = Env()  # globex, not acme: keeps this sign-in out of c1@acme.test's 5-codes-per-10-minutes budget
 
-    async with httpx.AsyncClient(base_url=GATEWAY, timeout=20) as c:
+    async with httpx.AsyncClient(base_url=GATEWAY, verify=VERIFY, timeout=20) as c:
         login = await c.post("/auth/login", json={"email": "c1@globex.test",
                                                   "password": env.passwords["c1@globex.test"]})
         cid = login.json()["challenge_id"]
@@ -181,12 +187,15 @@ def test_demo_api_is_not_reachable_from_host():
     assert published_ports("demo_api") == ""
 
 
-# The host cannot reach demo_api, so the unsigned call is made from inside the compose network.
+# The host cannot reach demo_api, so the unsigned call is made from inside the compose network, with the gateway's
+# client certificate: demo_api needs mutual TLS, so only the missing HMAC signature is what gets refused.
 UNSIGNED = """
-import urllib.request, urllib.error
+import ssl, urllib.request, urllib.error
+ctx = ssl.create_default_context(cafile="/run/horkos/ca_cert.pem")
+ctx.load_cert_chain("/run/horkos/client_cert.pem", "/run/horkos/client_key.pem")
 for path in ("/health", "/products", "/orders"):
     try:
-        print(urllib.request.urlopen("http://demo_api:8000" + path, timeout=5).status)
+        print(urllib.request.urlopen("https://demo_api:8000" + path, timeout=5, context=ctx).status)
     except urllib.error.HTTPError as e:
         print(e.code)
 """
@@ -200,15 +209,13 @@ def test_direct_backend_call_without_signature_is_refused():
 @pytest.mark.skipif(os.environ.get("HORKOS_LIVE_DISRUPT") != "1",
                     reason="stops the shared redis: set HORKOS_LIVE_DISRUPT=1 on an isolated stack only")
 async def test_redis_stopped_refuses_logged_in_traffic():
-    from traffic.holdout.run import Env
-    token, status = Env().login("c1@acme.test")
-    assert token, f"login failed with {status}"
+    _, token = sign_in("c1@acme.test")
     requests = [("GET", "/orders", None), ("POST", "/checkout", {"order_id": "ord-1001"}),
                 ("POST", "/payments/pay-1/pay", {}), ("POST", "/coupons/apply", {"order_id": "ord-1001", "code": "FEST20"}),
                 ("PATCH", "/admin/users/u-acme-c2/role", {"role": "admin"})]
     compose("stop", "redis")
     try:
-        async with httpx.AsyncClient(base_url=GATEWAY, timeout=20,
+        async with httpx.AsyncClient(base_url=GATEWAY, verify=VERIFY, timeout=20,
                                      headers={"Authorization": f"Bearer {token}"}) as c:
             for method, path, body in requests:
                 assert (await c.request(method, path, json=body)).status_code == 503, path

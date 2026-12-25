@@ -5,8 +5,8 @@ import uuid
 import httpx
 import pytest
 
-from common import keys
 from common.rules import Rule
+from gateway import rebuild
 from gateway.app import create_app as gateway_app
 from gateway.checks import coupon
 from gateway.context import Claims, Ctx, Upstream
@@ -14,7 +14,7 @@ from gateway.context import Claims, Ctx, Upstream
 HMAC_KEY = uuid.uuid4().hex.encode()
 APPLY = Rule(operation="POST /coupons/apply", method="POST", path="/coupons/apply", roles=["customer"],
              flow="coupon", sensitivity="sensitive", approved=True)
-KEY = keys.coupon("acme", "WELCOME10", "u-acme-c1")
+CLAIM = ("acme", "coupon", rebuild.coupon_reference("u-acme-c1", "WELCOME10"))   # PostgreSQL decides the use (#32)
 
 
 @pytest.fixture
@@ -58,42 +58,42 @@ async def test_parallel_requests_succeed_exactly_once(gw, publish, token):
     assert state["hits"] == 1
 
 
-async def test_committed_after_success(gw, publish, redis, token):
+async def test_committed_after_success(gw, publish, fake_pg, token):
     client, _ = gw
     await publish([APPLY], company="acme", mode="block")
     await apply(client, token())
-    assert await redis.get(KEY) == "committed"
+    assert fake_pg.claims[CLAIM] == "settled"
 
 
-async def test_reservation_released_on_client_error(gw, publish, redis, token):
+async def test_reservation_released_on_client_error(gw, publish, fake_pg, token):
     client, state = gw
     await publish([APPLY], company="acme", mode="block")
     state["outcome"] = 400
     assert (await apply(client, token())).status_code == 400
-    assert await redis.get(KEY) is None
+    assert fake_pg.claims[CLAIM] == "released"
     state["outcome"] = 200
     assert (await apply(client, token())).status_code == 200
 
 
-async def test_reservation_held_on_server_error(gw, publish, redis, token):
+async def test_reservation_held_on_server_error(gw, publish, fake_pg, token):
     client, state = gw
     await publish([APPLY], company="acme", mode="block")
     state["outcome"] = 500
     await apply(client, token())
-    assert await redis.get(KEY) == "reserved"
+    assert fake_pg.claims[CLAIM] == "claimed"
     state["outcome"] = 200
     assert (await apply(client, token())).status_code == 403
 
 
-async def test_reservation_held_on_timeout(gw, publish, redis, token):
+async def test_reservation_held_on_timeout(gw, publish, fake_pg, token):
     client, state = gw
     await publish([APPLY], company="acme", mode="block")
     state["outcome"] = httpx.ReadTimeout("slow")
     await apply(client, token())
-    assert await redis.get(KEY) == "reserved"
+    assert fake_pg.claims[CLAIM] == "claimed"
 
 
-async def test_reservation_released_when_not_forwarded(gw, publish, redis, token, monkeypatch):
+async def test_reservation_released_when_not_forwarded(gw, publish, redis, fake_pg, token, monkeypatch):
     client, state = gw
     await publish([APPLY], company="acme", mode="block")
 
@@ -102,20 +102,20 @@ async def test_reservation_released_when_not_forwarded(gw, publish, redis, token
 
     monkeypatch.setattr(redis, "xadd", down)            # refused after the coupon was reserved
     assert (await apply(client, token())).status_code == 503
-    assert state["hits"] == 0 and await redis.get(KEY) is None
+    assert state["hits"] == 0 and fake_pg.claims[CLAIM] == "released"
 
 
-async def test_failed_request_does_not_release_a_committed_coupon(redis):
-    """Release is compare-and-delete: a key another request has committed survives A failing."""
+async def test_refused_request_does_not_release_or_settle_another_requests_claim(redis, fake_pg):
+    """Only the request that owns the PostgreSQL claim may settle or release it."""
     a, b = (Ctx(request_id=r, method="POST", path="/coupons/apply", query={}, headers={}, body=b"",
                 json={"code": "welcome10"}, client_ip="127.0.0.1", redis=redis, rule=APPLY,
                 claims=Claims(sub="u-acme-c1", company="acme", role="customer", sid="s", jti=r, exp=0),
                 company="acme", mode="alert") for r in ("a", "b"))
     await coupon.check(a)
-    await coupon.check(b)
+    assert (await coupon.check(b)).action == "block"
+    await coupon.after(b, Upstream("response", 400))
     await coupon.after(b, Upstream("response", 200))
-    await coupon.after(a, Upstream("response", 400))
-    assert await redis.get(KEY) == "committed"
+    assert fake_pg.claims[CLAIM] == "claimed"
 
 
 async def test_alert_mode_still_refuses_second_use(gw, publish, token):

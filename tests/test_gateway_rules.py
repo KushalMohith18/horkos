@@ -210,13 +210,13 @@ async def test_role_check_refuses_an_unapproved_rule():
 
 @pytest.mark.parametrize("owner,trains", [("u-acme-c1", True), ("u-acme-c2", False)], ids=["own", "not-owner"])
 async def test_order_model_learns_from_clean_calls_to_unapproved_operations(client, publish, redis, token,
-                                                                             owner, trains):
+                                                                             owner, trains, pg):
     await publish_company(redis, publish, ORDER_ROUTE, None, mode="alert")
     await own(redis, "ord-1001", owner=owner)
     await client.get("/orders/ord-1001", headers=auth(token))
     recorded = (await decisions(redis))[-1]
     assert recorded["decision"] == "would_block"
-    store = Store(":memory:")
+    store = Store(**pg.dsns())
     store.ingest([json.dumps({**recorded, "id": f"e{i}", "session_ref": f"s{i}"})
                   for i in range(seqmodel.MIN_SESSIONS)], "1-0")
     rows = store.session_events("acme")

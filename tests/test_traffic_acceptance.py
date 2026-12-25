@@ -3,6 +3,8 @@
 Boundaries are tested on purpose: 2 percent false-block and 20 ms p99 are the limits, not the rounded values.
 Each test runs the real measure.main gate with the other steps stubbed to pass (see the `measured` fixture).
 """
+from types import SimpleNamespace
+
 import pytest
 
 from tests.test_traffic_scripts import measured, world  # noqa: F401  (fixtures)
@@ -11,6 +13,36 @@ from traffic.attacks import NAMES
 
 STACK = ["--compose-latency"]
 NORMAL_SESSIONS = 2100                    # the default set measure.main runs
+REAL_LATENCY = measure.latency            # captured before the `measured` fixture stubs it
+
+
+def _compose_output(public_p99: float, protected_p99: float) -> str:
+    """Latency output shaped like traffic/latency.py: a public summary, then a protected one."""
+    block = ("rate=50.0/s requests per run=2000\n"
+             "{d}: sent=2000 ok=2000 errors=0 p50=1.00 ms p99=2.00 ms\n"
+             "{g}: sent=2000 ok=2000 errors=0 p50=2.00 ms p99=3.00 ms\n"
+             "added overhead: p50=1.00 ms p99={p:.2f} ms (paired, n=2000)\n")
+    public = block.format(d="direct to demo API (in process)", g="through gateway (in process)", p=public_p99)
+    protected = block.format(d="protected GET /me direct to demo API (in process)",
+                             g="protected GET /me through gateway (in process)", p=protected_p99)
+    return public + protected
+
+
+def _stack_latency(monkeypatch, public_p99: float, protected_p99: float) -> None:
+    monkeypatch.setattr(measure, "latency", REAL_LATENCY)
+    monkeypatch.setattr(measure.subprocess, "run", lambda *a, **k: SimpleNamespace(
+        stdout=_compose_output(public_p99, protected_p99), returncode=0))
+
+
+@pytest.mark.parametrize("public,protected", [(5.0, 5.0), (5.0, 20.0)])
+def test_latency_gate_passes_when_both_routes_are_within_twenty_ms(measured, monkeypatch, public, protected):
+    _stack_latency(monkeypatch, public, protected)
+    assert measure.main(STACK) == 0
+
+
+def test_protected_route_over_twenty_ms_fails_the_gate(measured, monkeypatch):
+    _stack_latency(monkeypatch, 5.0, 25.0)
+    assert measure.main(STACK) == 1
 
 
 def _flags(blocked: int) -> list:

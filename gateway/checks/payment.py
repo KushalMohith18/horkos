@@ -8,9 +8,12 @@ after: flow "checkout" 2xx records the payment from the backend response only (o
 """
 from common import config, keys, signing
 from common.reasons import Reason
+from gateway import rebuild
 from gateway.context import Ctx, Result, Upstream
 
 FLOWS = {"checkout", "payment_webhook", "confirm"}
+KIND = "payment"
+BUDGET = rebuild.CLAIM_BUDGET
 
 # KEYS[1] payment hash; ARGV[1] order_id, ARGV[2] amount. A mismatch is never marked paid.
 WEBHOOK_LUA = """
@@ -85,7 +88,18 @@ async def _confirm(ctx: Ctx) -> Result:
         return Result.block(Reason.PAYMENT_MISSING, always=True)
     state = await ctx.redis.eval(CONFIRM_LUA, 1, key, oid, ctx.claims.sub)
     if state == "OK":
-        ctx.state["payment"] = key
+        # PostgreSQL decides the single use. A claim held by another request or already settled refuses here.
+        # Redis already says used: a refused or failed claim puts it back to paid, so the payment is not lost.
+        try:
+            owned = await rebuild.claim(ctx.claims.company, KIND, pid)
+        except BaseException:
+            await ctx.redis.hset(key, "state", "paid")
+            raise
+        if not owned:
+            await ctx.redis.hset(key, "state", "paid")
+            return Result.block(Reason.PAYMENT_INVALID, always=True)
+        ctx.snapshot.claim_kind, ctx.snapshot.claim_reference = KIND, pid
+        ctx.state["payment"], ctx.state["payment_id"] = key, pid
         return Result.ok()
     # the user's own payment, not paid yet or already used: refused, but not a sign of tampering, so it does not revoke (#72)
     if state in ("NOT_PAID", "USED"):
@@ -113,6 +127,7 @@ async def _record(ctx: Ctx, data) -> None:
     names = keys.payment(company, pid), keys.payment_company(pid), keys.owner("payment", pid)
     if not await ctx.redis.eval(RECORD_LUA, 3, *names, oid, str(amount), user, company):
         raise ValueError("payment exists")
+    await rebuild.record_owner(company, "payment", pid, user)
 
 
 async def after(ctx: Ctx, up: Upstream) -> Result | None:
@@ -121,7 +136,13 @@ async def after(ctx: Ctx, up: Upstream) -> Result | None:
     if ctx.rule.flow == "checkout" and up.outcome == "response" and up.status is not None and 200 <= up.status < 300:
         await _record(ctx, up.json)
     elif ctx.rule.flow == "confirm" and "payment" in ctx.state:
-        released = up.outcome == "not_forwarded" or (up.status is not None and 400 <= up.status < 500)
-        if released:
+        pid = ctx.state.pop("payment_id")
+        if up.outcome == "not_forwarded" or (up.status is not None and 400 <= up.status < 500):
             await ctx.redis.hset(ctx.state.pop("payment"), "state", "paid")
+            await rebuild.release(ctx.claims.company, KIND, pid)
+        elif up.outcome == "response" and up.status is not None and 200 <= up.status < 300:
+            ctx.state.pop("payment")
+            await rebuild.settle(ctx.claims.company, KIND, pid)
+        else:
+            ctx.state.pop("payment")        # unknown or 5xx: the use stays claimed until a later decision
     return None

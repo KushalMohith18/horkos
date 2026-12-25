@@ -2,7 +2,8 @@
 
 schema.sql runs only on an empty data directory, so every later schema change goes in a migration file.
 Each file runs in its own transaction together with its record, so a failing file leaves nothing behind
-and stops the run. Run: python -m common.migrate (PGHOST, PGPORT, PGDATABASE; secret postgres_password).
+and stops the run. Run: python -m common.migrate (PGHOST, PGPORT, PGDATABASE; secret postgres_password). PGHOST lists both nodes;
+the connection goes to the one that accepts writes, so a migration never runs against a standby.
 """
 import re
 from pathlib import Path
@@ -67,18 +68,10 @@ def main() -> None:
 
     import psycopg
 
-    # The server may still be starting, so retry the connection for up to about two minutes.
-    for attempt in range(60):
-        try:
-            conn = psycopg.connect(host=config.env("PGHOST", "postgres"), port=int(config.env("PGPORT", "5432")),
-                                   dbname=config.env("PGDATABASE", "horkos"), user="postgres",
-                                   password=config.secret("postgres_password").decode(), connect_timeout=5)
-            break
-        except psycopg.OperationalError:
-            if attempt == 59:
-                raise
-            time.sleep(2)
-    with conn:
+    with psycopg.connect(host=config.env("PGHOST", "postgres"), port=int(config.env("PGPORT", "5432")),
+                         dbname=config.env("PGDATABASE", "horkos"), user="postgres",
+                         password=config.secret("postgres_password").decode(), connect_timeout=5,
+                         target_session_attrs="read-write", sslmode="verify-full", sslrootcert=config.ca_file()) as conn:
         print("applied:", ", ".join(migrate(conn)) or "none")
         provision_logins(conn, Path(config.env("HORKOS_SECRETS_DIR", "/run/horkos")))
 

@@ -7,6 +7,7 @@ Company and role come only from this record; the client never sends them.
 import asyncio
 import hashlib
 import json
+import logging
 import secrets
 import time
 from concurrent.futures import ThreadPoolExecutor
@@ -25,7 +26,8 @@ PENDING_COOKIE = "__Host-horkos_pending"
 SESSION_TTL = 8 * 60 * 60  # absolute
 IDLE_TTL = 30 * 60
 PENDING_TTL = 5 * 60
-ROLES = ("admin", "viewer")
+ROLES = ("admin", "viewer", "api_owner")
+log = logging.getLogger("admin.auth")
 
 # argon2 takes about 90 ms and 64 MB, so it runs off the event loop and at most two at a time.
 _hashing = ThreadPoolExecutor(max_workers=2, thread_name_prefix="argon2")
@@ -37,7 +39,7 @@ _DUMMY_HASH = _hasher.hash(secrets.token_urlsafe(16))
 @dataclass(frozen=True)
 class User:
     username: str
-    company: str
+    company: Optional[str]  # None only for the API owner
     role: str
 
 
@@ -54,8 +56,11 @@ def load_users(entries: Optional[list[dict]] = None) -> dict[str, dict]:
     for entry in entries:
         if entry["role"] not in ROLES:
             raise ValueError("invalid dashboard role")
+        company = entry.get("company")
+        if (entry["role"] == "api_owner") != (company is None):  # the API owner has no company; every other role has one
+            raise ValueError("invalid dashboard company for role")
         users[entry["username"]] = {
-            "hash": _hasher.hash(entry["password"]), "company": entry["company"], "role": entry["role"],
+            "hash": _hasher.hash(entry["password"]), "company": company, "role": entry["role"],
             "setup": accounts.hash_code(entry["setup_code"]) if entry.get("setup_code") else None,
         }
     return users
@@ -69,12 +74,20 @@ async def new_hash(password: str) -> str:
     return await asyncio.get_running_loop().run_in_executor(_hashing, hash_password, password)
 
 
+def profile(store, users: dict[str, dict], username: str) -> Optional[dict]:
+    """Company and role of an account: the database once it owns the account, else the secret file. None if disabled."""
+    row = accounts.get(store, username)
+    if row["role"] is not None:
+        return None if row["disabled"] else {"company": row["company"], "role": row["role"], "setup": row["setup_hash"]}
+    return users.get(username)
+
+
 async def check_password(users: dict[str, dict], store, username: str, password: str) -> Optional[dict]:
     """A password set by the user or a reset replaces the seeded one."""
     user = users.get(username)
     stored = accounts.get(store, username)["password_hash"] or (user["hash"] if user else _DUMMY_HASH)
     ok = await asyncio.get_running_loop().run_in_executor(_hashing, _verify, stored, password)
-    return user if (user and ok) else None
+    return profile(store, users, username) if ok else None
 
 
 def _verify(stored: str, password: str) -> bool:
@@ -115,7 +128,7 @@ def bump_session_version(store, username: str) -> None:
 
 def _current(request: Request, record: dict) -> bool:
     """The account still exists with the same company and role, and nothing voided it since."""
-    user = request.app.state.users.get(record["username"])
+    user = profile(request.app.state.store, request.app.state.users, record["username"])
     return bool(user) and (user["company"], user["role"]) == (record["company"], record["role"]) \
         and accounts.get(request.app.state.store, record["username"])["version"] == record["acct_version"]
 
@@ -212,19 +225,42 @@ async def require_user(request: Request) -> User:
     return User(record["username"], record["company"], record["role"])
 
 
+def refuse(request: Request, user: User, action: str) -> None:
+    """Audits a refusal in the company's log. The API owner has no company, so its refusals go to the service log."""
+    if user.company:
+        request.app.state.store.audit(user.company, user.username, action, f"path:{request.url.path}", "")
+    else:
+        log.warning("%s path=%s", action, request.url.path[:100])
+
+
 async def require_admin(request: Request, user: User = Depends(require_user)) -> User:
     if user.role != "admin":
-        request.app.state.store.audit(user.company, user.username, "auth.role_refused", f"path:{request.url.path}", "")
+        refuse(request, user, "auth.role_refused")
         raise HTTPException(403, "admin role required")
+    return user
+
+
+async def require_company_user(request: Request, user: User = Depends(require_user)) -> User:
+    """Sign-in reads of one company's data (events, timeline, settings). The API owner is refused: it has no company."""
+    if user.role == "api_owner":
+        refuse(request, user, "auth.role_refused")
+        raise HTTPException(403, "company account required")
     return user
 
 
 async def require_step_up(request: Request, user: User = Depends(require_user)) -> User:
     """For the actions in decision D13: a code from the last FRESH_SECONDS must have passed."""
     if int(time.time()) - request.state.session.get("mfa_at", 0) > mfa.FRESH_SECONDS:
-        request.app.state.store.audit(user.company, user.username, "auth.step_up_required",
-                                      f"path:{request.url.path}", "")
+        refuse(request, user, "auth.step_up_required")
         raise HTTPException(403, "fresh code required")
+    return user
+
+
+async def require_owner_step_up(request: Request, user: User = Depends(require_step_up)) -> User:
+    """Account changes and publishing: API owner with a fresh second factor (D13)."""
+    if user.role != "api_owner":
+        refuse(request, user, "auth.role_refused")
+        raise HTTPException(403, "API owner role required")
     return user
 
 

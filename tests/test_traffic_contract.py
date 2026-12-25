@@ -17,9 +17,9 @@ CALLED = [
 
 
 @pytest.fixture
-def routes(tmp_path, monkeypatch):
+def routes(tmp_path, monkeypatch, pg):
     monkeypatch.setenv("DASHBOARD_DIR", str(tmp_path / "no-dashboard"))
-    app = create_app(redis=fakeredis.FakeAsyncRedis(decode_responses=True), db_path=str(tmp_path / "t.db"), users={})
+    app = create_app(redis=fakeredis.FakeAsyncRedis(decode_responses=True), **pg.dsns(), users={})
     return {(m.upper(), path.removeprefix("/admin/v1")) for path, ops in app.openapi()["paths"].items()
             if path.startswith("/admin/v1") for m in ops}
 

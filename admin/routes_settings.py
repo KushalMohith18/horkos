@@ -5,7 +5,7 @@ from typing import Literal
 from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, Field
 
-from admin.auth import User, require_admin, require_step_up, require_user
+from admin.auth import User, require_admin, require_company_user, require_step_up
 from admin.routes_rules import all_approved, save_mode
 from admin.routes_timeline import _change
 from common import keys
@@ -35,7 +35,7 @@ async def _all_approved(app, company: str) -> bool:
 
 
 @router.get("/settings")
-async def get_settings(request: Request, user: User = Depends(require_user)):
+async def get_settings(request: Request, user: User = Depends(require_company_user)):
     redis = request.app.state.redis
     return {"mode": await _mode(redis, user.company), "all_approved": await _all_approved(request.app, user.company)}
 
@@ -67,11 +67,12 @@ async def put_mode(body: ModeBody, request: Request, user: User = Depends(requir
                 raise
         await redis.hincrby(keys.settings(company), "config_version", 1)
 
-    # the gate check and the write share one critical section, so no rule edit can land between them
-    async with request.app.state.rules_lock:
+    async def gate():
         if body.mode == "block" and not await _all_approved(request.app, company):
             raise HTTPException(409, "every access row must be approved before block mode")
-        await _change(request, user, "settings.mode", "settings:mode", body.mode, redis_op=apply)
+
+    # gate and write share _change's rules_lock critical section: no rule edit can land between them
+    await _change(request, user, "settings.mode", "settings:mode", body.mode, redis_op=apply, gate=gate)
     return {"mode": body.mode, "all_approved": await _all_approved(request.app, company)}
 
 

@@ -4,7 +4,8 @@
 -- Limit: the record writer (horkos_record_writer) is one trusted login with no company. It reads every company's events
 -- and audit entries and may name any company in an audit entry. Its compromise exposes all companies. Row-level security
 -- protects against a bug or a mis-bound session in a service, not against a compromised service.
--- Limit: database traffic is not encrypted yet; the internal network is the only protection for it.
+-- The gateway holds every company's gateway login and the admin service every admin login, so the same applies to them:
+-- the per-company logins stop a switch inside one session (for example SQL injection), not a compromised process.
 -- Re-runnable: IF NOT EXISTS, OR REPLACE and DROP ... IF EXISTS everywhere.
 -- One transaction: a failure part-way leaves no tables, not a partial schema.
 BEGIN;
@@ -188,8 +189,10 @@ BEGIN
     RAISE EXCEPTION 'audit company must match the session company';
   END IF;
   -- Admin logins name their company, or NULL only as the API owner login.
+  -- The one exception: the API owner login records a publish in each company it changed.
   IF pg_has_role(session_user, 'horkos_admin', 'MEMBER') AND (p_company IS DISTINCT FROM v_session_company
-      OR (p_company IS NULL AND NOT horkos_login_api_owner())) THEN
+      OR (p_company IS NULL AND NOT horkos_login_api_owner()))
+      AND NOT (horkos_login_api_owner() AND p_action = 'spec.publish') THEN
     RAISE EXCEPTION 'audit company must match the session company';
   END IF;
   LOCK TABLE audit_log IN EXCLUSIVE MODE;
@@ -347,8 +350,10 @@ REVOKE ALL ON FUNCTION append_audit(text, text, text, text, jsonb) FROM PUBLIC;
 GRANT SELECT ON app_users TO horkos_gateway;
 GRANT INSERT (company, user_id) ON app_users TO horkos_gateway;
 GRANT INSERT ON revocations TO horkos_gateway;
+GRANT SELECT ON revocations TO horkos_gateway;
 GRANT USAGE ON SEQUENCE revocations_id_seq TO horkos_gateway;
 GRANT INSERT ON locks TO horkos_gateway;
+GRANT SELECT ON locks TO horkos_gateway;
 GRANT USAGE ON SEQUENCE locks_id_seq TO horkos_gateway;
 GRANT SELECT ON access_rules TO horkos_gateway;
 GRANT SELECT ON share_grants TO horkos_gateway;
@@ -411,5 +416,139 @@ GRANT INSERT ON admin_users TO horkos_admin;
 GRANT UPDATE (password_hash, mfa_secret_encrypted, must_change_password, disabled, setup_code_hash,
               recovery_code_hashes, session_version) ON admin_users TO horkos_admin;
 GRANT USAGE ON SEQUENCE admin_users_id_seq TO horkos_admin;
+
+-- Admin service tables (admin/). consumer is the event writer's stream position.
+CREATE TABLE IF NOT EXISTS consumer (name text PRIMARY KEY, last_id text NOT NULL);
+-- Dashboard account state by username. Who exists, with which company and role, comes from the secret file.
+CREATE TABLE IF NOT EXISTS accounts (
+  username text PRIMARY KEY,
+  password_hash text,
+  setup_hash text,
+  must_change integer NOT NULL DEFAULT 1,
+  mfa text,
+  version integer NOT NULL DEFAULT 0,
+  disabled integer NOT NULL DEFAULT 0,
+  role text CHECK (role IN ('admin', 'viewer', 'api_owner')),
+  company text CHECK (company <> '')
+);
+CREATE TABLE IF NOT EXISTS feedback (
+  id bigserial PRIMARY KEY,
+  company text NOT NULL CHECK (company <> ''),
+  event_id text NOT NULL,
+  verdict text NOT NULL,
+  actor text NOT NULL,
+  ts timestamptz NOT NULL DEFAULT now()
+);
+CREATE TABLE IF NOT EXISTS company_mode (
+  company text PRIMARY KEY CHECK (company <> ''),
+  mode text NOT NULL CHECK (mode IN ('alert', 'block'))
+);
+CREATE TABLE IF NOT EXISTS rules_state (
+  company text PRIMARY KEY CHECK (company <> ''),
+  version integer NOT NULL,
+  spec text
+);
+CREATE TABLE IF NOT EXISTS access_rows (
+  id bigserial PRIMARY KEY,
+  company text NOT NULL CHECK (company <> ''),
+  operation text NOT NULL,
+  draft text NOT NULL,
+  approved text,
+  change text NOT NULL,
+  UNIQUE (company, operation)
+);
+-- Shared by every company: the routes the gateway serves.
+CREATE TABLE IF NOT EXISTS route_table (
+  id integer PRIMARY KEY CHECK (id = 1),
+  routes text NOT NULL
+);
+ALTER TABLE route_table ADD COLUMN IF NOT EXISTS draft_spec text;
+ALTER TABLE route_table ADD COLUMN IF NOT EXISTS draft_version integer NOT NULL DEFAULT 0;
+CREATE TABLE IF NOT EXISTS id_names (
+  company text NOT NULL CHECK (company <> ''),
+  name text NOT NULL,
+  type text, -- NULL: marked as not owned
+  PRIMARY KEY (company, name)
+);
+ALTER TABLE share_grants ADD COLUMN IF NOT EXISTS grant_id text UNIQUE; -- the public id of a grant
+CREATE INDEX IF NOT EXISTS events_company_event ON events (company, event_id);
+CREATE INDEX IF NOT EXISTS audit_log_company_target ON audit_log (company, target);
+ALTER TABLE feedback ENABLE ROW LEVEL SECURITY;
+ALTER TABLE company_mode ENABLE ROW LEVEL SECURITY;
+ALTER TABLE rules_state ENABLE ROW LEVEL SECURITY;
+ALTER TABLE access_rows ENABLE ROW LEVEL SECURITY;
+ALTER TABLE id_names ENABLE ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS company_isolation ON feedback;
+CREATE POLICY company_isolation ON feedback
+  USING (company = horkos_login_company()) WITH CHECK (company = horkos_login_company());
+DROP POLICY IF EXISTS company_isolation ON company_mode;
+CREATE POLICY company_isolation ON company_mode
+  USING (company = horkos_login_company()) WITH CHECK (company = horkos_login_company());
+DROP POLICY IF EXISTS company_isolation ON rules_state;
+CREATE POLICY company_isolation ON rules_state
+  USING (company = horkos_login_company()) WITH CHECK (company = horkos_login_company());
+DROP POLICY IF EXISTS company_isolation ON access_rows;
+CREATE POLICY company_isolation ON access_rows
+  USING (company = horkos_login_company()) WITH CHECK (company = horkos_login_company());
+DROP POLICY IF EXISTS company_isolation ON id_names;
+CREATE POLICY company_isolation ON id_names
+  USING (company = horkos_login_company()) WITH CHECK (company = horkos_login_company());
+-- Publishing a specification is one transaction over every company, and only the API owner does it (D6). Its login gets
+-- the rows a publish writes (access_rows, rules_state) and reads the ID names. No other table.
+DROP POLICY IF EXISTS publisher ON access_rows;
+CREATE POLICY publisher ON access_rows TO horkos_admin
+  USING (horkos_login_api_owner()) WITH CHECK (horkos_login_api_owner());
+DROP POLICY IF EXISTS publisher ON rules_state;
+CREATE POLICY publisher ON rules_state TO horkos_admin
+  USING (horkos_login_api_owner()) WITH CHECK (horkos_login_api_owner());
+DROP POLICY IF EXISTS publisher ON id_names;
+CREATE POLICY publisher ON id_names FOR SELECT TO horkos_admin USING (horkos_login_api_owner());
+REVOKE ALL ON consumer, accounts, feedback, company_mode, rules_state, access_rows, route_table, id_names FROM PUBLIC;
+GRANT SELECT ON consumer TO horkos_record_writer;
+GRANT INSERT ON consumer TO horkos_record_writer;
+GRANT UPDATE (last_id) ON consumer TO horkos_record_writer;
+GRANT SELECT ON accounts TO horkos_admin;
+GRANT INSERT ON accounts TO horkos_admin;
+GRANT UPDATE (password_hash, setup_hash, must_change, mfa, version) ON accounts TO horkos_admin;
+GRANT UPDATE (company, role, disabled) ON accounts TO horkos_admin;
+GRANT SELECT ON feedback TO horkos_admin;
+GRANT INSERT ON feedback TO horkos_admin;
+GRANT USAGE ON SEQUENCE feedback_id_seq TO horkos_admin;
+GRANT SELECT ON company_mode TO horkos_admin;
+GRANT INSERT ON company_mode TO horkos_admin;
+GRANT UPDATE (mode) ON company_mode TO horkos_admin;
+GRANT SELECT ON rules_state TO horkos_admin;
+GRANT INSERT ON rules_state TO horkos_admin;
+GRANT UPDATE (version, spec) ON rules_state TO horkos_admin;
+GRANT SELECT ON access_rows TO horkos_admin;
+GRANT INSERT ON access_rows TO horkos_admin;
+GRANT UPDATE (draft, approved, change) ON access_rows TO horkos_admin;
+GRANT DELETE ON access_rows TO horkos_admin;
+GRANT USAGE ON SEQUENCE access_rows_id_seq TO horkos_admin;
+GRANT SELECT ON route_table TO horkos_admin;
+GRANT INSERT ON route_table TO horkos_admin;
+GRANT UPDATE (routes) ON route_table TO horkos_admin;
+GRANT UPDATE (draft_spec, draft_version) ON route_table TO horkos_admin;
+GRANT SELECT ON id_names TO horkos_admin;
+GRANT INSERT ON id_names TO horkos_admin;
+GRANT UPDATE (type) ON id_names TO horkos_admin;
+
+-- Audit chain check for admin/audit.py verify. Returns the ids of entries whose hash does not match their contents,
+-- or whose link to the previous entry does not match. A changed row breaks its own hash; a removed row breaks the link
+-- of the entry after it. Hash formula must stay the same as append_audit in common/schema.sql.
+CREATE OR REPLACE FUNCTION audit_chain_breaks() RETURNS SETOF bigint
+LANGUAGE sql STABLE SECURITY INVOKER SET search_path = public, pg_temp AS $$
+  SELECT a.id FROM (
+    SELECT id, ts, company, actor, action, target, detail, prev_hash, hash,
+           coalesce(lag(hash) OVER (ORDER BY id), '\x'::bytea) AS expected_prev
+    FROM audit_log
+  ) a
+  WHERE a.prev_hash IS DISTINCT FROM a.expected_prev
+     OR a.hash IS DISTINCT FROM sha256(a.prev_hash || convert_to(jsonb_build_array(a.id, extract(epoch FROM a.ts),
+          a.company, a.actor, a.action, a.target, a.detail)::text, 'UTF8'))
+  ORDER BY a.id
+$$;
+REVOKE ALL ON FUNCTION audit_chain_breaks() FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION audit_chain_breaks() TO horkos_record_writer;
 
 COMMIT;

@@ -41,6 +41,18 @@ LOG_PATTERNS = {
 }
 MIN_VALUE = 16          # generated secrets are at least 16 characters; shorter strings give false hits
 CHECKSUM_LINE = re.compile(r"([0-9a-f]{64}) [ *]([\w.-]+)")
+# Redis and Sentinel log their run and replication IDs as bare 40-hex values, in these messages only (logs mode).
+REDIS_ID_MESSAGE = re.compile(
+    r"Sentinel ID is [0-9a-f]{40}\b"
+    r"|\+sentinel sentinel [0-9a-f]{40}\b"
+    r"|Full resync from master: [0-9a-f]{40}:\d+"
+    r"|Trying a partial resynchronization \(request [0-9a-f]{40}:\d+\)"
+    r"|\+vote-for-leader [0-9a-f]{40} \d+"
+    r"|[0-9a-f]{40} voted for [0-9a-f]{40} \d+"
+    r"|\+config-update-from sentinel [0-9a-f]{40} [\d.]+ \d+ @ horkos-primary [\d.]+ \d+"
+    r"|Setting secondary replication ID to [0-9a-f]{40}, valid up to offset: \d+\. New replication ID is [0-9a-f]{40}"
+    r"|Replication ID mismatch \(Replica asked for '[0-9a-f]{40}', my replication IDs are '[0-9a-f]{40}' and '[0-9a-f]{40}'\)"
+    r"|Replication backlog created, my new replication IDs are '[0-9a-f]{40}' and '[0-9a-f]{40}'")
 
 
 def decode(data: bytes) -> str:
@@ -94,13 +106,20 @@ def secret_values(root: Path) -> list[str]:
     return values
 
 
+def redis_id_line(line: str) -> bool:
+    """A Redis/Sentinel ID message whose every long hex run is one of the IDs in that message; any other still fails."""
+    match = REDIS_ID_MESSAGE.search(line)
+    return match is not None and len(re.findall(r"\b[0-9a-fA-F]{40,}\b", line)) == len(re.findall(r"[0-9a-f]{40}", match.group()))
+
+
 def scan_text(name: str, text: str, values: list[str], checksums: set[int] = frozenset(),
               logs: bool = False) -> list[str]:
     hits = []
     rules = {**PATTERNS, **LOG_PATTERNS} if logs else PATTERNS
     for number, line in enumerate(text.splitlines(), 1):
         for rule, pattern in rules.items():
-            if pattern.search(line) and not (rule == "long-hex" and number in checksums):
+            exempt = number in checksums or (logs and redis_id_line(line))
+            if pattern.search(line) and not (rule == "long-hex" and exempt):
                 hits.append(f"{name}:{number}: {rule}")
         if any(v in line for v in values):
             hits.append(f"{name}:{number}: known-secret-value")

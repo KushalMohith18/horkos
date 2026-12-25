@@ -14,13 +14,15 @@ built and may still refuse requests. All data is synthetic.
 
 ## Run the stack
     docker compose up --build
-- Gateway: http://127.0.0.1:8080
-- Dashboard: http://127.0.0.1:8081
+- Gateway: https://127.0.0.1:8080
+- Dashboard: https://127.0.0.1:8081 (trust the local CA at `secrets/ca/ca_cert.pem`)
 - Secrets are generated into `secrets/` on first start and kept after that. They are gitignored; never commit them.
 
 Port note: if a port is taken (Steam uses 8080 on some machines), set it before `up`, and the scripts pick it up:
 
     HORKOS_GATEWAY_PORT=18080 HORKOS_DASHBOARD_PORT=18081 docker compose up --build
+
+Network note: the internal network uses 198.18.250.0/24 (outside Docker's default pools). If that range clashes with your network, change the `subnet` and `ip_range` in `docker-compose.yml` and the edge address `.10` there, and `set_real_ip_from` in `deploy/lb/nginx.conf`. Keep all three in step.
 
 ## Test (no Docker needed)
     python -m venv .venv
@@ -51,7 +53,7 @@ Run these from the repository root, in this order. On Linux and macOS use `.venv
    The measure override raises the OTP resend and IP limits (the real defaults are 5 per account and 100 per IP). Before you stop measuring, restart
    from the base file alone so the real limits are back: `docker compose -f docker-compose.yml up -d`.
 
-Open the dashboard at http://127.0.0.1:8081. Accounts are `acme-admin`, `acme-viewer`, `globex-admin` and
+Open the dashboard at https://127.0.0.1:8081. Accounts are `acme-admin`, `acme-viewer`, `globex-admin` and
 `globex-viewer`; sessions and events appear there.
 
 ### Dashboard sign-in
@@ -129,15 +131,32 @@ Envoy integration, live push updates, high availability, larger sequence models,
 TLS hardening, protecting several APIs at once.
 
 ## Stated limits
-- Runs on localhost without TLS. Not for production use as is.
+- Runs on localhost with TLS from a local CA (`secrets/ca/ca_cert.pem`). Not for production use as is.
 - All traffic is synthetic. The demo API has deliberately flawed test routes under `/test/flawed` that skip owner,
   company and role checks, so only the gateway can stop abuse there. These routes exist only with
   `DEMO_TEST_ENDPOINTS=1`.
 - Coupon and payment proof are enforced only by the gateway.
-- Single gateway instance.
+- Redundancy is on a single host: one entry port (8080) in front of two load balancers, two gateway copies, one Redis primary
+  with one replica and three Sentinels. The host itself, and any one virtual address or port in front of the two load
+  balancers, is still a single point of failure. This is not high availability until the failover test passes.
+- Redis failover is asynchronous: writes acknowledged just before a primary loss may be missing after promotion.
+- Restarts after a failover can lose writes. Sentinel's config is copied from the template to `/tmp` on every start, and
+  `redis_replica` always starts with `--replicaof 198.18.250.2` (fixed address). After a failover, a `docker compose down` / `up` or restart can
+  make the old primary primary again and overwrite writes made on the promoted node. Before restarting after a failover,
+  check `ROLE` on both Redis nodes. The fix is to keep the Sentinel config on a volume and not overwrite it.
+- Redis certificates from before the fixed Redis and Sentinel addresses were added do not cover those addresses. Reissue them:
+  stop the stack, delete `secrets/redis/tls_cert.pem` and `secrets/redis/tls_key.pem`, run
+  `python -m common.init_secrets secrets` and start the stack again. Other secrets are kept.
+- Protected requests are refused until the rebuilt state's ready marker is valid after a Redis failover.
 - Some response fields are not annotated, so the gateway cannot check them by name.
 - In Docker, all clients share one source IP, so IP-based limits treat them as one client.
 - One-time code limits, coupon and payment checks refuse requests in alert mode too.
+- Durable state: coupon claims, revocations, locks and owners are kept in PostgreSQL and rebuilt into Redis after a loss.
+  Lost counters (attempts, rate, risk and revocation counts) are not rebuilt; they restart from zero.
+- A payment that was paid (webhook received) but not yet used is held in Redis only. After a Redis loss it must be
+  received again, and until then its confirm is refused.
+- Accepted risk: if the gateway's PostgreSQL write of an automatic session revocation or lock fails, and Redis is lost
+  before the event writer stores that event in PostgreSQL, the revocation or lock is not restored.
 
 ## Layout
 | Path | Content |

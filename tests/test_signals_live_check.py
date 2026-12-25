@@ -78,4 +78,5 @@ async def test_withdrawn_consent_writes_nothing_new(redis):
     await _consent(redis, on=False)
     result = await signals.check(_ctx(redis, ua="OtherBrowser/2.0"))
     assert result.action == "allow"
-    assert await redis.hgetall(keys.signals("acme", "u-acme-c1")) == before
+    assert before, "expected a stored record before withdrawal"
+    assert await redis.exists(keys.signals("acme", "u-acme-c1")) == 0

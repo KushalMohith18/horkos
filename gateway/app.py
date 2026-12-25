@@ -1,6 +1,8 @@
 """Reverse proxy: hygiene, route, identity, checks, event, sign, forward. Run: uvicorn gateway.app:create_app --factory"""
+import asyncio
 import json
 import logging
+import ssl
 import time
 import uuid
 from contextlib import asynccontextmanager
@@ -8,7 +10,6 @@ from contextlib import asynccontextmanager
 import httpx
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse, Response
-from redis.asyncio import Redis
 
 from common import config, keys, signing
 from common.events import Event, session_ref
@@ -24,6 +25,10 @@ log = logging.getLogger("horkos.gateway")
 FORWARD_HEADERS = ("authorization", "content-type", "accept", "x-test-key",
                    signing.PAY_TS_HEADER, signing.PAY_SIG_HEADER)
 MAX_BACKLOG = 10_000
+REDIS_WARM_CONNECTIONS = 4
+# Idle seconds an API connection is kept: at low traffic an expired one costs a new mutual TLS handshake (#205).
+# shortcut: fixed value, make it a setting if a protected API closes idle connections sooner than this.
+UPSTREAM_KEEPALIVE_S = 60
 
 
 def client_address(peer: str, forwarded_for: str | None, hops: int) -> str:
@@ -67,9 +72,14 @@ def refuse(status: int, request_id: str) -> JSONResponse:
 def create_app(redis=None, upstream: httpx.AsyncClient | None = None,
                public_key: bytes | None = None, hmac_key: bytes | None = None) -> FastAPI:
     """Arguments are for tests; in containers everything comes from env and secret files."""
-    redis = redis or Redis.from_url(config.redis_url(), decode_responses=True,
-                                    socket_timeout=0.5, socket_connect_timeout=0.5)
-    upstream = upstream or httpx.AsyncClient(base_url=config.env("UPSTREAM_URL", "http://demo_api:8000"), timeout=5.0)
+    redis = redis or config.redis_client(decode_responses=True, socket_timeout=0.5, socket_connect_timeout=0.5)
+    if upstream is None:  # mutual TLS: verify demo_api against the CA and present the gateway client certificate
+        tls = config.env("HORKOS_SECRETS_DIR", "/run/horkos")
+        ctx = ssl.create_default_context(cafile=f"{tls}/ca_cert.pem")
+        ctx.load_cert_chain(f"{tls}/client_cert.pem", f"{tls}/client_key.pem")
+        upstream = httpx.AsyncClient(base_url=config.env("UPSTREAM_URL", "https://demo_api:8000"), timeout=5.0, verify=ctx,
+                                     limits=httpx.Limits(max_connections=100, max_keepalive_connections=20,
+                                                         keepalive_expiry=UPSTREAM_KEEPALIVE_S))
     public_key = public_key or config.secret("jwt_public.pem")
     hmac_key = hmac_key or config.secret("gateway_hmac")
     timeout = float(config.env("HORKOS_CHECK_TIMEOUT_MS", "50")) / 1000
@@ -77,6 +87,12 @@ def create_app(redis=None, upstream: httpx.AsyncClient | None = None,
 
     @asynccontextmanager
     async def lifespan(_):
+        # Opens connections before serving: a new Sentinel-managed connection (discovery + TLS) must not eat a check's 50 ms.
+        # shortcut: warms only the startup pool; reconnects after failover or idle close still run inside the check budget, upgrade if 503s persist under load
+        try:
+            await asyncio.gather(*(redis.ping() for _ in range(REDIS_WARM_CONNECTIONS)))
+        except Exception as exc:                    # Redis down at boot: requests still fail closed
+            log.warning("redis warm-up failed: %s", type(exc).__name__)
         yield
         await upstream.aclose()
         await redis.aclose()
@@ -142,9 +158,17 @@ def create_app(redis=None, upstream: httpx.AsyncClient | None = None,
                      decision=ctx.decision, reasons=[r.value for r in ctx.reasons], score=ctx.score,
                      mode=ctx.mode, snapshot=ctx.snapshot, **extra)
 
+    warned = False
+
     async def emit(e: Event) -> bool:
+        nonlocal warned
         try:
-            if e.kind == "decision" and await redis.xlen(keys.EVENTS) >= MAX_BACKLOG:
+            backlog = await redis.xlen(keys.EVENTS)
+            # Early warning once per crossing, before the limit refuses sensitive requests.
+            if backlog >= MAX_BACKLOG * 0.8 and not warned:
+                log.warning("event backlog %d reached the warning level of the limit %d", backlog, MAX_BACKLOG)
+            warned = backlog >= MAX_BACKLOG * 0.8
+            if e.kind == "decision" and backlog >= MAX_BACKLOG:
                 return False
             await redis.xadd(keys.EVENTS, {"e": e.model_dump_json()})
             return True
@@ -190,6 +214,8 @@ def create_app(redis=None, upstream: httpx.AsyncClient | None = None,
                 reason = Reason.TOKEN_MISSING if str(exc) == "missing" else Reason.TOKEN_INVALID
                 return await deny(Result.block(reason, 401, always=True))
         try:
+            if ctx.claims:
+                await identity.record_user(ctx.redis, ctx.claims)
             healthy = await load_company(ctx) and healthy
         except Exception as exc:
             log.error("company data unreadable: %s", type(exc).__name__)

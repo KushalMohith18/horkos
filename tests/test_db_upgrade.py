@@ -62,7 +62,7 @@ def upgraded(tmp_path_factory):
             applied = migrate.migrate(conn)
             migrate.provision_logins(conn, secrets_dir)
             migrate.provision_logins(conn, secrets_dir)  # a second run changes nothing
-        assert applied == ["0001_case_insensitive_identifiers.sql", "0006_company_login_scope.sql"]
+        assert applied == sorted(path.name for path in migrate.MIGRATIONS.glob("*.sql"))
         yield as_login
     finally:
         run([TOOLS["pg_ctl"], "-D", str(data), "-m", "immediate", "stop"])
@@ -92,6 +92,11 @@ def test_upgraded_company_login_sees_only_its_company(upgraded):
     count = "SELECT count(*) FROM object_owners WHERE id LIKE 'up-%';"
     assert ok(upgraded("horkos_gateway_acme", count)) == ["1"]
     assert ok(upgraded("horkos_gateway_globex", count)) == ["1"]
+    # 0002 scoped the admin store tables by a session setting; after 0006 the setting changes nothing.
+    ok(upgraded("postgres", "INSERT INTO id_names VALUES ('globex', 'up_id', NULL);"))
+    widened = "SET horkos.company = 'globex'; SELECT count(*) FROM id_names WHERE name = 'up_id';"
+    assert ok(upgraded("horkos_admin_acme", widened)) == ["0"]
+    assert ok(upgraded("horkos_admin_globex", widened)) == ["1"]
 
 
 def test_upgraded_owner_login_is_the_api_owner(upgraded):

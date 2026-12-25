@@ -1002,7 +1002,7 @@ test("sharing: the Sharing link sits between Access table and Audit and opens th
   try {
     await show(<App />);
     const links = [...host.querySelectorAll("nav[aria-label='Main'] a")].map((a) => a.textContent);
-    expect(links).toEqual(["Timeline", "Access table", "Sharing", "Audit"]);
+    expect(links).toEqual(["Timeline", "Blocks", "Access table", "Sharing", "Audit"]);
     expect(host.querySelector("h1#shares-title")?.textContent).toBe("Sharing");
     expect(host.querySelector("a[href='#/sharing']")?.getAttribute("aria-current")).toBe("page");
   } finally {

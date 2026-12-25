@@ -7,7 +7,7 @@ import httpx
 import pytest
 from fastapi import Request
 
-from admin import auth, routes_rules
+from admin import auth
 from admin.app import create_app
 from common import keys
 
@@ -34,10 +34,9 @@ def redis_store():
 
 
 @pytest.fixture
-def app(redis_store, tmp_path, monkeypatch):
+def app(redis_store, tmp_path, monkeypatch, pg):
     monkeypatch.setenv("DASHBOARD_DIR", str(tmp_path / "no-dashboard"))
-    app = create_app(redis=redis_store, db_path=str(tmp_path / "s.db"), users=[])
-    app.state.store.conn.executescript(routes_rules.SCHEMA)  # on_startup would also publish rules
+    app = create_app(redis=redis_store, **pg.dsns(), users=[])
     app.dependency_overrides[auth.require_user] = _as(ADMIN)
     return app
 
@@ -76,7 +75,7 @@ async def test_block_is_refused_when_nothing_is_published(client):
     assert (await client.put(P + "/settings/mode", json={"mode": "block"})).status_code == 409
 
 
-async def test_block_with_every_rule_approved_clears_shadow_keys_and_is_audited(client, app, redis_store):
+async def test_block_with_every_rule_approved_clears_shadow_keys_and_is_audited(client, app, redis_store, pg):
     await redis_store.set(keys.rules("acme"), _rules(approved=True))
     await redis_store.set(keys.shadow("h:acme:rl:u1:x"), "3")
     await redis_store.set("h:globex:shadow:keep", "1")  # another company's shadow data stays
@@ -88,8 +87,8 @@ async def test_block_with_every_rule_approved_clears_shadow_keys_and_is_audited(
     assert await redis_store.exists(keys.shadow("h:acme:rl:u1:x")) == 0
     assert await redis_store.exists("h:globex:shadow:keep") == 1
     assert "settings.mode" in _audit(app)
-    stored = app.state.store.conn.execute("SELECT mode FROM company_mode WHERE company = 'acme'").fetchone()
-    assert stored == ("block",)     # what a restart republishes
+    stored = pg.query("SELECT mode FROM company_mode WHERE company = 'acme'")
+    assert stored == [("block",)]     # what a restart republishes
 
 
 async def test_back_to_alert_needs_no_approval_and_keeps_shadow_keys(client, redis_store):
@@ -161,7 +160,7 @@ async def test_failed_stored_block_write_leaves_redis_mode_unchanged(client, app
     assert "settings.mode.failed" in _audit(app)
 
 
-async def test_failed_switch_to_alert_keeps_block_stored(client, app, redis_store, monkeypatch):
+async def test_failed_switch_to_alert_keeps_block_stored(client, app, redis_store, monkeypatch, pg):
     from admin import routes_settings
     routes_settings.save_mode(app.state.store, "acme", "block")
     await redis_store.hset(keys.settings("acme"), "mode", "block")
@@ -171,8 +170,8 @@ async def test_failed_switch_to_alert_keeps_block_stored(client, app, redis_stor
     monkeypatch.setattr(redis_store, "hset", fail)
     r = await client.put(P + "/settings/mode", json={"mode": "alert"})
     assert r.status_code == 503
-    stored = app.state.store.conn.execute("SELECT mode FROM company_mode WHERE company = 'acme'").fetchone()
-    assert stored == ("block",)   # a restore after lost Redis data must not weaken the live mode
+    stored = pg.query("SELECT mode FROM company_mode WHERE company = 'acme'")
+    assert stored == [("block",)]   # a restore after lost Redis data must not weaken the live mode
 
 
 async def test_failed_stored_alert_write_puts_block_back_in_redis(client, app, redis_store, monkeypatch):

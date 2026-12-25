@@ -1,9 +1,10 @@
-"""Timeline, event detail, feedback, revoke and unblock, audit. Mounted under /admin/v1 by admin.app.
+"""Timeline, event detail, feedback, revoke and unblock, active blocks, claim release, audit. Mounted under /admin/v1 by admin.app.
 
 Company comes only from the verified session. Every ID is looked up inside that company, so a foreign ID is 404.
 The audit row is committed before Redis is touched, so no change can exist without one. If Redis then fails, a
 "<action>.failed" row is added.
 """
+import asyncio
 import logging
 import math
 import time
@@ -12,8 +13,9 @@ from typing import Literal, Optional
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from pydantic import BaseModel, Field
 
-from admin.auth import User, require_admin, require_step_up, require_user
-from common import keys
+from admin.auth import User, require_admin, require_company_user, require_step_up
+from admin.severity import severity
+from common import db, keys
 from common.reasons import MESSAGES
 
 router = APIRouter()
@@ -40,23 +42,49 @@ class FeedbackBody(BaseModel):
 
 
 async def _change(request: Request, user: User, action: str, target: str, detail: str, redis_op=None,
-                  event_id: Optional[str] = None) -> None:
-    """Commits the audit row (and feedback row), then makes the Redis change."""
+                  event_id: Optional[str] = None, gate=None) -> None:
+    """Commits the audit row (and feedback row), then makes the Redis change. Holds rules_lock, so a repair sweep
+    never restores a revocation between the commit and the Redis change and undoes it. The caller must not hold
+    rules_lock (it is not re-entrant); a gate check that must share the critical section is passed as gate."""
     store = request.app.state.store
+    async with request.app.state.rules_lock:
+        if gate is not None:
+            await gate()  # raises to refuse the change: nothing is audited or written
+        try:
+            with store.transaction(user.company):
+                store.audit(user.company, user.username, action, target, detail)
+                if event_id is not None:
+                    store.feedback(user.company, event_id, detail, user.username)
+        except Exception:
+            raise HTTPException(503, "change failed; nothing was saved")
+        if redis_op is None:
+            return
+        try:
+            await redis_op()
+        except Exception:
+            store.audit(user.company, user.username, f"{action}.failed", target, detail)
+            raise HTTPException(503, "change failed; retry")
+
+
+def _lift(company: str, statements: list[tuple[str, tuple]]) -> None:
+    """Runs the durable-row statements in one company-scoped transaction (lifts and revocation inserts)."""
+    conn = db.connect(db.ADMIN_ROLE, company)
     try:
-        with store.transaction():
-            store.audit(user.company, user.username, action, target, detail)
-            if event_id is not None:
-                store.feedback(user.company, event_id, detail, user.username)
-    except Exception:
-        raise HTTPException(503, "change failed; nothing was saved")
-    if redis_op is None:
-        return
-    try:
-        await redis_op()
-    except Exception:
-        store.audit(user.company, user.username, f"{action}.failed", target, detail)
-        raise HTTPException(503, "change failed; retry")
+        with conn.cursor() as cur:
+            for sql, params in statements:
+                cur.execute(sql, params)
+        conn.commit()
+    except BaseException:
+        conn.rollback()
+        raise
+    finally:
+        conn.close()
+
+
+async def _unblock(company: str, statements: list[tuple[str, tuple]], redis, delete_keys: list[str]) -> None:
+    """PostgreSQL first, then Redis. If PostgreSQL fails, the Redis keys stay and the request answers 503."""
+    await asyncio.to_thread(_lift, company, statements)
+    await redis.delete(*delete_keys)
 
 
 def _storage_503(read, *args):
@@ -68,8 +96,8 @@ def _storage_503(read, *args):
         raise HTTPException(503, "storage unavailable; retry")
 
 
-def _session_known(store, company: str, ref: str) -> bool:
-    return any(e["session_ref"] == ref for e in _storage_503(store.session_events, company))
+def _session_event(store, company: str, ref: str) -> dict | None:
+    return next((e for e in _storage_503(store.session_events, company) if e["session_ref"] == ref), None)
 
 
 def _user_known(store, company: str, user_id: str) -> bool:
@@ -95,7 +123,7 @@ def _cursor(before: Optional[str]) -> Optional[tuple[float, str]]:
 
 
 @router.get("/summary")
-async def summary(request: Request, minutes: int = Query(60, ge=1, le=1440), user: User = Depends(require_user)):
+async def summary(request: Request, minutes: int = Query(60, ge=1, le=1440), user: User = Depends(require_company_user)):
     store, redis = request.app.state.store, request.app.state.redis
     totals = dict.fromkeys(TOTALS, 0)
     for _, decision, n in _storage_503(store.counts, user.company, time.time() - minutes * 60, minutes * 60):
@@ -111,7 +139,7 @@ async def summary(request: Request, minutes: int = Query(60, ge=1, le=1440), use
 
 @router.get("/timeline")
 async def timeline(request: Request, minutes: int = Query(60, ge=1, le=1440),
-                   bucket: int = Query(10, ge=1, le=60), user: User = Depends(require_user)):
+                   bucket: int = Query(10, ge=1, le=60), user: User = Depends(require_company_user)):
     store = request.app.state.store
     now, size = time.time(), bucket * 60
     since = now - minutes * 60
@@ -132,20 +160,26 @@ async def list_events(request: Request,
                       user: Optional[str] = Query(None, max_length=64),
                       before: Optional[str] = Query(None, max_length=200),
                       limit: int = Query(50, ge=1, le=200),
-                      current: User = Depends(require_user)):
+                      current: User = Depends(require_company_user)):
     rows = _storage_503(request.app.state.store.events, current.company, decision, user, _cursor(before), limit)
-    return {"items": rows, "next": f"{rows[-1]['ts']!r}:{rows[-1]['id']}" if len(rows) == limit else None}
+    items = [{**row, "severity": severity(row["decision"], row["reasons"])} for row in rows]
+    return {"items": items, "next": f"{rows[-1]['ts']!r}:{rows[-1]['id']}" if len(rows) == limit else None}
 
 
 @router.get("/events/{event_id}")
-async def event_detail(event_id: str, request: Request, current: User = Depends(require_user)):
+async def event_detail(event_id: str, request: Request, current: User = Depends(require_company_user)):
     event = _storage_503(request.app.state.store.get_event, current.company, event_id)
     if event is None:
         raise HTTPException(404, "not found")
     revoked = bool(event["session_ref"]) and await request.app.state.redis.exists(
         keys.revoked(current.company, event["session_ref"]))
+    snapshot = event["snapshot"]
+    claim = _storage_503(request.app.state.store.claim_for_event, current.company, snapshot.get("claim_kind"),
+                         snapshot.get("claim_reference"))
     return {
         **event,
+        "severity": severity(event["decision"], event["reasons"]),
+        "claim": claim,
         "messages": [MESSAGE_BY_CODE[code] for code in event["reasons"] if code in MESSAGE_BY_CODE],
         "action": ACTIONS.get(event["decision"], ""),
         "call_chain": event["snapshot"].get("recent_ops", []),
@@ -162,24 +196,37 @@ async def event_feedback(event_id: str, body: FeedbackBody, request: Request,
     return Response(status_code=204)
 
 
+async def _revoke(company: str, statements: list[tuple[str, tuple]], redis, key: str) -> None:
+    """Redis first, so the session is refused at once even if PostgreSQL is down. The row follows so a rebuild restores
+    it; a PostgreSQL error after the Redis set answers 503 and is audited as session.revoke.failed, and a retry repeats both."""
+    await redis.set(key, "1", ex=SESSION_TTL)
+    await asyncio.to_thread(_lift, company, statements)
+
+
 @router.post("/sessions/{ref}/revoke", status_code=204)
 async def revoke_session(ref: str, body: ReasonBody, request: Request, admin: User = Depends(require_admin)):
-    if not _session_known(request.app.state.store, admin.company, ref):
+    event = _session_event(request.app.state.store, admin.company, ref)
+    if event is None:
         raise HTTPException(404, "not found")
     redis, key = request.app.state.redis, keys.revoked(admin.company, ref)
+    statements = [("INSERT INTO revocations (company, session_ref, user_id, reason, created_by, expires_at) "
+                   "VALUES (%s, %s, %s, %s, %s, now() + make_interval(secs => %s))",
+                   (admin.company, ref, event["user_id"], body.reason, admin.username, SESSION_TTL))]
     await _change(request, admin, "session.revoke", f"session:{ref}", body.reason,
-                  redis_op=lambda: redis.set(key, "1", ex=SESSION_TTL))
+                  redis_op=lambda: _revoke(admin.company, statements, redis, key))
     return Response(status_code=204)
 
 
 @router.post("/sessions/{ref}/unblock", status_code=204)
 async def unblock_session(ref: str, body: ReasonBody, request: Request, admin: User = Depends(require_admin),
                           _: User = Depends(require_step_up)):
-    if not _session_known(request.app.state.store, admin.company, ref):
+    if _session_event(request.app.state.store, admin.company, ref) is None:
         raise HTTPException(404, "not found")
     redis, key = request.app.state.redis, keys.revoked(admin.company, ref)
+    statements = [("UPDATE revocations SET lifted_at = now() WHERE company = %s AND session_ref = %s "
+                   "AND lifted_at IS NULL", (admin.company, ref))]
     await _change(request, admin, "session.unblock", f"session:{ref}", body.reason,
-                  redis_op=lambda: redis.delete(key))
+                  redis_op=lambda: _unblock(admin.company, statements, redis, [key]))
     return Response(status_code=204)
 
 
@@ -191,13 +238,50 @@ async def unblock_user(user_id: str, body: ReasonBody, request: Request, admin: 
     redis, c = request.app.state.redis, admin.company
     keys_to_clear = [keys.lock(c, user_id), keys.risk(c, user_id), keys.object_miss(c, user_id),
                      keys.revocations(c, user_id)]
+    statements = [(f"UPDATE {table} SET lifted_at = now() WHERE company = %s AND user_id = %s AND lifted_at IS NULL",
+                   (c, user_id)) for table in ("locks", "revocations")]
     await _change(request, admin, "user.unblock", f"user:{user_id}", body.reason,
-                  redis_op=lambda: redis.delete(*keys_to_clear))
+                  redis_op=lambda: _unblock(c, statements, redis, keys_to_clear))
+    return Response(status_code=204)
+
+
+@router.get("/blocks")
+async def blocks(request: Request, user: User = Depends(require_company_user)):
+    sessions, locked = _storage_503(request.app.state.store.active_blocks, user.company)
+    return {"revoked_sessions": sessions, "locked_users": locked}
+
+
+# KEYS[1] payment hash. A payment held as used goes back to paid; a missing key is never created.
+RESTORE_PAYMENT_LUA = """
+if redis.call('HGET', KEYS[1], 'state') == 'used' then redis.call('HSET', KEYS[1], 'state', 'paid') end
+return 1
+"""
+
+
+@router.post("/claims/{claim_id}/release", status_code=204)
+async def release_claim(claim_id: int, body: ReasonBody, request: Request, admin: User = Depends(require_admin),
+                        _: User = Depends(require_step_up)):
+    try:
+        outcome, kind, reference = request.app.state.store.release_claim(admin.company, claim_id, admin.username,
+                                                                         body.reason)
+    except HTTPException:
+        raise
+    except Exception:
+        raise HTTPException(503, "change failed; nothing was saved")
+    if outcome == "missing":
+        raise HTTPException(404, "not found")
+    if outcome == "not_claimed":
+        raise HTTPException(409, "claim is not in use")
+    if kind == "payment":
+        try:
+            await request.app.state.redis.eval(RESTORE_PAYMENT_LUA, 1, keys.payment(admin.company, reference))
+        except Exception:
+            raise HTTPException(503, "claim released in the database; payment not restored, retry the request")
     return Response(status_code=204)
 
 
 @router.get("/audit")
 async def audit_log(request: Request, before: Optional[int] = Query(None, ge=1, le=2**63 - 1), limit: int = Query(50, ge=1, le=200),
-                    user: User = Depends(require_user)):
+                    user: User = Depends(require_company_user)):
     rows = _storage_503(request.app.state.store.audit_list, user.company, before, limit)
     return {"items": rows, "next": rows[-1]["id"] if len(rows) == limit else None}
