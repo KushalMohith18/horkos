@@ -94,7 +94,7 @@ async def _check_code(request: Request, username: str, code: Code) -> bool:
     """Checks a TOTP or recovery code and spends it. Callers audit failures."""
     store = request.app.state.store
     await _attempt(request, username)
-    raw = accounts.get(store, username)["mfa"]
+    raw = accounts.read(store, request.app.state.users, username)["mfa"]
     if raw is None:
         raise HTTPException(403, "second factor not enrolled")
     stored = json.loads(raw)
@@ -120,14 +120,14 @@ async def _check_code(request: Request, username: str, code: Code) -> bool:
 async def login(body: Login, request: Request, response: Response):
     redis, store, users = request.app.state.redis, request.app.state.store, request.app.state.users
     await _limit_login(request, body.username)
-    version = accounts.get(store, body.username)["version"]  # read before the slow hash check
+    version = accounts.read(store, users, body.username)["version"]  # read before the slow hash check
     user = await check_password(users, store, body.username, body.password)
     if user is None:
         known = profile(store, users, body.username)  # an unknown or disabled username belongs to no company's log
         if known:
             store.audit(known["company"], "unknown", "auth.login_failed", f"user:{body.username}", "")
         raise HTTPException(401, "username or password is wrong")
-    account = accounts.get(store, body.username)
+    account = accounts.read(store, users, body.username)
     state = "password" if account["must_change"] else "verify" if account["mfa"] else "enroll"
     token = await create_pending(redis, body.username, user["company"], user["role"], state, version)
     _set_cookie(response, PENDING_COOKIE, token, PENDING_TTL)
@@ -155,7 +155,7 @@ async def _first_password(body: NewPassword, request: Request) -> dict:
     username = pending["username"]
     await _attempt(request, username)
     # The setup code arrives apart from the password, so a seen password alone cannot claim the account.
-    wanted = accounts.get(store, username)["setup_hash"] or (users.get(username) or {}).get("setup")
+    wanted = accounts.read(store, users, username)["setup_hash"] or (users.get(username) or {}).get("setup")
     if not wanted or accounts.hash_code(body.setup_code or "") != wanted:
         return await _wrong(request, token, pending, "setup code is wrong")
     old = await check_password(users, store, username, body.new_password)

@@ -14,6 +14,39 @@ def hash_code(code: str) -> str:
     return hashlib.sha256(code.encode()).hexdigest()
 
 
+NO_COMPANY = ""  # the login of a name that is no account: the unscoped login, which sees no company rows
+
+
+def scope(store, users: dict, username: str) -> str | None:
+    """The login for this account: its company (database, else secret file). None: the API owner login, for API owner
+    accounts only. A name that is no account gets NO_COMPANY, never the API owner login."""
+    with store.transaction() as c:
+        company, owner = c.execute("SELECT account_company(%s), account_is_owner(%s)", (username, username)).fetchone()
+    if owner:
+        return None
+    if company is not None:
+        return company
+    if username in users:
+        return users[username]["company"]  # None for a secret-file API owner
+    return NO_COMPANY
+
+
+def backfill(store, users: dict) -> None:
+    """Gives rows written before row-level security (company NULL, no role) the company the secret file gives them.
+    Runs on the API owner login, the only one that sees such rows. Called at startup and by the reset command."""
+    with store.account_transaction(None) as c:
+        for username, user in users.items():
+            if user["company"] is not None:
+                c.execute("UPDATE accounts SET company = %s WHERE username = %s AND company IS NULL AND role IS NULL",
+                          (user["company"], username))
+
+
+def read(store, users: dict, username: str) -> dict:
+    """get, on the login of the account's company: a company login cannot see another company's account."""
+    with store.account_transaction(scope(store, users, username)):
+        return get(store, username)
+
+
 def get(store, username: str) -> dict:
     with store.transaction() as c:
         row = c.execute(f"SELECT {', '.join(NEW)} FROM accounts WHERE username = %s", (username,)).fetchone()
@@ -23,7 +56,9 @@ def get(store, username: str) -> dict:
 def _update(store, username: str, assignments: str, where: str, args: tuple) -> bool:
     sql = f"UPDATE accounts SET {assignments} WHERE username = %s{where}"  # fixed text from this module only
     with store.transaction() as c:
-        c.execute("INSERT INTO accounts (username) VALUES (%s) ON CONFLICT (username) DO NOTHING", (username,))
+        # The row takes the login's own company (server-side, from the login); another company's row stays invisible.
+        c.execute("INSERT INTO accounts (username, company) VALUES (%s, horkos_login_company()) "
+                  "ON CONFLICT (username) DO NOTHING", (username,))
         return c.execute(sql, args).rowcount == 1
 
 
