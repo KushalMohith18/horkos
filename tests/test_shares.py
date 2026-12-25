@@ -28,8 +28,8 @@ async def redis():
 
 
 @pytest.fixture
-async def app(redis, tmp_path):
-    app = create_app(redis=redis, db_path=str(tmp_path / "shares.db"), users=USERS)
+async def app(redis, pg):
+    app = create_app(redis=redis, **pg.dsns(), users=USERS)
     await routes_rules.on_startup(app)
     await redis.hset(keys.owner("order", "ord-1"), mapping={"company": "acme", "owner": "u-acme-1"})
     await redis.hset(keys.owner("order", "ord-9"), mapping={"company": "globex", "owner": "u-globex-1"})
@@ -205,7 +205,7 @@ async def test_withdraw_of_unknown_id_is_audited(client, app, admin):
     assert "share.withdraw.refused" in actions(app)
 
 
-async def test_audit_failure_grants_nothing(client, app, redis, admin, monkeypatch):
+async def test_audit_failure_grants_nothing(client, app, redis, admin, monkeypatch, pg):
     def broken(*_args, **_kwargs):
         raise RuntimeError("disk full")
 
@@ -213,7 +213,7 @@ async def test_audit_failure_grants_nothing(client, app, redis, admin, monkeypat
     with pytest.raises(RuntimeError):
         await client.post(P, json=body(), headers=admin)
     assert await redis.keys("h:*:grant:*") == []
-    assert app.state.store.conn.execute("SELECT COUNT(*) FROM grants").fetchone()[0] == 0
+    assert pg.query("SELECT count(*) FROM share_grants") == [(0,)]
 
 
 def break_redis_writes(redis, monkeypatch):
@@ -235,13 +235,12 @@ def break_redis_writes(redis, monkeypatch):
     monkeypatch.setattr(redis, "pipeline", pipeline)
 
 
-async def test_redis_failure_on_create_is_logged_and_not_granted(client, app, redis, admin, monkeypatch):
+async def test_redis_failure_on_create_is_logged_and_not_granted(client, app, redis, admin, monkeypatch, pg):
     break_redis_writes(redis, monkeypatch)
     assert (await client.post(P, json=body(), headers=admin)).status_code == 503
     assert await redis.keys("h:*:grant:*") == []
     assert "share.create.aborted" in actions(app)
-    row = app.state.store.conn.execute("SELECT withdrawn_at FROM grants").fetchone()
-    assert row[0] is not None
+    assert pg.query("SELECT revoked_at IS NOT NULL FROM share_grants") == [(True,)]
 
 
 async def test_redis_failure_on_withdraw_keeps_withdrawal_and_retry_works(client, app, redis, admin, monkeypatch):

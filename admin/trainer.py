@@ -18,7 +18,7 @@ async def train(store, redis, company: str):
         previous = json.loads(await redis.get(keys.model(company)) or "{}")
     except ValueError:
         previous = {}  # a corrupt model is replaced, retraining is the repair
-    rows = store.session_events(company)  # sqlite stays on the loop thread, the connection is shared
+    rows = store.session_events(company)  # the database connection stays on the loop thread
     meta, models = await asyncio.to_thread(_fit, rows, previous)
 
     async def save() -> None:

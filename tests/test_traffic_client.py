@@ -13,6 +13,7 @@ from fastapi import Depends
 from fastapi.testclient import TestClient
 
 from admin import auth, mfa, reset_account
+from admin.store import Store
 from admin.app import create_app
 from common import init_secrets
 from traffic import client as traffic_client
@@ -92,7 +93,7 @@ class Clock:
         self.now += seconds
 
 
-def test_dashboard_login_against_the_real_admin_service(tmp_path, monkeypatch, redis):
+def test_dashboard_login_against_the_real_admin_service(tmp_path, monkeypatch, redis, pg):
     """First run changes the password and enrols; later runs verify; a deleted database starts over."""
     init_secrets.main(tmp_path)
     monkeypatch.setenv("HORKOS_SECRETS_DIR", str(tmp_path / "admin"))
@@ -100,7 +101,7 @@ def test_dashboard_login_against_the_real_admin_service(tmp_path, monkeypatch, r
     clock = Clock()
     monkeypatch.setattr(mfa, "time", clock)
     monkeypatch.setattr(traffic_client, "time", clock)
-    apps = [create_app(redis=redis, db_path=str(tmp_path / f"{n}.db")) for n in ("first", "second")]
+    apps = [create_app(redis=redis, **pg.dsns())]
     current = [apps[0]]
     in_process = lambda **kwargs: TestClient(current[0], base_url="http://testserver/admin/v1",
                                              headers=kwargs.get("headers"))
@@ -112,7 +113,8 @@ def test_dashboard_login_against_the_real_admin_service(tmp_path, monkeypatch, r
         assert dash._state.name == "UNOPENED"  # setup.py and normal.py use `with`, which needs an unused client
         assert dash.get("/auth/me").status_code == 200
     traffic_client.step_up(dash, "acme-admin")
-    current[0] = apps[1]  # volumes deleted (traffic/reset.py), secrets and state file kept
+    pg.wipe()
+    current[0] = create_app(redis=redis, **pg.dsns())  # volumes deleted (traffic/reset.py), secrets and state file kept
     assert traffic_client.dashboard_login("acme-admin").get("/auth/me").status_code == 200
     saved = traffic_client._state()["acme-admin"]
     raw = (tmp_path / "client" / traffic_client.STATE_FILE).read_bytes()
@@ -120,10 +122,10 @@ def test_dashboard_login_against_the_real_admin_service(tmp_path, monkeypatch, r
     assert saved["password"].encode() not in raw and saved["secret"].encode() not in raw  # encrypted at rest
 
 
-def test_reset_command_prints_credentials_once_and_refuses_unknown_names(tmp_path, monkeypatch, capsys):
+def test_reset_command_prints_credentials_once_and_refuses_unknown_names(tmp_path, monkeypatch, capsys, pg):
     init_secrets.main(tmp_path)
     monkeypatch.setenv("HORKOS_SECRETS_DIR", str(tmp_path / "admin"))
-    monkeypatch.setenv("HORKOS_DB", str(tmp_path / "r.db"))
+    monkeypatch.setattr(reset_account, "Store", lambda: Store(**pg.dsns()))
     reset_account.main(["acme-admin"])
     assert "temporary password: " in capsys.readouterr().out
     for argv in ([], ["nobody"]):
@@ -133,16 +135,16 @@ def test_reset_command_prints_credentials_once_and_refuses_unknown_names(tmp_pat
     assert len(set(seeded.values())) == 4
 
 
-def test_sign_in_after_operator_reset_uses_the_printed_credentials(tmp_path, monkeypatch, redis, capsys):
+def test_sign_in_after_operator_reset_uses_the_printed_credentials(tmp_path, monkeypatch, redis, capsys, pg):
     """The seeded password and setup code stop working after reset_account; the printed ones are passed in the env."""
     init_secrets.main(tmp_path)
     monkeypatch.setenv("HORKOS_SECRETS_DIR", str(tmp_path / "admin"))
     monkeypatch.setattr(traffic_client, "CLIENT_SECRETS", tmp_path / "client")
-    monkeypatch.setenv("HORKOS_DB", str(tmp_path / "reset.db"))
+    monkeypatch.setattr(reset_account, "Store", lambda: Store(**pg.dsns()))
     clock = Clock()
     monkeypatch.setattr(mfa, "time", clock)
     monkeypatch.setattr(traffic_client, "time", clock)
-    app = create_app(redis=redis, db_path=str(tmp_path / "reset.db"))
+    app = create_app(redis=redis, **pg.dsns())
     in_process = lambda **kwargs: TestClient(app, base_url="http://testserver/admin/v1", headers=kwargs.get("headers"))
     for owner, name in ((traffic_client.httpx, "Client"), (traffic_client, "DashboardClient")):
         monkeypatch.setattr(owner, name, in_process)
@@ -185,11 +187,11 @@ class AppTransport(httpx.BaseTransport):
 
 
 @pytest.fixture
-def admin_app(tmp_path, monkeypatch):
+def admin_app(tmp_path, monkeypatch, pg):
     monkeypatch.setenv("DASHBOARD_DIR", str(tmp_path / "no-dashboard"))
     init_secrets.main(tmp_path / "server")  # the admin service needs its second factor key
     monkeypatch.setenv("HORKOS_SECRETS_DIR", str(tmp_path / "server" / "admin"))
-    app = create_app(redis=fakeredis.FakeAsyncRedis(decode_responses=True), db_path=str(tmp_path / "t.db"),
+    app = create_app(redis=fakeredis.FakeAsyncRedis(decode_responses=True), **pg.dsns(),
                      users=USERS)
 
     @app.post("/admin/v1/_test_write")  # test-only write route to exercise require_admin and CSRF

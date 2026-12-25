@@ -20,6 +20,14 @@ PREFIX = "/admin/v1"
 REF = session_ref("sid-1")
 
 
+_REAL_LIFT = routes_timeline._lift
+
+
+@pytest.fixture(autouse=True)
+def real_lift(monkeypatch):
+    monkeypatch.setattr(routes_timeline, "_lift", _REAL_LIFT)  # the in-memory fake replaces it for every test
+
+
 class _Cursor:
     def __init__(self, conn):
         self.conn = conn
@@ -63,15 +71,15 @@ class _Conn:
 
 
 @pytest.fixture
-def pg(monkeypatch):
+def recording_pg(monkeypatch):
     conn = _Conn()
     monkeypatch.setattr(db, "connect", lambda role: conn)
     return conn
 
 
 @pytest.fixture
-def store(tmp_path):
-    return Store(str(tmp_path / "admin.db"))
+def store(pg):
+    return Store(**pg.dsns())
 
 
 @pytest.fixture
@@ -105,7 +113,7 @@ def lifted_statements(conn):
     return [(sql, params) for sql, params in conn.statements if "lifted_at" in sql and "UPDATE" in sql.upper()]
 
 
-async def test_session_unblock_sets_lifted_at_and_clears_redis(app, client, store, redis, pg):
+async def test_session_unblock_sets_lifted_at_and_clears_redis(app, client, store, redis, recording_pg):
     store.ingest([ev()], "1-0")
     await redis.set(keys.revoked("acme", REF), "1")
     as_admin(app)
@@ -114,13 +122,13 @@ async def test_session_unblock_sets_lifted_at_and_clears_redis(app, client, stor
 
     assert r.status_code == 204
     assert not await redis.exists(keys.revoked("acme", REF))
-    updates = lifted_statements(pg)
-    assert any("revocations" in sql and "session_ref" in sql for sql, _ in updates), pg.statements
+    updates = lifted_statements(recording_pg)
+    assert any("revocations" in sql and "session_ref" in sql for sql, _ in updates), recording_pg.statements
     assert any("acme" in (params or ()) and REF in (params or ()) for _, params in updates), updates
-    assert pg.committed
+    assert recording_pg.committed
 
 
-async def test_user_unblock_sets_lifted_at_on_locks_and_revocations(app, client, store, redis, pg):
+async def test_user_unblock_sets_lifted_at_on_locks_and_revocations(app, client, store, redis, recording_pg):
     store.ingest([ev()], "1-0")
     await redis.set(keys.lock("acme", "u-acme-c1"), "1")
     as_admin(app)
@@ -129,13 +137,13 @@ async def test_user_unblock_sets_lifted_at_on_locks_and_revocations(app, client,
 
     assert r.status_code == 204
     assert not await redis.exists(keys.lock("acme", "u-acme-c1"))
-    tables = " ".join(sql for sql, _ in lifted_statements(pg))
-    assert "revocations" in tables and "locks" in tables, pg.statements
-    assert any("u-acme-c1" in (params or ()) for _, params in lifted_statements(pg)), pg.statements
-    assert pg.committed
+    tables = " ".join(sql for sql, _ in lifted_statements(recording_pg))
+    assert "revocations" in tables and "locks" in tables, recording_pg.statements
+    assert any("u-acme-c1" in (params or ()) for _, params in lifted_statements(recording_pg)), recording_pg.statements
+    assert recording_pg.committed
 
 
-async def test_unblock_writes_one_audit_entry_with_reason(app, client, store, redis, pg):
+async def test_unblock_writes_one_audit_entry_with_reason(app, client, store, redis, recording_pg):
     store.ingest([ev()], "1-0")
     as_admin(app)
 

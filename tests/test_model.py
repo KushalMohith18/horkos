@@ -171,10 +171,10 @@ LEARNING = "/admin/v1/learning"
 
 
 @pytest.fixture
-def admin_app(redis, tmp_path, monkeypatch):
+def admin_app(redis, tmp_path, monkeypatch, pg):
     """The real admin service and store."""
     use_mfa_key(monkeypatch, tmp_path)
-    app = create_app(redis=redis, db_path=str(tmp_path / "a.db"), users=USERS)
+    app = create_app(redis=redis, **pg.dsns(), users=USERS)
     events = [Event(id=f"e{n}", ts=n + 1, request_id="r", company=r["company"], role=r["role"],
                     session_ref=r["session_ref"], operation=r["operation"], status=r["status"],
                     decision=r["decision"]).model_dump_json()

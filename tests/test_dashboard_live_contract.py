@@ -37,8 +37,8 @@ def _dashboard_sources() -> list[Path]:
 
 
 @pytest.fixture
-def admin_app(redis, tmp_path):
-    return create_app(redis=redis, db_path=str(tmp_path / "a.db"), users=[])
+def admin_app(redis, pg):
+    return create_app(redis=redis, **pg.dsns(), users=[])
 
 
 @pytest.fixture

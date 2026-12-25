@@ -58,42 +58,42 @@ async def test_parallel_requests_succeed_exactly_once(gw, publish, token):
     assert state["hits"] == 1
 
 
-async def test_committed_after_success(gw, publish, pg, token):
+async def test_committed_after_success(gw, publish, fake_pg, token):
     client, _ = gw
     await publish([APPLY], company="acme", mode="block")
     await apply(client, token())
-    assert pg.claims[CLAIM] == "settled"
+    assert fake_pg.claims[CLAIM] == "settled"
 
 
-async def test_reservation_released_on_client_error(gw, publish, pg, token):
+async def test_reservation_released_on_client_error(gw, publish, fake_pg, token):
     client, state = gw
     await publish([APPLY], company="acme", mode="block")
     state["outcome"] = 400
     assert (await apply(client, token())).status_code == 400
-    assert pg.claims[CLAIM] == "released"
+    assert fake_pg.claims[CLAIM] == "released"
     state["outcome"] = 200
     assert (await apply(client, token())).status_code == 200
 
 
-async def test_reservation_held_on_server_error(gw, publish, pg, token):
+async def test_reservation_held_on_server_error(gw, publish, fake_pg, token):
     client, state = gw
     await publish([APPLY], company="acme", mode="block")
     state["outcome"] = 500
     await apply(client, token())
-    assert pg.claims[CLAIM] == "claimed"
+    assert fake_pg.claims[CLAIM] == "claimed"
     state["outcome"] = 200
     assert (await apply(client, token())).status_code == 403
 
 
-async def test_reservation_held_on_timeout(gw, publish, pg, token):
+async def test_reservation_held_on_timeout(gw, publish, fake_pg, token):
     client, state = gw
     await publish([APPLY], company="acme", mode="block")
     state["outcome"] = httpx.ReadTimeout("slow")
     await apply(client, token())
-    assert pg.claims[CLAIM] == "claimed"
+    assert fake_pg.claims[CLAIM] == "claimed"
 
 
-async def test_reservation_released_when_not_forwarded(gw, publish, redis, pg, token, monkeypatch):
+async def test_reservation_released_when_not_forwarded(gw, publish, redis, fake_pg, token, monkeypatch):
     client, state = gw
     await publish([APPLY], company="acme", mode="block")
 
@@ -102,10 +102,10 @@ async def test_reservation_released_when_not_forwarded(gw, publish, redis, pg, t
 
     monkeypatch.setattr(redis, "xadd", down)            # refused after the coupon was reserved
     assert (await apply(client, token())).status_code == 503
-    assert state["hits"] == 0 and pg.claims[CLAIM] == "released"
+    assert state["hits"] == 0 and fake_pg.claims[CLAIM] == "released"
 
 
-async def test_refused_request_does_not_release_or_settle_another_requests_claim(redis, pg):
+async def test_refused_request_does_not_release_or_settle_another_requests_claim(redis, fake_pg):
     """Only the request that owns the PostgreSQL claim may settle or release it."""
     a, b = (Ctx(request_id=r, method="POST", path="/coupons/apply", query={}, headers={}, body=b"",
                 json={"code": "welcome10"}, client_ip="127.0.0.1", redis=redis, rule=APPLY,
@@ -115,7 +115,7 @@ async def test_refused_request_does_not_release_or_settle_another_requests_claim
     assert (await coupon.check(b)).action == "block"
     await coupon.after(b, Upstream("response", 400))
     await coupon.after(b, Upstream("response", 200))
-    assert pg.claims[CLAIM] == "claimed"
+    assert fake_pg.claims[CLAIM] == "claimed"
 
 
 async def test_alert_mode_still_refuses_second_use(gw, publish, token):

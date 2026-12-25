@@ -8,7 +8,7 @@ import httpx
 import pytest
 from fastapi import Request
 
-from admin import auth, routes_rules
+from admin import auth
 from admin.app import create_app
 from common import keys
 
@@ -35,10 +35,9 @@ def redis_store():
 
 
 @pytest.fixture
-def app(redis_store, tmp_path, monkeypatch):
+def app(redis_store, pg, tmp_path, monkeypatch):
     monkeypatch.setenv("DASHBOARD_DIR", str(tmp_path / "no-dashboard"))
-    app = create_app(redis=redis_store, db_path=str(tmp_path / "m.db"), users=[])
-    app.state.store.conn.executescript(routes_rules.SCHEMA)
+    app = create_app(redis=redis_store, users=[], **pg.dsns())
     app.dependency_overrides[auth.require_user] = _as(ADMIN)
     return app
 

@@ -35,7 +35,7 @@ def token(keypair):
 
 
 @pytest.fixture(autouse=True)
-def pg(monkeypatch):
+def fake_pg(monkeypatch):
     """No database in unit tests: claims, revocations, locks and owners live in memory (tests/pg_fake.py)."""
     return pg_fake.install(monkeypatch)
 
@@ -69,3 +69,20 @@ async def client(redis, keypair, monkeypatch):
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://gateway") as c:
         yield c
     await upstream.aclose()
+
+
+@pytest.fixture(scope="session")
+def pg_server(tmp_path_factory):
+    from tests import pg, test_db_live
+
+    if test_db_live.MISSING:  # test_db_live raises instead when HORKOS_REQUIRE_LIVE_DB is set
+        pytest.skip("needs initdb, pg_ctl, psql and sh on PATH")
+    with test_db_live.throwaway_server(tmp_path_factory.mktemp("pg")) as pg.server:
+        yield pg
+
+
+@pytest.fixture
+def pg(pg_server):
+    """An empty database for one test (tests/pg.py)."""
+    pg_server.wipe()
+    return pg_server

@@ -84,7 +84,7 @@ def test_redis_clients_verify_the_server_against_the_local_ca(tmp_path, monkeypa
     else:
         users = [{"username": "acme-admin", "company": "acme", "role": "admin", "password": "pw-admin-1",
                   "setup_code": "setup-a"}]
-        module.create_app(db_path=str(tmp_path / "h.db"), users=users)
+        module.create_app(users=users)  # the database is connected on first use
     assert seen, "no redis client built"
     url, kwargs = seen[0]
     assert url.startswith("rediss://")

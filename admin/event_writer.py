@@ -1,4 +1,4 @@
-"""Single consumer of the Redis stream keys.EVENTS into SQLite.
+"""Single consumer of the Redis stream keys.EVENTS into PostgreSQL.
 
 The stream position is stored in the same transaction as the rows, so a restart neither loses nor repeats events.
 Stored entries are trimmed from the stream, or the gateway would hit its backlog limit and refuse requests.
@@ -23,8 +23,8 @@ async def run(redis, store) -> None:
             if not batches:
                 continue
             _, entries = batches[0]
-            records = [fields["e"] for _, fields in entries if "e" in fields]
-            store.ingest(records, entries[-1][0])
+            found = [(entry_id, fields["e"]) for entry_id, fields in entries if "e" in fields]
+            store.ingest([e for _, e in found], entries[-1][0], [entry_id for entry_id, _ in found])
         except asyncio.CancelledError:
             raise
         except Exception:

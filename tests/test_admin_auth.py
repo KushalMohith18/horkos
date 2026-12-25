@@ -47,14 +47,14 @@ def redis_store():
 
 
 @pytest.fixture
-async def admin_client(redis_store, tmp_path, monkeypatch, clock):
+async def admin_client(redis_store, tmp_path, monkeypatch, clock, pg):
     # A built dashboard is mounted at "/" and would shadow the test-only routes added below.
     monkeypatch.setenv("DASHBOARD_DIR", str(tmp_path / "no-dashboard"))
     secrets_dir = tmp_path / "secrets"
     secrets_dir.mkdir()
     (secrets_dir / "admin_mfa_key").write_bytes(Fernet.generate_key())
     monkeypatch.setenv("HORKOS_SECRETS_DIR", str(secrets_dir))
-    app = create_app(redis=redis_store, db_path=str(tmp_path / "t.db"), users=USERS)
+    app = create_app(redis=redis_store, **pg.dsns(), users=USERS)
 
     @app.post(P + "/_test_write")  # test-only write route to exercise require_admin
     async def _write(user: auth.User = Depends(auth.require_admin)):
@@ -539,8 +539,8 @@ NO_STEP_UP = {
 }
 
 
-def test_every_admin_write_needs_step_up_unless_listed(tmp_path, redis_store):
-    app = create_app(redis=redis_store, db_path=str(tmp_path / "r.db"), users=USERS)
+def test_every_admin_write_needs_step_up_unless_listed(tmp_path, redis_store, pg):
+    app = create_app(redis=redis_store, **pg.dsns(), users=USERS)
 
     def calls(dependant):
         yield dependant.call

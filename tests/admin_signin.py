@@ -4,6 +4,7 @@ import time
 from cryptography.fernet import Fernet
 
 from admin import accounts, mfa
+from tests import pg
 
 LOGIN = "/admin/v1/auth/login"
 MFA = "/admin/v1/auth/mfa"
@@ -17,7 +18,7 @@ def use_mfa_key(monkeypatch, tmp_path):
 async def sign_in(client, username, password):
     """The session response, or the refused login response. Starts from a new account every time."""
     state = client._transport.app.state
-    state.store.conn.execute("DELETE FROM accounts WHERE username = ?", (username,))
+    pg.query("DELETE FROM accounts WHERE username = %s", (username,))
     r = await client.post(LOGIN, json={"username": username, "password": password})
     if r.status_code != 202:
         return r

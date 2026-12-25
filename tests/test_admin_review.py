@@ -1,19 +1,20 @@
 """PR #19 review fixes. Real admin app, real login and CSRF, fakeredis. No dependency overrides."""
 import asyncio
-import sqlite3
+import contextlib
 import sys
 import time
 import types
 import uuid
 
 import httpx
+import psycopg
 import pytest
 from fastapi import APIRouter, Depends, Request
 
 from admin import event_writer
 from admin.app import create_app
 from admin.auth import require_admin
-from common import keys
+from common import db, keys
 from common.events import Event, session_ref
 from common.rules import Rule
 from tests.admin_signin import sign_in as full_sign_in, use_mfa_key
@@ -35,9 +36,9 @@ def ev(id="e1", company="acme", decision="block", **kw) -> str:
 
 
 @pytest.fixture
-def make_app(redis, tmp_path, monkeypatch):
+def make_app(redis, tmp_path, monkeypatch, pg):
     use_mfa_key(monkeypatch, tmp_path)
-    return lambda users=USERS: create_app(redis=redis, db_path=str(tmp_path / "a.db"), users=users)
+    return lambda users=USERS: create_app(redis=redis, **pg.dsns(), users=users)
 
 
 @pytest.fixture
@@ -60,20 +61,18 @@ def actions(store, company="acme"):
     return [r["action"] for r in store.audit_list(company, None, 200)]
 
 
-class FailingCommit:
-    """The real connection, except COMMIT fails once."""
+def fail_next_commit(store, monkeypatch):
+    """The real store, except that the next transaction is lost at commit time: nothing in it is kept."""
+    real, armed = store.transaction, [True]
 
-    def __init__(self, conn):
-        self.conn, self.failed = conn, False
-
-    def execute(self, sql, *args):
-        if sql == "COMMIT" and not self.failed:
-            self.failed = True
-            raise sqlite3.OperationalError("disk I/O error")
-        return self.conn.execute(sql, *args)
-
-    def __getattr__(self, name):
-        return getattr(self.conn, name)
+    @contextlib.contextmanager
+    def transaction(*args, **kwargs):
+        with real(*args, **kwargs) as c:
+            yield c
+            if armed:
+                armed.clear()
+                raise psycopg.OperationalError("disk I/O error")
+    monkeypatch.setattr(store, "transaction", transaction)
 
 
 async def run_writer(redis, store, until):
@@ -96,16 +95,16 @@ async def test_stored_events_are_trimmed_so_the_backlog_stays_small(app, redis):
 
 
 # 2
-async def test_failed_commit_changes_nothing_and_leaves_no_open_transaction(app, redis):
+async def test_failed_commit_changes_nothing_and_leaves_no_open_transaction(app, redis, monkeypatch):
     store = app.state.store
     store.ingest([ev()], "1-0")
     async with browser(app) as c:
         await sign_in(c, "acme-admin")
-        real = store.conn
-        store.conn = FailingCommit(real)
+        fail_next_commit(store, monkeypatch)
         r = await c.post(f"{API}/sessions/{REF}/revoke", json={"reason": "r"})
         assert r.status_code == 503 and not await redis.exists(keys.revoked("acme", REF))
-        assert not real.in_transaction and "session.revoke" not in actions(store)
+        assert store._conns[db.ADMIN_ROLE].info.transaction_status == psycopg.pq.TransactionStatus.IDLE
+        assert "session.revoke" not in actions(store)
         assert (await c.post(f"{API}/sessions/{REF}/revoke", json={"reason": "r"})).status_code == 204
         store.ingest([ev(id="e2")], "2-0")
         assert store.position() == "2-0"
@@ -127,7 +126,7 @@ async def test_redis_failure_is_503_and_audited_as_failed(app, redis, monkeypatc
 
 
 # 3
-async def test_a_record_sqlite_cannot_hold_is_skipped_not_retried(app, redis):
+async def test_a_record_the_database_cannot_hold_is_skipped_not_retried(app, redis):
     store = app.state.store
     await redis.xadd(keys.EVENTS, {"e": ev(id="huge", status=2**70)})
     last = await redis.xadd(keys.EVENTS, {"e": ev(id="good")})
