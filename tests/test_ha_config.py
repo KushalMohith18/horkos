@@ -72,7 +72,7 @@ def test_ha_infrastructure_not_published_to_host():
 def test_ha_infrastructure_on_internal_network_only():
     infra = [n for n in SERVICES if n.startswith(("redis", "sentinel"))]
     for name in infra:
-        assert SERVICES[name].get("networks") == ["internal"], f"{name} must stay on the internal network"
+        assert list(SERVICES[name].get("networks") or []) == ["internal"], f"{name} must stay on the internal network"
 
 
 def test_sentinel_config_quorum():
@@ -150,8 +150,10 @@ def test_sentinel_announces_host_names():
 
 
 @pytest.mark.parametrize("name", ["redis", "redis_replica"])
-def test_replica_announces_its_own_host_name(name):
-    assert f"--replica-announce-ip {name} " in " ".join(SERVICES[name]["command"]) + " "
+def test_replica_announces_its_own_fixed_address(name):
+    own_ip = SERVICES[name]["networks"]["internal"]["ipv4_address"]
+    announced = re.search(r"--replica-announce-ip (\S+)", " ".join(SERVICES[name]["command"]))
+    assert announced and announced.group(1) == own_ip, f"{name} must announce its own address {own_ip}"
 
 
 @pytest.mark.parametrize("name", ["lb_a", "lb_b"])
