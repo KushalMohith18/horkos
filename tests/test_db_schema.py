@@ -185,7 +185,8 @@ def test_compose_runs_migrations_once_after_postgres_is_healthy():
     compose = yaml.safe_load((migrate.MIGRATIONS.parents[1] / "docker-compose.yml").read_text(encoding="utf-8"))
     service = compose["services"]["migrate"]
     assert service["command"] == ["python", "-m", "common.migrate"] and service["restart"] == "no"
-    assert service["depends_on"] == {"postgres": {"condition": "service_healthy"}} and "ports" not in service
+    healthy = {"condition": "service_healthy"}
+    assert service["depends_on"] == {"postgres": healthy, "postgres_standby": healthy} and "ports" not in service
 
 
 def test_company_less_rows_need_an_api_owner_session():
