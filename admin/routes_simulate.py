@@ -9,8 +9,8 @@ from typing import Literal, Optional
 from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, ConfigDict, Field
 
-from admin.auth import User, require_admin
-from admin.routes_rules import ID_PATTERN, _view
+from admin.auth import User
+from admin.routes_rules import ID_PATTERN, _view, require_admin_step_up
 from common import keys, seed
 from common.rules import Rule
 
@@ -32,7 +32,7 @@ class Simulate(BaseModel):
 
 
 @router.post("/access-rules/simulate")
-async def simulate(body: Simulate, request: Request, user: User = Depends(require_admin)):
+async def simulate(body: Simulate, request: Request, user: User = Depends(require_admin_step_up)):  # fresh code: fails closed, same as other admin routes
     app, store, redis = request.app, request.app.state.store, request.app.state.redis
     with store.transaction(user.company) as c:
         row = c.execute("SELECT id, operation, draft, approved, change FROM access_rows "
