@@ -96,8 +96,8 @@ def _storage_503(read, *args):
         raise HTTPException(503, "storage unavailable; retry")
 
 
-def _session_known(store, company: str, ref: str) -> bool:
-    return any(e["session_ref"] == ref for e in _storage_503(store.session_events, company))
+def _session_event(store, company: str, ref: str) -> dict | None:
+    return next((e for e in _storage_503(store.session_events, company) if e["session_ref"] == ref), None)
 
 
 def _user_known(store, company: str, user_id: str) -> bool:
@@ -203,12 +203,13 @@ async def _revoke(company: str, statements: list[tuple[str, tuple]], redis, key:
 
 @router.post("/sessions/{ref}/revoke", status_code=204)
 async def revoke_session(ref: str, body: ReasonBody, request: Request, admin: User = Depends(require_admin)):
-    if not _session_known(request.app.state.store, admin.company, ref):
+    event = _session_event(request.app.state.store, admin.company, ref)
+    if event is None:
         raise HTTPException(404, "not found")
     redis, key = request.app.state.redis, keys.revoked(admin.company, ref)
-    statements = [("INSERT INTO revocations (company, session_ref, reason, created_by, expires_at) "
-                   "VALUES (%s, %s, %s, %s, now() + make_interval(secs => %s))",
-                   (admin.company, ref, body.reason, admin.username, SESSION_TTL))]
+    statements = [("INSERT INTO revocations (company, session_ref, user_id, reason, created_by, expires_at) "
+                   "VALUES (%s, %s, %s, %s, %s, now() + make_interval(secs => %s))",
+                   (admin.company, ref, event["user_id"], body.reason, admin.username, SESSION_TTL))]
     await _change(request, admin, "session.revoke", f"session:{ref}", body.reason,
                   redis_op=lambda: _revoke(admin.company, statements, redis, key))
     return Response(status_code=204)
@@ -217,7 +218,7 @@ async def revoke_session(ref: str, body: ReasonBody, request: Request, admin: Us
 @router.post("/sessions/{ref}/unblock", status_code=204)
 async def unblock_session(ref: str, body: ReasonBody, request: Request, admin: User = Depends(require_admin),
                           _: User = Depends(require_step_up)):
-    if not _session_known(request.app.state.store, admin.company, ref):
+    if _session_event(request.app.state.store, admin.company, ref) is None:
         raise HTTPException(404, "not found")
     redis, key = request.app.state.redis, keys.revoked(admin.company, ref)
     statements = [("UPDATE revocations SET lifted_at = now() WHERE company = %s AND session_ref = %s "

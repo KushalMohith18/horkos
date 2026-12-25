@@ -54,10 +54,10 @@ class FakeCursor:
             _, _, type_, id_, owner = params
             pg.owners.setdefault((self.company, type_, id_), owner)
         elif s.startswith("INSERT INTO revocations"):
-            if "user_id" in s:                          # gateway/rebuild.py record_revocation
+            if len(params) == 6:                        # admin/routes_timeline.py: (company, ref, user, reason, admin, ttl)
+                _, ref, user, _, _, ttl = params
+            else:                                       # gateway/rebuild.py record_revocation: (company, ref, user, ttl)
                 _, ref, user, ttl = params
-            else:                                       # admin/routes_timeline.py: (company, ref, reason, admin, ttl)
-                _, ref, _, user, ttl = params
             pg.revocations.append((self.company, ref, user, ttl))
         elif s.startswith("INSERT INTO locks"):
             _, user, ttl = params
