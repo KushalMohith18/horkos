@@ -200,6 +200,8 @@ export default function Drawer({ id, me, onClose }: Props) {
                   <dd>{d.snapshot.grant_id}</dd>
                 </>
               )}
+              <dt>Claim</dt>
+              <dd>{d.claim ? `${d.claim.kind}, ${d.claim.state}` : "None"}</dd>
               <dt>Score</dt>
               <dd>{d.score === null ? "Not scored" : d.score.toFixed(2)}</dd>
               <dt>Latency</dt>
@@ -268,6 +270,21 @@ export default function Drawer({ id, me, onClose }: Props) {
                   }
                 >
                   Unblock user
+                </button>
+              )}
+              {d.claim?.state === "claimed" && (
+                <button
+                  type="button"
+                  className="btn"
+                  disabled={!isAdmin || busy}
+                  onClick={() =>
+                    ask({
+                      path: `/claims/${d.claim?.id ?? 0}/release`,
+                      title: `Release ${d.claim?.kind} claim ${d.claim?.id}?`,
+                    })
+                  }
+                >
+                  Release claim
                 </button>
               )}
             </div>
