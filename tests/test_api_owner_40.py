@@ -15,7 +15,7 @@ P = "/admin/v1"
 OWNER = auth.User("owner", None, "api_owner")
 ADMIN = auth.User("acme-admin", "acme", "admin")
 COMPANY_READS = ["/summary", "/timeline", "/events", "/settings", "/audit", "/access-rules", "/identifiers",
-                 "/learning", "/rate-limits/missing"]
+                 "/learning", "/rate-limits/missing", "/blocks"]
 OWNER_USERS = [{"username": "owner", "company": None, "role": "api_owner", "password": "pw-owner-1",
                 "setup_code": "setup-o"}]
 
@@ -60,7 +60,7 @@ async def test_api_owner_is_refused_on_company_reads(owner_client, path):
     assert r.status_code == 403
 
 
-@pytest.mark.parametrize("path", ["/access-rules", "/identifiers", "/learning", "/rate-limits/missing"])
+@pytest.mark.parametrize("path", ["/access-rules", "/identifiers", "/learning", "/rate-limits/missing", "/blocks"])
 async def test_company_admin_still_reads_rules_identifiers_learning_and_missing_limits(admin_client, redis_store, path):
     await redis_store.set(keys.rules("acme"), "[]")  # published (empty) rules; unpublished gives 503 by design
     r = await admin_client.get(P + path)
