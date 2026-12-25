@@ -11,6 +11,7 @@ import time
 from common import config, keys
 from common.events import session_ref
 from common.reasons import Reason
+from gateway import rebuild
 from gateway.context import Ctx, Result, Upstream
 
 STATE = __name__
@@ -92,6 +93,14 @@ async def after(ctx: Ctx, up: Upstream) -> Result | None:
         return None
     revocations = await r.eval(INCR_WINDOW, 1, _scoped(ctx, keys.revocations(c.company, c.sub)),
                                REVOCATION_COUNT_TTL)
-    if int(revocations) >= LOCK_AFTER:
+    locked = int(revocations) >= LOCK_AFTER
+    if locked:
         await r.set(_scoped(ctx, keys.lock(c.company, c.sub)), "1", ex=LOCK_TTL)
+    # Redis is enforced first, so a PostgreSQL failure cannot skip the lock. The durable copy follows (rebuild.py).
+    if ctx.mode == "block":
+        try:
+            await rebuild.record_revocation(c.company, ref, c.sub, REVOKE_TTL)
+        finally:
+            if locked:
+                await rebuild.record_lock(c.company, c.sub, LOCK_TTL)
     return None
