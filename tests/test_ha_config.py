@@ -164,3 +164,9 @@ def test_load_balancer_mounts_only_tls_files(name):
         assert source.startswith("./secrets/gateway/") and source.rsplit("/", 1)[1] in allowed, \
             f"{name} must not mount {source}"
     assert not any(v.split(":")[0] == "./secrets/gateway" for v in SERVICES[name]["volumes"])
+
+
+def test_single_client_entry_point():
+    # Backend Lead (#34): clients must have one entry address. Two published load balancer ports do not meet that.
+    published = [p for n in SERVICES if any(w in blob(n) for w in LB_WORDS) for p in SERVICES[n].get("ports", [])]
+    assert len(published) == 1, f"clients need one entry point, load balancers publish {published}"

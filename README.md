@@ -134,7 +134,7 @@ TLS hardening, protecting several APIs at once.
   company and role checks, so only the gateway can stop abuse there. These routes exist only with
   `DEMO_TEST_ENDPOINTS=1`.
 - Coupon and payment proof are enforced only by the gateway.
-- Redundancy is on a single host: two load balancers (ports 8080 and 8082), two gateway copies, one Redis primary
+- Redundancy is on a single host: one entry port (8080) in front of two load balancers, two gateway copies, one Redis primary
   with one replica and three Sentinels. The host itself, and any one virtual address or port in front of the two load
   balancers, is still a single point of failure. This is not high availability until the failover test passes.
 - Redis failover is asynchronous: writes acknowledged just before a primary loss may be missing after promotion.
