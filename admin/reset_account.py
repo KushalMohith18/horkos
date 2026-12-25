@@ -9,7 +9,6 @@ import sys
 
 from admin import accounts, auth
 from admin.store import Store
-from common import config
 
 
 def reset(store, users: dict, username: str) -> tuple[str, str]:
@@ -26,8 +25,7 @@ def reset(store, users: dict, username: str) -> tuple[str, str]:
 def main(argv: list[str]) -> None:
     if len(argv) != 1:
         raise SystemExit("usage: python -m admin.reset_account <username>")
-    store = Store(config.env("HORKOS_DB", "/data/horkos.db"))
-    accounts.init(store)
+    store = Store()
     try:
         password, setup_code = reset(store, auth.load_users(), argv[0])
     except ValueError as error:

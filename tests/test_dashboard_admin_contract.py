@@ -32,8 +32,8 @@ async def redis():
 
 
 @pytest.fixture
-async def app(redis, tmp_path):
-    app = create_app(redis=redis, db_path=str(tmp_path / "contract.db"), users=USERS)
+async def app(redis, pg):
+    app = create_app(redis=redis, **pg.dsns(), users=USERS)
     await routes_rules.on_startup(app)
     now = time.time()
     app.state.store.ingest([ev("a1", "acme", ts=now - 3), ev("a2", "acme", ts=now - 2),

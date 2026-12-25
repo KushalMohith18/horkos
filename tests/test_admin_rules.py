@@ -28,8 +28,8 @@ async def redis():
 
 
 @pytest.fixture
-async def app(redis, tmp_path):
-    app = create_app(redis=redis, db_path=str(tmp_path / "rules.db"), users=USERS)
+async def app(redis, pg):
+    app = create_app(redis=redis, **pg.dsns(), users=USERS)
     await routes_rules.on_startup(app)
     return app
 
@@ -364,10 +364,10 @@ async def test_restart_restores_the_chosen_mode_and_never_overwrites(app, redis)
     assert await redis.hget(keys.settings("globex"), "mode") == "block"    # live value kept
 
 
-async def test_startup_keeps_a_mode_chosen_before_the_db_record_existed(app, redis):
+async def test_startup_keeps_a_mode_chosen_before_the_db_record_existed(app, redis, pg):
     await redis.hset(keys.settings("acme"), "mode", "block")          # chosen before this change, no DB row
     await routes_rules.on_startup(app)
-    assert app.state.store.conn.execute("SELECT mode FROM company_mode WHERE company = 'acme'").fetchone() == ("block",)
+    assert pg.query("SELECT mode FROM company_mode WHERE company = 'acme'") == [("block",)]
     await redis.delete(keys.settings("acme"))                         # Redis then loses it
     await routes_rules.on_startup(app)
     assert await redis.hget(keys.settings("acme"), "mode") == "block"  # not published as alert
@@ -425,14 +425,14 @@ async def test_repair_restores_gateway_keys_lost_while_admin_runs(app, redis):
     assert await redis.hget(keys.settings("acme"), "mode") == "block"  # lost data never weakens the mode
 
 
-async def test_repair_restores_only_unexpired_unrevoked_session_revocations(app, redis):
+async def test_repair_restores_only_unexpired_unrevoked_session_revocations(app, redis, pg):
     store, now = app.state.store, time.time()
-    with store.transaction():
-        store.audit("acme", "admin", "session.revoke", "session:s-live", "reason", ts=now)
-        store.audit("acme", "admin", "session.revoke", "session:s-unblocked", "reason", ts=now)
-        store.audit("acme", "admin", "session.unblock", "session:s-unblocked", "reason", ts=now)
-        store.audit("acme", "admin", "session.revoke", "session:s-expired", "reason",
-                    ts=now - routes_timeline.SESSION_TTL - 10)
+    with store.transaction("acme"):
+        store.audit("acme", "admin", "session.revoke", "session:s-live", "reason")
+        store.audit("acme", "admin", "session.revoke", "session:s-unblocked", "reason")
+        store.audit("acme", "admin", "session.unblock", "session:s-unblocked", "reason")
+        store.audit("acme", "admin", "session.revoke", "session:s-expired", "reason")
+    pg.backdate("session:s-expired", now - routes_timeline.SESSION_TTL - 10)
     await redis.delete(keys.routes())
     await routes_rules.repair(app)
     assert await redis.exists(keys.revoked("acme", "s-live"))
@@ -443,11 +443,11 @@ async def test_repair_restores_only_unexpired_unrevoked_session_revocations(app,
 
 def auto_revoke(store, sid: str, user: str, ts: float, company: str = "acme") -> None:
     store._apply(Event(request_id=sid, company=company, user_id=user, role="customer", session_ref=sid,
-                       operation="GET /orders/{id}", decision="revoke", ts=ts).model_dump_json())
+                       operation="GET /orders/{id}", decision="revoke", ts=ts).model_dump_json(), f"{sid}:{ts}")
 
 
 @pytest.mark.parametrize("restore", [routes_rules.repair, routes_rules.on_startup])
-async def test_automatic_revocations_and_locks_survive_redis_loss(app, redis, restore):
+async def test_automatic_revocations_and_locks_survive_redis_loss(app, redis, restore, pg):
     store, now = app.state.store, time.time()
     auto_revoke(store, "s-1", "u-locked", now - 100)
     auto_revoke(store, "s-2", "u-locked", now - 50)
@@ -456,9 +456,11 @@ async def test_automatic_revocations_and_locks_survive_redis_loss(app, redis, re
     auto_revoke(store, "s-old", "u-old", now - keys.REVOKE_TTL - 10)
     auto_revoke(store, "s-4", "u-cleared", now - 100)
     auto_revoke(store, "s-5", "u-cleared", now - 90)
-    with store.transaction():
-        store.audit("acme", "admin", "user.unblock", "user:u-cleared", "reason", ts=now - 10)
-        store.audit("acme", "admin", "session.unblock", "session:s-5", "reason", ts=now - 10)
+    with store.transaction("acme"):
+        store.audit("acme", "admin", "user.unblock", "user:u-cleared", "reason")
+        store.audit("acme", "admin", "session.unblock", "session:s-5", "reason")
+    pg.backdate("user:u-cleared", now - 10)
+    pg.backdate("session:s-5", now - 10)
     await redis.flushall()
     await restore(app)
     for sid in ("s-1", "s-2", "s-3", "s-4"):

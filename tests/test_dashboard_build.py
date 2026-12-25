@@ -20,8 +20,8 @@ def test_dashboard_ships_the_icon_it_declares():
     assert (ROOT / "dashboard" / "public" / "favicon.svg").is_file()
 
 
-async def test_admin_app_sends_a_strict_content_security_policy(redis, tmp_path):
-    app = create_app(redis=redis, db_path=str(tmp_path / "a.db"), users=[])
+async def test_admin_app_sends_a_strict_content_security_policy(redis, pg):
+    app = create_app(redis=redis, **pg.dsns(), users=[])
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="https://admin") as client:
         headers = (await client.get("/health")).headers
     assert headers["content-security-policy"] == "default-src 'self'; frame-ancestors 'none'"

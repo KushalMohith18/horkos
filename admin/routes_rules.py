@@ -42,35 +42,6 @@ ID_PATTERN = r"^[A-Za-z0-9_-]{1,64}$"
 EMAIL_PATTERN = r"^[^@\s]{1,64}@[^@\s]{1,253}$"
 ROLE_NAMES = Literal["customer", "admin"]
 
-SCHEMA = """
-CREATE TABLE IF NOT EXISTS rules_state (
-    company TEXT PRIMARY KEY,
-    version INTEGER NOT NULL,
-    spec TEXT
-);
-CREATE TABLE IF NOT EXISTS access_rows (
-    id INTEGER PRIMARY KEY AUTOINCREMENT,
-    company TEXT NOT NULL,
-    operation TEXT NOT NULL,
-    draft TEXT NOT NULL,
-    approved TEXT,
-    change TEXT NOT NULL,
-    UNIQUE (company, operation)
-);
-CREATE TABLE IF NOT EXISTS route_table (
-    id INTEGER PRIMARY KEY CHECK (id = 1),
-    routes TEXT NOT NULL
-);
-CREATE TABLE IF NOT EXISTS company_mode (company TEXT PRIMARY KEY, mode TEXT NOT NULL);
-CREATE TABLE IF NOT EXISTS id_names (
-    company TEXT NOT NULL,
-    name TEXT NOT NULL,
-    type TEXT,  -- NULL: marked as not owned
-    PRIMARY KEY (company, name)
-);
-"""
-
-
 class RuleEdit(BaseModel):
     model_config = ConfigDict(extra="forbid")  # object_refs, creates, sensitivity, prev_step are refused (422)
     version: int
@@ -107,36 +78,37 @@ class OwnershipImport(BaseModel):
 # Reads and writes of the company's own rows, inside the caller's transaction.
 
 def _version(c, company: str) -> int:
-    row = c.execute("SELECT version FROM rules_state WHERE company = ?", (company,)).fetchone()
+    row = c.execute("SELECT version FROM rules_state WHERE company = %s", (company,)).fetchone()
     return row[0] if row else 0
 
 
 def _bump(c, company: str, spec: Optional[str] = None) -> int:
     """Every write moves the table version, so a stale client gets 409. A spec upload also stores the spec."""
-    c.execute("INSERT INTO rules_state (company, version, spec) VALUES (?, 1, ?) "
-              "ON CONFLICT(company) DO UPDATE SET version = version + 1, spec = COALESCE(?, spec)",
+    c.execute("INSERT INTO rules_state (company, version, spec) VALUES (%s, 1, %s) "
+              "ON CONFLICT (company) DO UPDATE SET version = rules_state.version + 1, "
+              "spec = COALESCE(%s, rules_state.spec)",
               (company, spec, spec))
     return _version(c, company)
 
 
 def _prior_spec(c, company: str) -> Optional[dict]:
-    row = c.execute("SELECT spec FROM rules_state WHERE company = ?", (company,)).fetchone()
+    row = c.execute("SELECT spec FROM rules_state WHERE company = %s", (company,)).fetchone()
     return json.loads(row[0]) if row and row[0] else None
 
 
 def _rows(c, company: str) -> list:
-    return c.execute("SELECT id, operation, draft, approved, change FROM access_rows WHERE company = ? ORDER BY id",
+    return c.execute("SELECT id, operation, draft, approved, change FROM access_rows WHERE company = %s ORDER BY id",
                      (company,)).fetchall()
 
 
 def _row(c, company: str, rule_id: int):
-    return c.execute("SELECT id, operation, draft, approved, change FROM access_rows WHERE company = ? AND id = ?",
+    return c.execute("SELECT id, operation, draft, approved, change FROM access_rows WHERE company = %s AND id = %s",
                      (company, rule_id)).fetchone()
 
 
 def id_names(c, company: str) -> dict:
     """ID name -> record type, or None when marked unowned (routes_identifiers writes these)."""
-    return dict(c.execute("SELECT name, type FROM id_names WHERE company = ?", (company,)).fetchall())
+    return dict(c.execute("SELECT name, type FROM id_names WHERE company = %s", (company,)).fetchall())
 
 
 def _unmapped(rule: Rule, names: dict) -> list[str]:
@@ -156,14 +128,16 @@ def redraft(c, company: str) -> None:
         old = Rule.model_validate_json(draft_json)
         if operation in refs and refs[operation] != old.object_refs:
             new = old.model_copy(update={"object_refs": refs[operation]})
-            c.execute("UPDATE access_rows SET draft = ?, change = CASE WHEN approved IS NULL THEN change ELSE 'changed' END "
-                      "WHERE id = ?",
-                      (new.model_dump_json(), rule_id))
+            c.execute("UPDATE access_rows SET draft = %s, change = CASE WHEN approved IS NULL THEN change ELSE 'changed' END "
+                      "WHERE company = %s AND id = %s",
+                      (new.model_dump_json(), company, rule_id))
 
 
 def all_approved(store, company: str) -> bool:
     """No row has an edit or a changed operation waiting for approval."""
-    return all(_view(row)["approved"] for row in _rows(store.conn, company))
+    with store.transaction(company) as c:
+        rows = _rows(c, company)
+    return all(_view(row)["approved"] for row in rows)
 
 
 def _company_part(rule: Rule) -> dict:
@@ -214,18 +188,18 @@ def _apply(c, company: str, spec: dict, prior: Optional[dict]) -> tuple[dict, li
         draft = draft.model_copy(update={"approved": False})
         routes.append(draft.model_dump())
         if old is None:
-            c.execute("INSERT INTO access_rows (company, operation, draft, approved, change) VALUES (?, ?, ?, NULL, ?)",
+            c.execute("INSERT INTO access_rows (company, operation, draft, approved, change) VALUES (%s, %s, %s, NULL, %s)",
                       (company, rule.operation, draft.model_dump_json(), kind))
         else:
-            c.execute("UPDATE access_rows SET draft = ?, change = ? WHERE id = ?",
-                      (draft.model_dump_json(), old[4] if kind == "unchanged" else kind, old[0]))  # pending until approved
+            c.execute("UPDATE access_rows SET draft = %s, change = %s WHERE company = %s AND id = %s",
+                      (draft.model_dump_json(), old[4] if kind == "unchanged" else kind, company, old[0]))  # pending until approved
     for operation in change["removed"]:
-        c.execute("DELETE FROM access_rows WHERE company = ? AND operation = ?", (company, operation))
+        c.execute("DELETE FROM access_rows WHERE company = %s AND operation = %s", (company, operation))
     return change, routes
 
 
 def _set_routes(c, routes: list[dict]) -> None:
-    c.execute("INSERT INTO route_table (id, routes) VALUES (1, ?) ON CONFLICT(id) DO UPDATE SET routes = excluded.routes",
+    c.execute("INSERT INTO route_table (id, routes) VALUES (1, %s) ON CONFLICT (id) DO UPDATE SET routes = excluded.routes",
               (json.dumps(routes),))
 
 
@@ -237,7 +211,8 @@ def _published_routes(c) -> dict:
 # Publishing to Redis: the gateway reads these keys only (contracts section 8).
 
 async def publish_routes(app) -> None:
-    row = app.state.store.conn.execute("SELECT routes FROM route_table WHERE id = 1").fetchone()
+    with app.state.store.transaction() as c:
+        row = c.execute("SELECT routes FROM route_table WHERE id = 1").fetchone()
     if row:
         await app.state.redis.set(keys.routes(), row[0])
         await app.state.redis.incr(keys.routes_version())
@@ -245,8 +220,8 @@ async def publish_routes(app) -> None:
 
 async def publish_company(app, company: str) -> None:
     """The approved version of each row, or its draft when it was never approved."""
-    rows = app.state.store.conn.execute("SELECT draft, approved FROM access_rows WHERE company = ? ORDER BY id",
-                                        (company,)).fetchall()
+    with app.state.store.transaction(company) as c:
+        rows = c.execute("SELECT draft, approved FROM access_rows WHERE company = %s ORDER BY id", (company,)).fetchall()
     redis = app.state.redis
     await redis.set(keys.rules(company), json.dumps([json.loads(approved or draft) for draft, approved in rows]))
     await redis.hincrby(keys.settings(company), "config_version", 1)
@@ -263,8 +238,7 @@ async def publish(app, company: str, actor: str, action: str, target: str) -> No
         for name in sorted(pending):
             await publish_company(app, name)
     except Exception:
-        with app.state.store.transaction():
-            app.state.store.audit(company, actor, f"{action}.failed", target, "publish to the gateway failed")
+        app.state.store.audit(company, actor, f"{action}.failed", target, "publish to the gateway failed")
         raise HTTPException(503, "saved, but the gateway was not updated; the next change publishes it")
     pending.clear()
 
@@ -333,15 +307,17 @@ async def _seed_owners(redis) -> None:
 
 
 def save_mode(store, company: str, mode: str) -> None:
-    store.conn.execute("INSERT INTO company_mode (company, mode) VALUES (?, ?) "
-                       "ON CONFLICT(company) DO UPDATE SET mode = excluded.mode", (company, mode))
+    with store.transaction(company) as c:
+        c.execute("INSERT INTO company_mode (company, mode) VALUES (%s, %s) "
+                  "ON CONFLICT (company) DO UPDATE SET mode = excluded.mode", (company, mode))
 
 
 async def _publish_mode(app, company: str) -> None:
     """Fills a missing mode with the last one an admin chose (alert if never chosen), so a restart after lost
     Redis data cannot turn block into alert. Never overwrites."""
     store, redis = app.state.store, app.state.redis
-    row = store.conn.execute("SELECT mode FROM company_mode WHERE company = ?", (company,)).fetchone()
+    with store.transaction(company) as c:
+        row = c.execute("SELECT mode FROM company_mode WHERE company = %s", (company,)).fetchone()
     live = await redis.hget(keys.settings(company), "mode")
     if row is None and live in ("alert", "block"):
         save_mode(store, company, live)   # a mode chosen before the DB record existed is kept for the next restart
@@ -355,13 +331,12 @@ async def _publish_mode(app, company: str) -> None:
 async def on_startup(app) -> None:
     """Drafts the demo spec for a company that has no table yet, seeds demo owners, and publishes what is stored."""
     store = app.state.store
-    store.conn.executescript(SCHEMA)
     demo = drafting.load_spec(DEMO_SPEC.read_bytes())
-    with store.transaction() as c:
-        for company in seed.COMPANIES:
+    for company in seed.COMPANIES:
+        with store.transaction(company) as c:
             if _prior_spec(c, company) is None:
                 _, routes = _apply(c, company, demo, None)
-                c.execute("INSERT INTO rules_state (company, version, spec) VALUES (?, 0, ?)",
+                c.execute("INSERT INTO rules_state (company, version, spec) VALUES (%s, 0, %s)",
                           (company, json.dumps(demo, default=str)))
                 if c.execute("SELECT 1 FROM route_table WHERE id = 1").fetchone() is None:
                     _set_routes(c, routes)
@@ -376,8 +351,8 @@ async def on_startup(app) -> None:
 
 @router.get("/access-rules")
 async def list_rules(request: Request, user: User = Depends(require_user)):
-    c = request.app.state.store.conn
-    return {"version": _version(c, user.company), "items": [_view(r) for r in _rows(c, user.company)]}
+    with request.app.state.store.transaction(user.company) as c:
+        return {"version": _version(c, user.company), "items": [_view(r) for r in _rows(c, user.company)]}
 
 
 @router.post("/specs")
@@ -401,14 +376,13 @@ async def upload_spec(request: Request, user: User = Depends(require_admin_step_
             routes = {r.operation: _route_part(r.model_dump()) for r in drafting.draft(spec)}
         except drafting.SpecError as exc:
             raise HTTPException(422, str(exc))
-        with store.transaction() as c:
+        with store.transaction(user.company) as c:
             if routes == _published_routes(c):
                 _bump(c, user.company, json.dumps(spec, default=str))
                 redraft(c, user.company)  # a new field may carry an ID name the company has mapped
                 store.audit(user.company, user.username, "spec.upload", "specs", "routes unchanged")
                 return {"added": [], "changed": [], "removed": []}
-        with store.transaction():
-            store.audit(user.company, user.username, "spec.upload.refused", "specs", "route change")
+        store.audit(user.company, user.username, "spec.upload.refused", "specs", "route change")
     raise HTTPException(403, "route changes need the API owner role")
 
 
@@ -417,11 +391,12 @@ async def edit_rule(rule_id: int, body: RuleEdit, request: Request, user: User =
     app, store = request.app, request.app.state.store
     edits = body.model_dump(exclude={"version"}, exclude_none=True)
     async with app.state.rules_lock:
-        if _row(store.conn, user.company, rule_id) is None:
-            with store.transaction():  # committed before the raise, which would roll it back
-                store.audit(user.company, user.username, "access_rule.edit.refused", "access_rules", "missing id")
+        with store.transaction(user.company) as c:
+            found = _row(c, user.company, rule_id)
+        if found is None:
+            store.audit(user.company, user.username, "access_rule.edit.refused", "access_rules", "missing id")
             raise HTTPException(404, "not found")  # another company's row is the same as a missing one
-        with store.transaction() as c:
+        with store.transaction(user.company) as c:
             row = _row(c, user.company, rule_id)
             if body.version != _version(c, user.company):
                 raise HTTPException(409, "stale version")
@@ -435,7 +410,8 @@ async def edit_rule(rule_id: int, body: RuleEdit, request: Request, user: User =
                 if ceiling is None or edits["rate_limit_per_min"] > ceiling:
                     raise HTTPException(422, "rate limit is above the route value")
             updated = draft.model_copy(update={**edits, "approved": False})
-            c.execute("UPDATE access_rows SET draft = ? WHERE id = ?", (updated.model_dump_json(), rule_id))
+            c.execute("UPDATE access_rows SET draft = %s WHERE company = %s AND id = %s",
+                      (updated.model_dump_json(), user.company, rule_id))
             _bump(c, user.company)
             store.audit(user.company, user.username, "access_rule.edit", f"rule:{draft.operation}",
                         json.dumps(edits, sort_keys=True))
@@ -449,7 +425,7 @@ async def approve_rules(body: Approve, request: Request, user: User = Depends(re
     app, store = request.app, request.app.state.store
     ids = sorted(set(body.ids))
     async with app.state.rules_lock:
-        with store.transaction() as c:
+        with store.transaction(user.company) as c:
             if body.version != _version(c, user.company):
                 raise HTTPException(409, "stale version")
             rows = [_row(c, user.company, rule_id) for rule_id in ids]
@@ -460,15 +436,14 @@ async def approve_rules(body: Approve, request: Request, user: User = Depends(re
             names = id_names(c, user.company)
             unmapped = sorted({n for row in rows for n in _unmapped(Rule.model_validate_json(row[2]), names)})
         if unmapped:
-            with store.transaction():
-                store.audit(user.company, user.username, "access_rule.approve.refused", "access_rules",
+            store.audit(user.company, user.username, "access_rule.approve.refused", "access_rules",
                             f"unmapped: {', '.join(unmapped)}"[:500])
             raise HTTPException(422, f"map these path IDs or mark them unowned first: {', '.join(unmapped)}")
-        with store.transaction() as c:  # rules_lock is held, so the rows read above have not changed
+        with store.transaction(user.company) as c:  # rules_lock is held, so the rows read above have not changed
             for row in rows:
                 approved = Rule.model_validate_json(row[2]).model_copy(update={"approved": True})
-                c.execute("UPDATE access_rows SET approved = ?, change = 'unchanged' WHERE id = ?",
-                          (approved.model_dump_json(), row[0]))
+                c.execute("UPDATE access_rows SET approved = %s, change = 'unchanged' WHERE company = %s AND id = %s",
+                          (approved.model_dump_json(), user.company, row[0]))
             _bump(c, user.company)
             store.audit(user.company, user.username, "access_rule.approve", "access_rules", json.dumps(ids))
         await publish(app, user.company, user.username, "access_rule.approve", "access_rules")
@@ -481,7 +456,6 @@ async def import_ownership(body: OwnershipImport, request: Request, user: User =
     would let another company's record be read through an unprotected backend (D9). Owners of the demo records are
     seeded at startup. The API owner role will take this over."""
     store = request.app.state.store
-    with store.transaction():
-        store.audit(user.company, user.username, "ownership.import.refused", "ownership",
+    store.audit(user.company, user.username, "ownership.import.refused", "ownership",
                     f"objects={len(body.objects)} accounts={len(body.accounts)}")
     raise HTTPException(403, "ownership import needs the API owner role")

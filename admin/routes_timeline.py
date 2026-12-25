@@ -49,7 +49,7 @@ async def _change(request: Request, user: User, action: str, target: str, detail
         if gate is not None:
             await gate()  # raises to refuse the change: nothing is audited or written
         try:
-            with store.transaction():
+            with store.transaction(user.company):
                 store.audit(user.company, user.username, action, target, detail)
                 if event_id is not None:
                     store.feedback(user.company, event_id, detail, user.username)

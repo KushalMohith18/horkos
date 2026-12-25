@@ -13,10 +13,12 @@ import yaml
 from common import db, migrate
 
 SQL = db.schema_sql()
-COMPANY_TABLES = ["access_rules", "object_owners", "share_grants", "claims", "events", "app_users", "revocations", "locks"]
+COMPANY_TABLES = ["access_rules", "object_owners", "share_grants", "claims", "events", "app_users", "revocations", "locks",
+                  "feedback", "company_mode", "rules_state", "access_rows", "id_names"]
 # admin_users has its own policy (company IS NULL for the API owner); tests/test_db_live.py covers it.
 TABLES = ["api_specs", "access_rules", "object_owners", "share_grants", "claims", "events", "audit_log", "admin_users",
-          "app_users", "revocations", "locks"]
+          "app_users", "revocations", "locks", "consumer", "accounts", "feedback", "company_mode", "rules_state",
+          "access_rows", "route_table", "id_names"]
 
 
 def grants_for(role):
@@ -78,7 +80,7 @@ def test_no_public_rights():
 def test_no_company_column_accepts_an_empty_string():
     # An empty company would read as "no company" to unscoped sessions, so every company column refuses it.
     columns = re.findall(r"^  company text[^\n]*,$", SQL, re.M)
-    assert len(columns) == 10
+    assert len(columns) == 15
     assert all("CHECK (company <> '')" in column for column in columns)
 
 
@@ -101,6 +103,13 @@ def test_revoked_share_grants_cannot_be_revived():
 
 def test_audit_function_refuses_another_company_than_the_session():
     assert "p_company IS DISTINCT FROM v_session_company" in SQL
+
+
+def test_admin_store_tables_go_only_to_the_role_that_uses_them():
+    admin_tables = {"accounts", "feedback", "company_mode", "rules_state", "access_rows", "route_table", "id_names"}
+    assert not admin_tables & {obj for role in ("horkos_gateway", "horkos_record_writer") for _, obj in grants_for(role)}
+    assert "consumer" not in {obj for role in ("horkos_gateway", "horkos_admin") for _, obj in grants_for(role)}
+    assert "consumer" in {obj for _, obj in grants_for("horkos_record_writer")}
 
 
 def test_no_secrets_in_schema():

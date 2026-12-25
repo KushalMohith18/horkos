@@ -294,11 +294,11 @@ async def test_grant_refuses_record_named_on_another_records_route(client, redis
 
 
 async def test_grant_made_and_withdrawn_through_admin_api_is_honoured_then_refused(
-        client, redis, token, shared, tmp_path):
+        client, redis, token, shared, tmp_path, pg):
     from admin.app import create_app
     from tests.test_shares import P, USERS, body, session
 
-    admin_app = create_app(redis=redis, db_path=str(tmp_path / "e2e.db"), users=USERS)  # no on_startup: it republishes the demo rules
+    admin_app = create_app(redis=redis, **pg.dsns(), users=USERS)  # no on_startup: it republishes the demo rules
     await redis.hset(keys.account("grantee@acme.test"), mapping={"company": "acme", "user_id": GRANTEE})
     admin = await session(admin_app, "acme-admin", "acme", "admin")
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=admin_app), base_url="https://admin.test") as ac:

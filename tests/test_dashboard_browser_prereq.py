@@ -30,8 +30,8 @@ async def redis():
 
 
 @pytest.fixture
-async def app(redis, tmp_path):
-    app = create_app(redis=redis, db_path=str(tmp_path / "prereq.db"), users=USERS)
+async def app(redis, pg):
+    app = create_app(redis=redis, **pg.dsns(), users=USERS)
     await routes_rules.on_startup(app)
     entries = [ev(i, SCRIPT_TEXT if i == 0 else "ok") for i in range(2000)]
     app.state.store.ingest([*entries], "2-0")

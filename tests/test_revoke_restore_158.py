@@ -1,7 +1,6 @@
 """#158: an admin session revoke survives Redis loss and is restored by the rebuild. Real admin app, real login and CSRF,
 fakeredis, in process. No Docker."""
 import asyncio
-import sqlite3
 import time
 from contextlib import asynccontextmanager
 
@@ -10,6 +9,7 @@ import pytest
 
 from admin import routes_rules, routes_timeline
 from admin.app import create_app
+from admin.store import Unavailable
 from common import keys
 from common.events import Event, session_ref
 from tests.admin_signin import sign_in as full_sign_in, use_mfa_key
@@ -28,9 +28,9 @@ def ev() -> str:
 
 
 @pytest.fixture
-def app(redis, tmp_path, monkeypatch):
+def app(redis, tmp_path, monkeypatch, pg):
     use_mfa_key(monkeypatch, tmp_path)
-    return create_app(redis=redis, db_path=str(tmp_path / "a.db"), users=USERS)
+    return create_app(redis=redis, **pg.dsns(), users=USERS)
 
 
 def browser(app):
@@ -86,10 +86,11 @@ async def test_database_error_on_revoke_answers_503_and_sets_nothing(app, redis,
     app.state.store.ingest([ev()], "1-0")
     store = app.state.store
     async with admin_client(app, "acme-admin") as c:
-        def broken_transaction():
-            raise sqlite3.OperationalError("disk I/O error")
-        monkeypatch.setattr(store, "transaction", broken_transaction)  # after sign-in, which also writes
-        assert (await c.post(f"{API}/sessions/{REF}/revoke", json={"reason": "r"})).status_code == 503
+        def broken_transaction(*args, **kwargs):
+            raise Unavailable()
+        with monkeypatch.context() as broken:  # after sign-in, which also writes
+            broken.setattr(store, "transaction", broken_transaction)
+            assert (await c.post(f"{API}/sessions/{REF}/revoke", json={"reason": "r"})).status_code == 503
     assert not await redis.exists(keys.revoked("acme", REF))
     assert "session.revoke" not in audit_actions(store, "acme")
 
@@ -135,7 +136,7 @@ async def test_manual_revoke_survives_loss_of_only_the_revoke_key(app, redis):
 
 def auto_revoke(store, sid: str, user: str, ts: float) -> None:
     store._apply(Event(request_id=sid, company="acme", user_id=user, role="customer", session_ref=sid,
-                       operation="GET /orders/{order_id}", decision="revoke", ts=ts).model_dump_json())
+                       operation="GET /orders/{order_id}", decision="revoke", ts=ts).model_dump_json(), f"{sid}:{ts}")
 
 
 async def test_user_lock_survives_loss_of_only_the_lock_key(app, redis):

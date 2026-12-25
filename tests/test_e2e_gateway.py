@@ -73,7 +73,7 @@ async def test_payment_flow_through_the_gateway(tmp_path, monkeypatch, redis, pu
     await upstream.aclose()
 
 
-async def test_shared_record_through_gateway_and_demo_api(tmp_path, monkeypatch, redis, publish):
+async def test_shared_record_through_gateway_and_demo_api(tmp_path, monkeypatch, redis, publish, pg):
     base, merged = tmp_path / "secrets", tmp_path / "merged"
     init_secrets.main(base)
     merged.mkdir()
@@ -116,7 +116,7 @@ async def test_shared_record_through_gateway_and_demo_api(tmp_path, monkeypatch,
         unshared = f"/orders/{r.json()['id']}"
         # The grant goes through the admin share writer (the same code the admin API calls), not a hand-set Redis key.
         await redis.hset(keys.account("c2@acme.test"), mapping={"company": company, "user_id": "u-acme-c2"})
-        store = Store(str(tmp_path / "shares.db"))
+        store = Store(**pg.dsns())
         admin = User(username="acme-admin", company=company, role="admin")
 
         async def share(level, ttl=600):
