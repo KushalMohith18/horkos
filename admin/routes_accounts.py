@@ -40,7 +40,7 @@ class RoleChange(BaseModel):
 
 def _target(request: Request, username: str) -> Optional[dict]:
     """The account as stored (disabled ones too), from the database or else the secret file. None if it does not exist."""
-    row = accounts.get(request.app.state.store, username)
+    row = accounts.read(request.app.state.store, request.app.state.users, username)
     if row["role"] is not None:
         return {"company": row["company"], "role": row["role"], "disabled": row["disabled"]}
     seed = request.app.state.users.get(username)
@@ -61,7 +61,7 @@ def _audit(request: Request, company: Optional[str], actor: str, action: str, us
 async def list_accounts(request: Request, user: User = Depends(require_owner_step_up)):
     items = {name: {"username": name, "company": e["company"], "role": e["role"], "disabled": False}
              for name, e in request.app.state.users.items()}
-    with request.app.state.store.transaction() as c:
+    with request.app.state.store.account_transaction(None) as c:  # the API owner login sees every company's accounts
         rows = c.execute("SELECT username, company, role, disabled FROM accounts WHERE role IS NOT NULL").fetchall()
     for name, company, role, disabled in rows:
         items[name] = {"username": name, "company": company, "role": role, "disabled": bool(disabled)}

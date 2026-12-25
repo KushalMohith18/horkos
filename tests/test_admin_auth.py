@@ -131,7 +131,7 @@ async def test_enrolment_sets_host_cookie_and_returns_recovery_codes_once(admin_
 
 async def test_secret_is_encrypted_at_rest_and_not_returned_after_enrolment(admin_client, clock, redis_store):
     secret, r = await enrol(admin_client, clock)
-    stored = accounts.get(admin_client._transport.app.state.store, "acme-admin")["mfa"]
+    stored = accounts.read(admin_client._transport.app.state.store, admin_client._transport.app.state.users, "acme-admin")["mfa"]
     assert secret not in stored and secret not in r.text
     assert secret not in (await admin_client.get(P + "/auth/me")).text
 
@@ -242,7 +242,8 @@ async def test_session_is_refreshed_by_activity_until_8_hours(admin_client, cloc
 
 async def test_bumping_account_session_version_voids_sessions(admin_client, clock, redis_store):
     await enrol(admin_client, clock)
-    auth.bump_session_version(admin_client._transport.app.state.store, "acme-admin")
+    app = admin_client._transport.app
+    auth.bump_session_version(app.state.store, app.state.users, "acme-admin")
     assert (await admin_client.get(P + "/auth/me")).status_code == 401
 
 
@@ -313,10 +314,11 @@ async def test_second_enrolment_cannot_overwrite_the_first(admin_client, clock):
     await first_password(admin_client)
     secret = (await admin_client.post(P + "/auth/mfa/enroll")).json()["secret"]
     store = admin_client._transport.app.state.store
-    assert accounts.save_mfa(store, "acme-admin", "enrolled by another sign-in", old=None)
+    with store.account_transaction("acme"):  # the account's company login, as in production (#238)
+        assert accounts.save_mfa(store, "acme-admin", "enrolled by another sign-in", old=None)
     r = await admin_client.post(P + "/auth/mfa/enroll/confirm", json={"code": _code(secret, clock)})
     assert r.status_code == 401
-    assert accounts.get(store, "acme-admin")["mfa"] == "enrolled by another sign-in"
+    assert accounts.read(store, admin_client._transport.app.state.users, "acme-admin")["mfa"] == "enrolled by another sign-in"
 
 
 async def test_pending_sign_in_is_void_once_the_account_is_removed(admin_client):
@@ -359,7 +361,7 @@ async def test_password_alone_cannot_claim_a_new_account(admin_client, code):
                                 json={"new_password": PW["acme-admin"], "setup_code": code})
     assert r.status_code == 401 and r.json() == {"error": "setup code is wrong"}
     assert (await admin_client.post(P + "/auth/mfa/enroll")).status_code == 403
-    assert accounts.get(admin_client._transport.app.state.store, "acme-admin")["password_hash"] is None
+    assert accounts.read(admin_client._transport.app.state.store, admin_client._transport.app.state.users, "acme-admin")["password_hash"] is None
     assert "auth.mfa_failed" in actions(admin_client)
 
 
@@ -391,7 +393,7 @@ async def test_signed_in_password_change_needs_csrf_a_fresh_code_and_the_current
     clock.now += mfa.FRESH_SECONDS + 1
     stale = await admin_client.post(P + "/auth/password", json=body, headers=csrf)
     assert stale.json() == {"error": "fresh code required"}
-    assert accounts.get(admin_client._transport.app.state.store, "acme-admin")["version"] == 1
+    assert accounts.read(admin_client._transport.app.state.store, admin_client._transport.app.state.users, "acme-admin")["version"] == 1
 
 
 async def test_password_change_ends_every_session(admin_client, clock):
@@ -443,7 +445,7 @@ async def test_reset_during_enrolment_discards_the_old_authenticator(admin_clien
     monkeypatch.setattr(mfa, "attempt", reset_meanwhile)
     r = await admin_client.post(P + "/auth/mfa/enroll/confirm", json={"code": _code(secret, clock)})
     assert r.status_code == 401
-    assert accounts.get(state.store, "acme-admin")["mfa"] is None
+    assert accounts.read(state.store, state.users, "acme-admin")["mfa"] is None
 
 
 async def test_recovery_code_used_for_step_up_is_audited(admin_client, clock):
@@ -666,7 +668,7 @@ async def test_password_change_and_its_audit_row_commit_together(admin_client, m
     monkeypatch.setattr(state.store, "audit", disk_full)
     with pytest.raises(RuntimeError):
         await admin_client.post(P + "/auth/password", json={"new_password": PW["acme-admin"], "setup_code": "setup-a"})
-    account = accounts.get(state.store, "acme-admin")
+    account = accounts.read(state.store, state.users, "acme-admin")
     assert account["password_hash"] is None and account["must_change"] == 1  # nothing changed without its row
 
 
@@ -681,14 +683,14 @@ async def test_enrolment_and_its_audit_row_commit_together(admin_client, clock, 
     monkeypatch.setattr(state.store, "audit", disk_full)
     with pytest.raises(RuntimeError):
         await admin_client.post(P + "/auth/mfa/enroll/confirm", json={"code": _code(secret, clock)})
-    assert accounts.get(state.store, "acme-admin")["mfa"] is None  # no authenticator without its audit row
+    assert accounts.read(state.store, state.users, "acme-admin")["mfa"] is None  # no authenticator without its audit row
 
 
 async def test_recovery_code_spend_and_signed_in_change_need_their_audit_rows(admin_client, clock, monkeypatch):
     _, r = await enrol(admin_client, clock)
     csrf = {"X-CSRF-Token": r.json()["csrf_token"]}
     state = admin_client._transport.app.state
-    before = accounts.get(state.store, "acme-admin")
+    before = accounts.read(state.store, state.users, "acme-admin")
 
     def disk_full(*_args, **_kwargs):
         raise RuntimeError("disk full")
@@ -700,4 +702,4 @@ async def test_recovery_code_spend_and_signed_in_change_need_their_audit_rows(ad
     with pytest.raises(RuntimeError):
         await admin_client.post(P + "/auth/password", headers=csrf,
                                 json={"current_password": PW["acme-admin"], "new_password": "another-password-2"})
-    assert accounts.get(state.store, "acme-admin") == before  # code not spent, password not changed
+    assert accounts.read(state.store, state.users, "acme-admin") == before  # code not spent, password not changed

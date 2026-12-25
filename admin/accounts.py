@@ -14,6 +14,19 @@ def hash_code(code: str) -> str:
     return hashlib.sha256(code.encode()).hexdigest()
 
 
+def scope(store, users: dict, username: str) -> str | None:
+    """The company whose login may see this account: the database's, else the secret file's. None: the API owner's."""
+    with store.transaction() as c:
+        company = c.execute("SELECT account_company(%s)", (username,)).fetchone()[0]
+    return company if company is not None else (users.get(username) or {}).get("company")
+
+
+def read(store, users: dict, username: str) -> dict:
+    """get, on the login of the account's company: a company login cannot see another company's account."""
+    with store.account_transaction(scope(store, users, username)):
+        return get(store, username)
+
+
 def get(store, username: str) -> dict:
     with store.transaction() as c:
         row = c.execute(f"SELECT {', '.join(NEW)} FROM accounts WHERE username = %s", (username,)).fetchone()
@@ -23,7 +36,9 @@ def get(store, username: str) -> dict:
 def _update(store, username: str, assignments: str, where: str, args: tuple) -> bool:
     sql = f"UPDATE accounts SET {assignments} WHERE username = %s{where}"  # fixed text from this module only
     with store.transaction() as c:
-        c.execute("INSERT INTO accounts (username) VALUES (%s) ON CONFLICT (username) DO NOTHING", (username,))
+        # The row takes the login's own company (server-side, from the login); another company's row stays invisible.
+        c.execute("INSERT INTO accounts (username, company) VALUES (%s, horkos_login_company()) "
+                  "ON CONFLICT (username) DO NOTHING", (username,))
         return c.execute(sql, args).rowcount == 1
 
 
