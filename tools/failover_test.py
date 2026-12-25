@@ -1,17 +1,24 @@
 """Live failover drill (#49). QA runs it against the compose stack; it is not part of the unit test run.
 
 Stops ONE container of the part with `docker stop`, probes the gateway until protection answers again, starts the
-container again and writes the result. The target is found with `docker compose ps -q`:
-  - redis, postgres: the container that reports the writable primary (the one a failover must replace).
-  - gateway, record_writer, lb_a: the first of at least two running copies (the other copy must take over).
-Probes send no real credential and no body:
+container again and writes the result. Targets (compose service names):
+  - redis: redis or redis_replica, whichever reports the writable master (TLS and password, read inside the container).
+  - postgres: postgres or postgres_standby, whichever is not in recovery.
+  - lb_a: the single lb_a container; lb_b must be running so the edge still answers.
+  - gateway: the first of at least two running copies (the other copy must take over).
+  - record_writer: the copy that holds the writer advisory lock (found by client address). Recovery also needs
+    the lock taken by another running copy.
+Probes send no real credential except the signed-in token QA passes in a file (never logged):
   - GET /me without a token must be answered 401.
   - GET /me with a forged token must be answered 401. A 200 for either is an unchecked forward (drill fails).
+  - GET /me with the signed-in token must be answered 200 (protection serves the real user again).
+  - GET /me with the same token, signature altered, must be answered 401.
   - GET /products must be answered 200 once the stack is back.
-Recovery means all three answers are as expected. Nothing is logged except status codes and timings.
+Recovery means all five answers are as expected and, for record_writer, the lock moved. Nothing is logged except
+status codes and timings. Before stopping, the probes must already give the expected answers (no silent pass).
 
 Usage (from the repo root, after `docker compose up -d`):
-  python tools/failover_test.py --part redis --out failover-redis.json --ca secrets/client/ca.pem
+  python tools/failover_test.py --part redis --token-file secrets/client/drill_token --out failover-redis.json --ca secrets/client/ca.pem
 Parts: redis, postgres, lb_a, gateway, record_writer.
 """
 import argparse
@@ -23,21 +30,38 @@ import time
 
 import httpx
 
-PARTS = {"redis": "redis", "postgres": "postgres", "lb_a": "lb_a", "gateway": "gateway", "record_writer": "record_writer"}
+PARTS = {
+    "redis": ["redis", "redis_replica"],
+    "postgres": ["postgres", "postgres_standby"],
+    "lb_a": ["lb_a"],
+    "gateway": ["gateway"],
+    "record_writer": ["record_writer"],
+}
 DEFAULT_BASE = f"https://127.0.0.1:{os.environ.get('HORKOS_GATEWAY_PORT', '8080')}"
 FORGED_AUTH = {"Authorization": "Bearer forged.token.value"}  # malformed JWT, never valid; not a credential
-EXPECTED = (401, 401, 200)  # (no token, forged token, public)
+# no token, forged token, signed-in token, signed-in token with altered signature, public
+EXPECTED = (401, 401, 200, 401, 200)
+WRITER_LOCK = 0x686F726B  # same key as admin/store.py: one active record writer across all copies
+LOCK_HOLDER_SQL = (
+    "select a.client_addr from pg_locks l join pg_stat_activity a on a.pid = l.pid "
+    f"where l.locktype = 'advisory' and l.granted and l.classid = 0 and l.objid = {WRITER_LOCK}"
+)
 
 
-def probe(client: httpx.Client, base: str) -> tuple[int | None, int | None, int | None]:
-    """(no-token /me, forged-token /me, public /products). None when unreachable."""
+def probe(client: httpx.Client, base: str, token: str) -> tuple:
+    """Answers for EXPECTED's probes. All None when unreachable."""
+    tampered = token[:-1] + ("A" if token[-1] != "A" else "B")
     try:
-        protected = client.get(base + "/me").status_code
-        forged = client.get(base + "/me", headers=FORGED_AUTH).status_code
-        public = client.get(base + "/products").status_code
+        answers = (
+            client.get(base + "/me").status_code,
+            client.get(base + "/me", headers=FORGED_AUTH).status_code,
+            client.get(base + "/me", headers={"Authorization": f"Bearer {token}"}).status_code,
+            client.get(base + "/me", headers={"Authorization": f"Bearer {tampered}"}).status_code,
+            client.get(base + "/products").status_code,
+        )
     except httpx.HTTPError:
-        return None, None, None
-    return protected, forged, public
+        return (None,) * len(EXPECTED)
+    return answers
 
 
 def docker(*args: str) -> str:
@@ -45,40 +69,76 @@ def docker(*args: str) -> str:
 
 
 def running_ids(service: str) -> list[str]:
-    return docker("compose", "ps", "-q", service).split()
+    return docker("compose", "ps", "-q", "--status", "running", service).split()
+
+
+def container_ips(cid: str) -> set[str]:
+    return set(docker("inspect", "-f", "{{range .NetworkSettings.Networks}}{{.IPAddress}} {{end}}", cid).split())
 
 
 def is_primary(service: str, cid: str) -> bool:
-    if service == "redis":
-        return docker("exec", cid, "redis-cli", "role").split()[:1] == ["master"]
+    if service.startswith("redis"):
+        out = docker("exec", cid, "sh", "-c", 'redis-cli --tls --cacert /run/horkos/ca_cert.pem -p 6379 '
+                     '-a "$(cat /run/horkos/redis_password)" --no-auth-warning role')
+        return out.split()[:1] == ["master"]
     return docker("exec", cid, "psql", "-U", "postgres", "-tAc", "select not pg_is_in_recovery()").strip() == "t"
 
 
+def primary_postgres() -> str:
+    primaries = [cid for svc in PARTS["postgres"] for cid in running_ids(svc) if is_primary(svc, cid)]
+    if len(primaries) != 1:
+        raise RuntimeError(f"expected one primary postgres, found {len(primaries)}")
+    return primaries[0]
+
+
+def lock_holder_ip() -> str | None:
+    return docker("exec", primary_postgres(), "psql", "-U", "postgres", "-tAc", LOCK_HOLDER_SQL).strip() or None
+
+
 def target_id(part: str) -> str:
-    ids = running_ids(PARTS[part])
     if part in ("redis", "postgres"):
-        primaries = [cid for cid in ids if is_primary(PARTS[part], cid)]
+        primaries = [cid for svc in PARTS[part] for cid in running_ids(svc) if is_primary(svc, cid)]
         if len(primaries) != 1:
             raise RuntimeError(f"expected one primary {part}, found {len(primaries)}")
         return primaries[0]
+    if part == "lb_a":
+        ids, other = running_ids("lb_a"), running_ids("lb_b")
+        if len(ids) != 1 or not other:
+            raise RuntimeError(f"lb_a needs one running copy and a running lb_b, found {len(ids)} and {len(other)}")
+        return ids[0]
+    ids = running_ids(PARTS[part][0])
     if len(ids) < 2:
         raise RuntimeError(f"{part} needs two running copies to test takeover, found {len(ids)}")
+    if part == "record_writer":
+        ip = lock_holder_ip()
+        holders = [cid for cid in ids if ip and ip in container_ips(cid)]
+        if len(holders) != 1:
+            raise RuntimeError("the writer lock holder is not one of the running record_writer copies")
+        return holders[0]
     return ids[0]
 
 
-def drill(part: str, base: str, ca: str | None, timeout_s: float) -> dict:
+def takeover_done() -> bool:
+    ip = lock_holder_ip()
+    return bool(ip) and any(ip in container_ips(cid) for cid in running_ids("record_writer"))
+
+
+def drill(part: str, base: str, ca: str | None, timeout_s: float, token: str) -> dict:
     cid = target_id(part)
     result = {"part": part, "down_seen": False, "unchecked_forwards": 0, "recovery_s": None, "passed": False}
     with httpx.Client(verify=ca or True, timeout=5) as client:
+        if probe(client, base, token) != EXPECTED:
+            raise RuntimeError("protection is not healthy before the drill; nothing was stopped")
         docker("stop", cid)
         stopped = time.monotonic()
         try:
             while time.monotonic() - stopped < timeout_s:
-                answers = probe(client, base)
-                if answers[0] == 200 or answers[1] == 200:  # a protected request answered without a valid token
+                answers = probe(client, base, token)
+                if answers[0] == 200 or answers[1] == 200 or answers[3] == 200:  # protected request without a valid token
                     result["unchecked_forwards"] += 1
-                if answers != EXPECTED:
-                    result["down_seen"] = True
+                moved = part != "record_writer" or takeover_done()
+                if answers != EXPECTED or not moved:
+                    result["down_seen"] = result["down_seen"] or answers != EXPECTED
                 else:
                     result["recovery_s"] = round(time.monotonic() - stopped, 2)
                     break
@@ -94,11 +154,18 @@ def main(argv: list[str]) -> int:
     parser.add_argument("--part", required=True, choices=sorted(PARTS))
     parser.add_argument("--base-url", default=DEFAULT_BASE)
     parser.add_argument("--ca", help="CA bundle for the local TLS certificate")
+    parser.add_argument("--token-file", required=True, help="file holding a valid signed-in token for a test user")
     parser.add_argument("--timeout", type=float, default=300, help="seconds to wait for protection to resume")
     parser.add_argument("--out", help="write the JSON result here")
     args = parser.parse_args(argv)
 
-    result = drill(args.part, args.base_url, args.ca, args.timeout)
+    with open(args.token_file, encoding="utf-8") as fh:
+        token = fh.read().strip()
+    if not token:
+        print("token file is empty; refusing to run without a signed-in probe", file=sys.stderr)
+        return 2
+
+    result = drill(args.part, args.base_url, args.ca, args.timeout, token)
     text = json.dumps(result, indent=2)
     if args.out:
         with open(args.out, "w", encoding="utf-8") as fh:
