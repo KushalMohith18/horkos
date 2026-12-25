@@ -138,6 +138,9 @@ TLS hardening, protecting several APIs at once.
 - Some response fields are not annotated, so the gateway cannot check them by name.
 - In Docker, all clients share one source IP, so IP-based limits treat them as one client.
 - One-time code limits, coupon and payment checks refuse requests in alert mode too.
+- Accepted risk: an automatic session revocation or lock that is still in the Redis event stream, not yet written to
+  PostgreSQL, is lost if Redis is lost before the event writer reads it. Revocations and locks already recorded are
+  restored from PostgreSQL. Revisit after the durable-state change (PR #136) is merged.
 
 ## Layout
 | Path | Content |
