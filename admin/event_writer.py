@@ -43,7 +43,7 @@ async def run(redis, store) -> None:
                     event = Event.model_validate_json(record)
                 except ValueError:
                     continue  # the store already skipped and logged this record
-                if event.company is not None and event.kind == "decision":  # an outcome repeats its decision's id
+                if event.company is not None:  # outcomes too: RESPONSE_LEAK is added after the decision; dispatch dedups by id
                     notify.dispatch(event.company, event)
         except asyncio.CancelledError:
             raise
