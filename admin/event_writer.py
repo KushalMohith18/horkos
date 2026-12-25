@@ -2,19 +2,29 @@
 
 The stream position is stored in the same transaction as the rows, so a restart neither loses nor repeats events.
 Stored entries are trimmed from the stream, or the gateway would hit its backlog limit and refuse requests.
-Errors are logged without record content and retried.
+Errors are logged without record content and retried. Runs as its own service (writer/), one active copy at a time.
 """
 import asyncio
 import logging
 
-from common import keys
+from common import config, keys
 
 log = logging.getLogger("admin.event_writer")
+# Warned once when the stream reaches this length, before the gateway stops accepting decisions at its own limit.
+WARN_BACKLOG = int(config.env("HORKOS_BACKLOG_WARN", "8000"))
 
 
 async def run(redis, store) -> None:
+    warned = False
     while True:
         try:
+            if not store.lead():  # standby copy: waits until the active one stops
+                await asyncio.sleep(1)
+                continue
+            backlog = await redis.xlen(keys.EVENTS)
+            if backlog >= WARN_BACKLOG and not warned:
+                log.warning("event backlog %d reached the warning level %d", backlog, WARN_BACKLOG)
+            warned = backlog >= WARN_BACKLOG
             done = store.position()
             if done != "0":  # every pass, so a trim that failed or was cut off by a restart is repeated
                 ms, seq = done.split("-")

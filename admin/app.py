@@ -37,9 +37,7 @@ def create_app(redis=None, dsn=None, users=None, writer_dsn=None) -> FastAPI:
     @asynccontextmanager
     async def lifespan(app: FastAPI):
         tasks = []
-        if _optional("event_writer"):
-            writer = importlib.import_module("admin.event_writer")
-            tasks.append(asyncio.create_task(writer.run(app.state.redis, app.state.store)))
+        # The record writer runs as its own service (writer/), so a stopped dashboard never stops the stream.
         if _optional("routes_rules"):
             rules = importlib.import_module("admin.routes_rules")
             await rules.on_startup(app)
