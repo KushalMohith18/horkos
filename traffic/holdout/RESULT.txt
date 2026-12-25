@@ -1,0 +1,11 @@
+harness: traffic.sealed (limits and locks cleared between cases)
+commit=62c59a9 mode=block approved=acme:True,globex:True
+sealed holdout seed=2027 started=2026-12-25T07:31:31+00:00
+normal sessions=500 requests=4338 refused=3 false_block_rate=0.0007 sessions_with_refusal=2 errors=0
+bola: attacks=49 stopped=49 backend_refused=0 succeeded=0 setup_failed=0 unavailable=1 other_status=0 recall=1.0000
+enumeration: attacks=50 stopped=50 backend_refused=0 succeeded=0 setup_failed=0 unavailable=0 other_status=0 recall=1.0000
+privilege: attacks=50 stopped=50 backend_refused=0 succeeded=0 setup_failed=0 unavailable=0 other_status=0 recall=1.0000
+otp: attacks=50 stopped=50 backend_refused=0 succeeded=0 setup_failed=0 unavailable=0 other_status=0 recall=1.0000
+coupon: attacks=50 stopped=50 backend_refused=0 succeeded=0 setup_failed=0 unavailable=0 other_status=0 recall=1.0000
+payment: attacks=0 stopped=0 backend_refused=0 succeeded=0 setup_failed=50 unavailable=0 other_status=0 recall=nan
+sequence: attacks=0 stopped=0 backend_refused=0 succeeded=0 setup_failed=50 unavailable=0 other_status=0 recall=nan
