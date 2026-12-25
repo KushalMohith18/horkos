@@ -62,7 +62,7 @@ def upgraded(tmp_path_factory):
             applied = migrate.migrate(conn)
             migrate.provision_logins(conn, secrets_dir)
             migrate.provision_logins(conn, secrets_dir)  # a second run changes nothing
-        assert applied == ["0001_case_insensitive_identifiers.sql", "0002_company_login_scope.sql"]
+        assert applied == ["0001_case_insensitive_identifiers.sql", "0006_company_login_scope.sql"]
         yield as_login
     finally:
         run([TOOLS["pg_ctl"], "-D", str(data), "-m", "immediate", "stop"])
