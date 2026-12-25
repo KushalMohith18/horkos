@@ -218,6 +218,7 @@ no session is 401. Times are unix seconds. Errors: {error}.
 | GET /settings; PUT /settings/mode | {mode (alert, block, or null when none is published), all_approved}; {mode} -> same; block with unapproved rows is 409 |
 | PUT /settings/signals | {device_signals: bool, signals_retention_days: int 1..90} -> 200 {device_signals, signals_retention_days}; company admin with step-up, audited as settings.signals before it takes effect; out of range is 422 |
 | GET /insights?minutes=1440 (1..10080) | {window_minutes, operations:[{operation,refused}] (refused = block + revoke, ranked), latency:{count,p50_ms,p95_ms} (nulls without outcome latency), false_positives (events whose latest feedback verdict is false_positive), before_after:{before:{mode:"alert",refused,label}\|null, after:{mode:"block",refused,label}\|null}}. Any company user; company from the session only; stored events and feedback only |
+| GET /anomaly?limit=20 (1..100) | {status:"not_enough_data", clean_sessions, min_sessions:20} or {status:"ready", clean_sessions, features, sessions:[{session_ref,user_id,role,requests,forest_score,refused_share,risk,signals:[{feature,value,typical}]}]} (sorted by risk). Advisory only: no gateway decision, no write. Any company user; company from the session only; stored session events only; advice cached 60 s per company |
 | GET /audit?before=&limit=50 | {items:[{ts,actor,action,target,detail}], next} |
 | GET /rate-limits/missing | {items:[operation]} (later) |
 
