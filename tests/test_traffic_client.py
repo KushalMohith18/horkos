@@ -322,7 +322,7 @@ def test_single_attack_command_ends_the_dashboard_session_on_sigterm(admin_app, 
 
 def test_one_scheme_setting_moves_every_script_url(monkeypatch):
     monkeypatch.delenv("HORKOS_SCHEME", raising=False)
-    assert traffic_client.gateway_url().startswith("http://")
+    assert traffic_client.gateway_url().startswith("https://")
     monkeypatch.setenv("HORKOS_SCHEME", "https")
     assert traffic_client.gateway_url().startswith("https://127.0.0.1:")
     assert traffic_client.dashboard_url().startswith("https://127.0.0.1:")
