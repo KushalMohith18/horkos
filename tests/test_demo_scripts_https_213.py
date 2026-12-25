@@ -7,6 +7,7 @@ import importlib.util
 import ipaddress
 import ssl
 import threading
+import urllib.request
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 
@@ -150,6 +151,31 @@ def test_without_the_local_ca_the_local_stack_is_not_trusted(tmp_path, local_ca,
     assert client.SSL_CONTEXT.verify_mode == ssl.CERT_REQUIRED
     with pytest.raises(httpx.ConnectError):
         httpx.get(url, verify=client.SSL_CONTEXT, timeout=5)
+
+
+def test_sealed_run_call_trusts_the_local_ca_over_https(tmp_path, local_ca, https_server, monkeypatch):
+    from traffic import sealed
+    ca_key, ca_cert = local_ca
+    leaf_key, leaf_cert = _key_and_cert("127.0.0.1", issuer_name=ca_cert.subject, issuer_key=ca_key)
+    url = https_server(leaf_key, leaf_cert)
+    client = _load_client(tmp_path / "with_ca", _pem_cert(ca_cert))
+    monkeypatch.setattr(sealed.client, "SSL_CONTEXT", client.SSL_CONTEXT)
+    monkeypatch.setenv("HORKOS_GATEWAY_URL", url.rstrip("/"))
+    monkeypatch.setattr(sealed.run, "run_normal", lambda env, item: None)
+    monkeypatch.setattr(sealed.run, "run_attack", lambda env, item: None)
+    seen = {}
+
+    def fake_main():
+        seen["status"], _ = sealed.run.call("GET", "/")
+        return 0
+
+    monkeypatch.setattr(sealed.run, "main", fake_main)
+    previous = urllib.request._opener  # the global opener sealed.main installs must not leak into other tests
+    try:
+        assert sealed.main() == 0
+    finally:
+        urllib.request.install_opener(previous)
+    assert seen["status"] == 200
 
 
 def test_readme_no_longer_says_no_tls():
