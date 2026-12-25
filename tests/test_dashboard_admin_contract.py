@@ -16,6 +16,7 @@ USERS = [
     {"username": "acme-admin", "company": "acme", "role": "admin", "password": "pw-acme-admin-1"},
     {"username": "acme-viewer", "company": "acme", "role": "viewer", "password": "pw-acme-viewer-1"},
     {"username": "globex-admin", "company": "globex", "role": "admin", "password": "pw-globex-admin-1"},
+    {"username": "api-owner", "company": None, "role": "api_owner", "password": "pw-api-owner-1"},
 ]
 P = "/admin/v1"
 
@@ -151,9 +152,10 @@ async def test_feedback_is_audited(client, app):
 
 async def test_broken_spec_is_refused_and_table_unchanged(client, app):
     admin = await session(app, "acme-admin", "acme", "admin", mfa_at=int(time.time()))
+    owner = await session(app, "api-owner", None, "api_owner", mfa_at=int(time.time()))
     before = (await client.get(f"{P}/access-rules", headers=plain(admin))).json()
     files = {"file": ("spec.yaml", b"paths: [unclosed", "application/yaml")}
-    r = await client.post(f"{P}/specs", headers=plain(admin), files=files)
+    r = await client.post(f"{P}/specs", headers=plain(owner), files=files)
     assert r.status_code == 422
     after = (await client.get(f"{P}/access-rules", headers=plain(admin))).json()
     assert after == before

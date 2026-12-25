@@ -28,6 +28,7 @@ def routes_version() -> str: return f"h:api:{API}:routes_version"
 def owner(type_: str, id_: str) -> str: return f"h:api:{API}:own:{safe(type_)}:{safe(id_)}"  # hash company, owner
 def account_by_digest(d: str) -> str: return f"h:api:{API}:acct:{safe(d)}"
 def account(email: str) -> str: return account_by_digest(digest(email))     # hash company, user_id
+def user(user_id: str) -> str: return f"h:api:{API}:user:{safe(user_id)}"  # hash company: the user seen with a verified token
 def challenge(challenge_id: str) -> str: return f"h:api:{API}:chal:{safe(challenge_id)}"  # account digest
 def payment_company(payment_id: str) -> str: return f"h:api:{API}:pay_company:{safe(payment_id)}"
 def otp(kind: str, value: str) -> str: return f"h:api:{API}:otp:{safe(kind)}:{digest(value)}"  # kind: account|challenge|ip|resend|login

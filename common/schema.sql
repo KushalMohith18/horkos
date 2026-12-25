@@ -436,6 +436,8 @@ CREATE TABLE IF NOT EXISTS route_table (
   id integer PRIMARY KEY CHECK (id = 1),
   routes text NOT NULL
 );
+ALTER TABLE route_table ADD COLUMN IF NOT EXISTS draft_spec text;
+ALTER TABLE route_table ADD COLUMN IF NOT EXISTS draft_version integer NOT NULL DEFAULT 0;
 CREATE TABLE IF NOT EXISTS id_names (
   company text NOT NULL CHECK (company <> ''),
   name text NOT NULL,
@@ -490,6 +492,7 @@ GRANT USAGE ON SEQUENCE access_rows_id_seq TO horkos_admin;
 GRANT SELECT ON route_table TO horkos_admin;
 GRANT INSERT ON route_table TO horkos_admin;
 GRANT UPDATE (routes) ON route_table TO horkos_admin;
+GRANT UPDATE (draft_spec, draft_version) ON route_table TO horkos_admin;
 GRANT SELECT ON id_names TO horkos_admin;
 GRANT INSERT ON id_names TO horkos_admin;
 GRANT UPDATE (type) ON id_names TO horkos_admin;
