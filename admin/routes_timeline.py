@@ -172,8 +172,12 @@ async def event_detail(event_id: str, request: Request, current: User = Depends(
         raise HTTPException(404, "not found")
     revoked = bool(event["session_ref"]) and await request.app.state.redis.exists(
         keys.revoked(current.company, event["session_ref"]))
+    snapshot = event["snapshot"]
+    claim = _storage_503(request.app.state.store.claim_for_event, current.company, snapshot.get("claim_kind"),
+                         snapshot.get("claim_reference"))
     return {
         **event,
+        "claim": claim,
         "messages": [MESSAGE_BY_CODE[code] for code in event["reasons"] if code in MESSAGE_BY_CODE],
         "action": ACTIONS.get(event["decision"], ""),
         "call_chain": event["snapshot"].get("recent_ops", []),

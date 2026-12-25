@@ -98,6 +98,7 @@ async def _confirm(ctx: Ctx) -> Result:
         if not owned:
             await ctx.redis.hset(key, "state", "paid")
             return Result.block(Reason.PAYMENT_INVALID, always=True)
+        ctx.snapshot.claim_kind, ctx.snapshot.claim_reference = KIND, pid
         ctx.state["payment"], ctx.state["payment_id"] = key, pid
         return Result.ok()
     # the user's own payment, not paid yet or already used: refused, but not a sign of tampering, so it does not revoke (#72)

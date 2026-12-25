@@ -19,6 +19,8 @@ class Snapshot(BaseModel):
     unusual_index: Optional[int] = None  # position of unusual_step in recent_ops
     owner_match: Optional[bool] = None
     grant_id: Optional[str] = None       # grant that satisfied the ownership check
+    claim_kind: Optional[str] = None     # coupon or payment claim this request took (claims table key)
+    claim_reference: Optional[str] = None
 
 
 class Event(BaseModel):

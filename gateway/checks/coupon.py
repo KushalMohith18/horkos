@@ -21,6 +21,8 @@ async def check(ctx: Ctx) -> Result:
     ref = rebuild.coupon_reference(ctx.claims.sub, code.upper())
     owned = await rebuild.claim(ctx.claims.company, KIND, ref)
     ctx.state["coupon"] = {"ref": ref, "owned": owned}
+    if owned:
+        ctx.snapshot.claim_kind, ctx.snapshot.claim_reference = KIND, ref
     return Result.ok() if owned else Result.block(Reason.COUPON_REUSED, 403, always=True)
 
 
