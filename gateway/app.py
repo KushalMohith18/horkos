@@ -1,5 +1,6 @@
 """Reverse proxy: hygiene, route, identity, checks, event, sign, forward. Run: uvicorn gateway.app:create_app --factory"""
 import asyncio
+import gc
 import json
 import logging
 import ssl
@@ -97,7 +98,11 @@ def create_app(redis=None, upstream: httpx.AsyncClient | None = None,
             await asyncio.gather(*(redis.ping() for _ in range(REDIS_WARM_CONNECTIONS)))
         except Exception as exc:                    # Redis down at boot: requests still fail closed
             log.warning("redis warm-up failed: %s", type(exc).__name__)
+        # A full collection over the startup objects pauses a request for over 10 ms; frozen ones are not scanned (#205).
+        gc.collect()
+        gc.freeze()
         yield
+        gc.unfreeze()
         await upstream.aclose()
         await redis.aclose()
 
