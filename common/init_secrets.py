@@ -18,9 +18,9 @@ from cryptography.x509.oid import ExtendedKeyUsageOID, NameOID
 
 from common.seed import COMPANIES, USERS
 
-TLS_SERVERS = ["gateway", "demo_api", "admin", "payment_fake", "redis", "postgres"]  # each serves TLS with its own certificate
+TLS_SERVERS = ["gateway", "demo_api", "admin", "payment_fake", "redis", "postgres", "postgres_standby"]  # each serves TLS with its own certificate
 KEY_OWNER_UID = 10001  # uid the service containers run as (Dockerfiles: useradd --uid 10001)
-KEY_OWNER_UIDS = {"postgres": 70}  # postgres:17-alpine runs the server as this uid and must read its own key
+KEY_OWNER_UIDS = {"postgres": 70, "postgres_standby": 70}  # postgres:17-alpine runs the server as this uid and must read its own key
 # The redis certificate is also served by the replica and the Sentinels, and clients verify the host name they dial
 REDIS_EXTRA_SANS = ["redis_replica", "sentinel1", "sentinel2", "sentinel3"]
 
@@ -38,10 +38,13 @@ LAYOUT = {
     "dashboard_users.json": ["admin", "client"],
     "dashboard_setup_codes.json": ["admin", "client"],  # second secret needed at first sign-in
     "admin_mfa_key": ["admin"],  # encrypts TOTP secrets, kept outside the database
-    "postgres_password": ["postgres"],  # superuser, used only to create roles and schema
-    "pg_gateway_password": ["postgres", "gateway"],
-    "pg_writer_password": ["postgres", "record_writer", "admin"],  # the record writer service (writer/)
-    "pg_admin_password": ["postgres", "admin"],
+    # Both PostgreSQL nodes run the same Patroni script and may bootstrap the cluster, so both get every database secret.
+    "postgres_password": ["postgres", "postgres_standby"],  # superuser, used only to create roles and schema
+    "pg_replicator_password": ["postgres", "postgres_standby"],  # streaming replication, created by Patroni at bootstrap
+    "patroni_api_password": ["postgres", "postgres_standby"],  # basic auth for the Patroni REST API unsafe endpoints
+    "pg_gateway_password": ["postgres", "postgres_standby", "gateway"],
+    "pg_writer_password": ["postgres", "postgres_standby", "record_writer", "admin"],  # the record writer service (writer/)
+    "pg_admin_password": ["postgres", "postgres_standby", "admin"],
 }
 
 

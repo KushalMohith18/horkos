@@ -15,6 +15,19 @@ def test_db_passwords_go_only_to_their_consumers(tmp_path):
     assert (tmp_path / "postgres" / "postgres_password").exists()
 
 
+def test_both_postgres_nodes_get_replication_api_and_database_secrets(tmp_path):
+    # Either node may bootstrap the cluster, and patroni.sh refuses to start without these files.
+    init_secrets.main(tmp_path)
+    for node in ("postgres", "postgres_standby"):
+        for name in ("postgres_password", "pg_replicator_password", "patroni_api_password", "pg_gateway_password",
+                     "pg_writer_password", "pg_admin_password", "tls_cert.pem", "tls_key.pem"):
+            assert (tmp_path / node / name).exists(), (node, name)
+    assert (tmp_path / "postgres_standby" / "pg_replicator_password").read_bytes() == \
+        (tmp_path / "postgres" / "pg_replicator_password").read_bytes()
+    assert not (tmp_path / "gateway" / "pg_replicator_password").exists()
+    assert not (tmp_path / "gateway" / "patroni_api_password").exists()
+
+
 def test_rerun_keeps_existing_db_passwords(tmp_path):
     init_secrets.main(tmp_path)
     before = (tmp_path / "postgres" / "pg_gateway_password").read_bytes()
@@ -24,14 +37,17 @@ def test_rerun_keeps_existing_db_passwords(tmp_path):
 
 def test_postgres_service_is_internal_and_reads_password_from_file():
     text = (ROOT / "docker-compose.yml").read_text()
-    pg = text.split("  postgres:", 1)[1].split("\n  redis:", 1)[0]
+    pg = text.split("  postgres: &pgnode", 1)[1].split("\n  etcd1:", 1)[0]
     assert "ports:" not in pg
-    assert "networks: [internal]" in pg
-    assert "POSTGRES_PASSWORD_FILE: /run/horkos/postgres_password" in pg
-    assert "POSTGRES_PASSWORD:" not in pg
-    assert "./common/schema.sql:/docker-entrypoint-initdb.d/10-schema.sql:ro" in pg
-    assert "./common/pg_init.sh:/docker-entrypoint-initdb.d/20-logins.sh:ro" in pg
+    assert "networks: [internal, pgcluster]" in pg
+    assert "./secrets/postgres:/run/horkos:ro" in pg
+    assert "POSTGRES_PASSWORD" not in pg
+    assert "./common/schema.sql:/opt/horkos/schema.sql:ro" in pg
+    assert "./common/pg_init.sh:/opt/horkos/pg_init.sh:ro" in pg
     assert "postgres_data:/var/lib/postgresql/data" in pg
+    standby = text.split("  postgres_standby:", 1)[1].split("\n  etcd1:", 1)[0]
+    assert "./secrets/postgres_standby:/run/horkos:ro" in standby
+    assert "postgres_standby_data:/var/lib/postgresql/data" in standby
 
 
 def test_root_init_hands_each_tls_key_to_service_uid_on_first_run_and_rerun(tmp_path, monkeypatch):
@@ -41,12 +57,12 @@ def test_root_init_hands_each_tls_key_to_service_uid_on_first_run_and_rerun(tmp_
     expected = {("gateway", "tls_key.pem", 10001), ("demo_api", "tls_key.pem", 10001),
                 ("admin", "tls_key.pem", 10001), ("payment_fake", "tls_key.pem", 10001),
                 ("redis", "tls_key.pem", 10001), ("postgres", "tls_key.pem", 70),
-                ("gateway", "client_key.pem", 10001)}
+                ("postgres_standby", "tls_key.pem", 70), ("gateway", "client_key.pem", 10001)}
     init_secrets.main(tmp_path)
-    assert set(chowned) == expected and len(chowned) == 7
+    assert set(chowned) == expected and len(chowned) == 8
     chowned.clear()
     init_secrets.main(tmp_path)  # keys that already exist are handed over too
-    assert set(chowned) == expected and len(chowned) == 7
+    assert set(chowned) == expected and len(chowned) == 8
     assert not any(name == "ca_key.pem" for _, name, _ in chowned)
 
 

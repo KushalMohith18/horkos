@@ -101,14 +101,12 @@ def test_redis_server_serves_tls_only_with_its_own_certificate():
 
 
 def test_postgres_serves_ssl_with_its_own_certificate():
-    text = (ROOT / "docker-compose.yml").read_text()
-    pg_block = text.split("  postgres:", 1)[1].split("\n  migrate:", 1)[0]
-    assert "ssl=on" in pg_block
-    assert "ssl_cert_file" in pg_block and "ssl_key_file" in pg_block
-    assert "/run/horkos/tls_cert.pem" in pg_block
+    script = (ROOT / "deploy" / "postgres" / "patroni.sh").read_text()
+    assert 'ssl: "on"' in script
+    assert "ssl_cert_file: /run/horkos/tls_cert.pem" in script
     # The key is copied to an owner-only file before the server starts, and the server reads only that copy.
-    assert "install -o postgres -g postgres -m 600 /run/horkos/tls_key.pem /run/pgtls/tls_key.pem" in pg_block
-    assert "ssl_key_file=/run/pgtls/tls_key.pem" in pg_block
+    assert 'install -o postgres -g postgres -m 600 "$secrets/tls_key.pem" /run/pgtls/tls_key.pem' in script
+    assert "ssl_key_file: /run/pgtls/tls_key.pem" in script
 
 
 def _fake_psycopg(monkeypatch):

@@ -11,15 +11,16 @@ SERVICE_LOGINS = ("horkos_gateway", "horkos_record_writer", "horkos_admin")
 
 
 def test_postgres_data_lives_in_a_named_volume():
-    # A restart re-attaches the same volume; the initdb schema runs only when that volume is empty.
+    # A restart re-attaches the same volume; the schema runs only on a new cluster (post_bootstrap.sh).
     assert "postgres_data:/var/lib/postgresql/data" in PG["volumes"]
     assert "postgres_data" in COMPOSE["volumes"]
-    assert "./common/schema.sql:/docker-entrypoint-initdb.d/10-schema.sql:ro" in PG["volumes"]
+    assert "./common/schema.sql:/opt/horkos/schema.sql:ro" in PG["volumes"]
 
 
-def test_postgres_has_no_host_port_and_only_internal_network():
+def test_postgres_has_no_host_port_and_only_internal_networks():
     assert "ports" not in PG
-    assert PG["networks"] == ["internal"]
+    assert set(PG["networks"]) == {"internal", "pgcluster"}
+    assert set(COMPOSE["services"]["postgres_standby"]["networks"]) == {"internal", "pgcluster"}
 
 
 def test_no_database_password_value_in_compose_environment():

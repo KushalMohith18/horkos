@@ -6,15 +6,22 @@ set -eu
 secrets=/run/horkos
 node=${PG_NODE:?PG_NODE must name this node}
 case $node in postgres|postgres_standby) ;; *) echo "unknown PG_NODE" >&2; exit 1 ;; esac
-for f in postgres_password pg_replicator_password; do
+for f in postgres_password pg_replicator_password patroni_api_password; do
   case $(cat "$secrets/$f") in ''|*[!A-Za-z0-9_-]*) echo "unusable secret $f" >&2; exit 1 ;; esac
 done
 sup=$(cat "$secrets/postgres_password")
 rep=$(cat "$secrets/pg_replicator_password")
+api=$(cat "$secrets/patroni_api_password")
 # Patroni refuses to run as root, and PostgreSQL refuses a key with the wrong owner or mode: copy the key to a postgres-owned 0600 file.
 install -d -o postgres -g postgres -m 700 /run/pgtls
 install -o postgres -g postgres -m 600 "$secrets/tls_key.pem" /run/pgtls/tls_key.pem
 install -d -o postgres -g postgres -m 700 /var/lib/postgresql/data
+# A data directory without the cluster marker was made by the old single-node image: it has no replicator role and
+# post_bootstrap never ran. Refuse to start it; deploy/postgres/README.md has the migration.
+if [ -f /var/lib/postgresql/data/PG_VERSION ] && [ ! -f /var/lib/postgresql/data/horkos_patroni_cluster ]; then
+  echo "postgres_data predates the Patroni cluster: follow deploy/postgres/README.md before starting" >&2
+  exit 1
+fi
 umask 077
 cfg=/run/pgtls/patroni.yml
 # Passwords go only into this owner-only file, never into the environment or the log.
@@ -24,6 +31,8 @@ name: $node
 restapi:
   listen: 0.0.0.0:8008
   connect_address: $node:8008
+  # Unsafe endpoints (switchover, failover, config changes, restart) need this login; other containers on the network do not have it.
+  authentication: {username: patroni, password: "$api"}
 etcd3:
   hosts: etcd1:2379,etcd2:2379,etcd3:2379
 bootstrap:

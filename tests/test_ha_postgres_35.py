@@ -99,3 +99,62 @@ def test_connect_opens_a_new_connection_each_time(connect_calls):
     db.connect(db.GATEWAY_ROLE)
 
     assert len(connect_calls) == 2
+
+
+CLUSTER_NODES = {"postgres", "postgres_standby", "etcd1", "etcd2", "etcd3"}
+
+
+def test_etcd_is_reachable_only_from_the_postgres_nodes():
+    # A compromised gateway or demo_api must not reach the coordinator, which decides the primary.
+    for name in ("etcd1", "etcd2", "etcd3"):
+        assert SERVICES[name]["networks"] == ["pgcluster"], name
+    for name, service in SERVICES.items():
+        if name not in CLUSTER_NODES:
+            assert "pgcluster" not in (service.get("networks") or []), f"{name} can reach the coordinator"
+
+
+def test_patroni_rest_api_unsafe_endpoints_need_a_login():
+    script = (ROOT / "deploy" / "postgres" / "patroni.sh").read_text()
+    rest = script.split("restapi:", 1)[1].split("etcd3:", 1)[0]
+    assert "authentication:" in rest and 'password: "$api"' in rest
+    checked = script.split("for f in", 1)[1].split("; do", 1)[0].split()
+    assert "patroni_api_password" in checked, "the API password must pass the same secret check as the others"
+
+
+def test_migrate_waits_for_both_nodes_and_targets_the_primary():
+    assert {"postgres", "postgres_standby"} <= set(SERVICES["migrate"]["depends_on"])
+    assert SERVICES["migrate"]["environment"]["PGHOST"] == "postgres,postgres_standby"
+
+
+def test_migration_connection_refuses_a_standby(tmp_path, monkeypatch):
+    import sys
+    import types
+
+    from common import migrate
+
+    (tmp_path / "postgres_password").write_text("test-only-password")
+    (tmp_path / "ca_cert.pem").write_text("unused")
+    monkeypatch.setenv("HORKOS_SECRETS_DIR", str(tmp_path))
+    monkeypatch.setenv("PGHOST", "postgres,postgres_standby")
+    captured = {}
+
+    class Conn:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            return False
+
+    monkeypatch.setitem(sys.modules, "psycopg", types.SimpleNamespace(connect=lambda **kw: captured.update(kw) or Conn()))
+    monkeypatch.setattr(migrate, "migrate", lambda conn: [])
+    migrate.main()
+    assert captured["target_session_attrs"] == "read-write"
+    assert captured["host"] == "postgres,postgres_standby"
+
+
+def test_existing_single_node_volume_fails_closed_with_the_marker():
+    # The marker is written when the first primary is created; a volume without it is refused (see deploy/postgres/README.md).
+    script = (ROOT / "deploy" / "postgres" / "patroni.sh").read_text()
+    assert "horkos_patroni_cluster" in script and "exit 1" in script
+    assert "horkos_patroni_cluster" in (ROOT / "deploy" / "postgres" / "post_bootstrap.sh").read_text()
+    assert (ROOT / "deploy" / "postgres" / "README.md").exists()
