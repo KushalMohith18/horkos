@@ -73,7 +73,7 @@ class _Conn:
 @pytest.fixture
 def recording_pg(monkeypatch):
     conn = _Conn()
-    monkeypatch.setattr(db, "connect", lambda role: conn)
+    monkeypatch.setattr(db, "connect", lambda role, company=None: setattr(conn, "login", db.login_name(role, company)) or conn)
     return conn
 
 
@@ -126,6 +126,7 @@ async def test_session_unblock_sets_lifted_at_and_clears_redis(app, client, stor
     assert any("revocations" in sql and "session_ref" in sql for sql, _ in updates), recording_pg.statements
     assert any("acme" in (params or ()) and REF in (params or ()) for _, params in updates), updates
     assert recording_pg.committed
+    assert recording_pg.login == "horkos_admin_acme"  # the lift runs on the company's own login
 
 
 async def test_user_unblock_sets_lifted_at_on_locks_and_revocations(app, client, store, redis, recording_pg):

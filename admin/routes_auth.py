@@ -105,11 +105,12 @@ async def _check_code(request: Request, username: str, code: Code) -> bool:
         stored["last_step"] = step
     elif not mfa.take_recovery(stored, code.recovery_code):
         return False
-    with store.transaction():  # the spent code and its audit row commit together or not at all
+    company = profile(store, request.app.state.users, username)["company"]
+    with store.account_transaction(company):  # the spent code and its audit row commit together or not at all
         if not accounts.save_mfa(store, username, json.dumps(stored), old=raw):
             return False
         if code.code is None:
-            store.audit(profile(store, request.app.state.users, username)["company"], username, "auth.recovery_code_used",
+            store.audit(company, username, "auth.recovery_code_used",
                         f"user:{username}", "")
     await mfa.reset(request.app.state.redis, username, _address(request))
     return True
@@ -160,7 +161,7 @@ async def _first_password(body: NewPassword, request: Request) -> dict:
     old = await check_password(users, store, username, body.new_password)
     _check_new_password(username, body.new_password, old is not None)
     hashed = await new_hash(body.new_password)
-    with store.transaction():  # the password and its audit row commit together or not at all
+    with store.account_transaction(pending["company"]):  # the password and its audit row commit together or not at all
         if not accounts.set_password(store, username, hashed, pending["acct_version"]):
             raise HTTPException(401, "sign in again")
         store.audit(pending["company"], username, "auth.password_changed", f"user:{username}", "")
@@ -181,7 +182,7 @@ async def _change_password(body: NewPassword, request: Request) -> Response:
         raise HTTPException(403, "current password is wrong")
     _check_new_password(user.username, body.new_password, body.new_password == body.current_password)
     hashed = await new_hash(body.new_password)
-    with store.transaction():  # the password and its audit row commit together or not at all
+    with store.account_transaction(user.company):  # the password and its audit row commit together or not at all
         if not accounts.set_password(store, user.username, hashed, version):
             raise HTTPException(401, "unauthorized")
         store.audit(user.company, user.username, "auth.password_changed", f"user:{user.username}", "")
@@ -216,7 +217,7 @@ async def enroll_confirm(body: Code, request: Request, response: Response):
     recovery = mfa.new_recovery_codes()
     record = {"secret": pending["secret"], "last_step": step,
               "recovery": [mfa.hash_recovery(c) for c in recovery]}
-    with store.transaction():  # the enrolment and its audit row commit together or not at all
+    with store.account_transaction(pending["company"]):  # the enrolment and its audit row commit together or not at all
         saved = accounts.save_mfa(store, username, json.dumps(record), old=None, version=pending["acct_version"])
         if saved:
             store.audit(pending["company"], username, "auth.mfa_enrolled", f"user:{username}", "")

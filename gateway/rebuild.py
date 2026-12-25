@@ -6,7 +6,7 @@ A company's rebuild fills Redis, then sets its ready marker. A protected request
 the marker, then is refused (503) if it still does not exist. The rebuild starts in the background on the first such
 request; nothing is served from a half-filled Redis.
 
-shortcut: one shared synchronous connection, serialised by a lock; add a pool when request volume needs it.
+shortcut: one synchronous connection per company, all serialised by one lock; add a pool when request volume needs it.
 shortcut: a company is rebuilt only once it has sent a verified token here; a company that never does is not rebuilt.
 """
 import asyncio
@@ -16,7 +16,7 @@ import threading
 from common import db, keys
 
 log = logging.getLogger("horkos.rebuild")
-_conn = None
+_conns: dict = {}  # company -> connection on that company's login
 _conn_lock = threading.Lock()
 _inflight: set[str] = set()
 _tasks: set[asyncio.Task] = set()
@@ -33,19 +33,18 @@ def ready_key(company: str) -> str:
 
 
 def _query(company: str, fn):
-    """Runs fn(cursor) in one transaction scoped to the company (row-level security). Any error drops the connection."""
-    global _conn
+    """Runs fn(cursor) in one transaction on the company's login (row-level security). Any error drops the connection."""
     with _conn_lock:
         try:
-            if _conn is None or _conn.closed:
-                _conn = db.connect(db.GATEWAY_ROLE)
-            with _conn.transaction(), _conn.cursor() as cur:
-                db.set_company(cur, company)
+            conn = _conns.get(company)
+            if conn is None or conn.closed:
+                conn = _conns[company] = db.connect(db.GATEWAY_ROLE, company)
+            with conn.transaction(), conn.cursor() as cur:
                 return fn(cur)
         except Exception:
-            if _conn is not None:
-                _conn.close()
-            _conn = None
+            conn = _conns.pop(company, None)
+            if conn is not None:
+                conn.close()
             raise
 
 

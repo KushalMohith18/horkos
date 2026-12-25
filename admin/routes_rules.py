@@ -20,7 +20,7 @@ from starlette.datastructures import UploadFile  # what request.form() returns
 from admin import drafting
 from admin.auth import User, refuse, require_company_user, require_owner_step_up, require_step_up
 from admin.routes_timeline import SESSION_TTL
-from common import db, keys, seed
+from common import keys, seed
 from common.rules import COMPANY_FIELDS, Rule
 
 log = logging.getLogger("admin.rules")
@@ -170,7 +170,7 @@ def _ceiling(c, operation: str) -> Optional[int]:
 
 
 def _apply(c, company: str, spec: dict, ceilings: dict) -> None:
-    """Brings the company's rows to `spec`, drafted with the company's own ID names (the caller set the company).
+    """Brings the company's rows to `spec`, drafted with the company's own ID names (the caller's transaction must see them).
 
     A route change keeps the company's roles, admin_any_object and rate limit (capped at the new route value) and
     leaves the row pending approval. Public to private drops the old approval: the public-era one would let the
@@ -228,7 +228,6 @@ def _confirmations(c, published: dict, rules: list[Rule], spec: dict) -> set[str
         if old and _losses(old["object_refs"], [ref.model_dump() for ref in rule.object_refs]):
             need.add(f"removed: {rule.operation}")
     for company in seed.COMPANIES:
-        db.set_company(c, company)
         enforced = {row[1]: row[3] if row[3] is not None else row[2] for row in _rows(c, company)}  # what publish sends
         for rule in drafting.draft(spec, id_names(c, company)):
             if rule.operation in enforced:
@@ -438,7 +437,7 @@ async def publish_spec(body: Publish, request: Request, user: User = Depends(req
     line of _confirmations. Any failed check changes nothing."""
     app, store = request.app, request.app.state.store
     async with app.state.rules_lock:
-        with store.transaction() as c:
+        with store.transaction(owner=True) as c:  # one transaction over every company, on the API owner login
             row = c.execute("SELECT draft_spec, draft_version FROM route_table WHERE id = 1").fetchone()
             if row is None or row[0] is None or body.version != row[1]:
                 problem = (409, "stale version")
@@ -450,7 +449,6 @@ async def publish_spec(body: Publish, request: Request, user: User = Depends(req
                 missing = sorted(need - set(body.confirm))
                 unmapped = []
                 for company in seed.COMPANIES:
-                    db.set_company(c, company)
                     names = id_names(c, company)
                     unmapped += [f"{company}: {n}" for rule in rules if rule.public
                                  for n in re.findall(r"{([^}]+)}", rule.path) if not drafting._covered(n, names)]
@@ -461,7 +459,6 @@ async def publish_spec(body: Publish, request: Request, user: User = Depends(req
                 else:
                     problem = None
                     for company in seed.COMPANIES:
-                        db.set_company(c, company)
                         _apply(c, company, spec, {rule.operation: rule.rate_limit_per_min for rule in rules})
                         _bump(c, company, json.dumps(spec, default=str))
                         store._append(c, company, user.username, "spec.publish", "specs", f"version {body.version}")

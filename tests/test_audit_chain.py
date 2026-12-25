@@ -21,8 +21,7 @@ AUDIT_ROW = "SELECT append_audit('{company}', 'chain-admin', 'chain.test', 'targ
 
 
 def append(pg, n: int, company: str = "acme") -> None:
-    with psycopg.connect(_dsn(db.ADMIN_ROLE), autocommit=True) as conn:
-        conn.execute("SELECT set_config('horkos.company', %s, false)", (company,))
+    with psycopg.connect(_dsn(db.login_name(db.ADMIN_ROLE, company)), autocommit=True) as conn:
         for i in range(n):
             conn.execute(AUDIT_ROW.format(company=company, i=i))
 
@@ -60,8 +59,7 @@ def test_application_roles_cannot_change_or_delete_audit_rows(pg, role, sql):
     append(pg, 1)
     before = pg.query("SELECT id, actor, hash FROM audit_log ORDER BY id")
     with pytest.raises(psycopg.Error):
-        with psycopg.connect(_dsn(role), autocommit=True) as conn:
-            conn.execute("SELECT set_config('horkos.company', 'acme', false)")
+        with psycopg.connect(_dsn(db.login_name(role, "acme")), autocommit=True) as conn:
             conn.execute(sql)
     assert pg.query("SELECT id, actor, hash FROM audit_log ORDER BY id") == before
 

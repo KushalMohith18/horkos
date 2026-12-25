@@ -68,10 +68,9 @@ async def _change(request: Request, user: User, action: str, target: str, detail
 
 def _lift(company: str, statements: list[tuple[str, tuple]]) -> None:
     """Runs the durable-row statements in one company-scoped transaction (lifts and revocation inserts)."""
-    conn = db.connect(db.ADMIN_ROLE)
+    conn = db.connect(db.ADMIN_ROLE, company)
     try:
         with conn.cursor() as cur:
-            db.set_company(cur, company)
             for sql, params in statements:
                 cur.execute(sql, params)
         conn.commit()
