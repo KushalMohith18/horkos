@@ -55,20 +55,32 @@ def suggest_paths(tables):
 def scan(conn):
     names = [r[0] for r in conn.execute(
         "SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' ORDER BY name")]
-    tables = {}
+    tables, raw, skipped = {}, {}, []
     for name in names:
         cols = conn.execute(f"PRAGMA table_info({quote(name)})").fetchall()
-        fks = conn.execute(f"PRAGMA foreign_key_list({quote(name)})").fetchall()
-        tables[name] = {
-            "columns": [{"name": c[1], "type": c[2], "primary_key": bool(c[5])} for c in cols],
-            "foreign_keys": [{"column": f[3], "references_table": f[2], "references_column": f[4]} for f in fks],
-        }
-    for table in tables.values():  # a foreign key without a column list points at the parent's primary key
-        for fk in table["foreign_keys"]:
-            if fk["references_column"] is None and fk["references_table"] in tables:
-                pk = [c["name"] for c in tables[fk["references_table"]]["columns"] if c["primary_key"]]
-                fk["references_column"] = pk[0] if len(pk) == 1 else None
-    return {"tables": tables, "suggested_owner_paths": suggest_paths(tables)}
+        groups = {}  # one foreign key can span several rows, one per column
+        for f in conn.execute(f"PRAGMA foreign_key_list({quote(name)})").fetchall():
+            groups.setdefault(f[0], []).append(f)
+        raw[name] = list(groups.values())
+        tables[name] = {"columns": [{"name": c[1], "type": c[2], "primary_key": bool(c[5])} for c in cols],
+                        "foreign_keys": []}
+    for name, groups in raw.items():
+        for group in groups:
+            f = group[0]
+            if len(group) > 1:  # composite keys cannot be followed by one column: leave out, report
+                skipped.append({"table": name, "columns": [g[3] for g in group], "references_table": f[2],
+                                "reason": "composite key"})
+                continue
+            ref_col = f[4]
+            if ref_col is None and f[2] in tables:  # no column list: the parent's primary key
+                pk = [c["name"] for c in tables[f[2]]["columns"] if c["primary_key"]]
+                ref_col = pk[0] if len(pk) == 1 else None
+            if ref_col is None:
+                skipped.append({"table": name, "columns": [f[3]], "references_table": f[2],
+                                "reason": "no referenced column"})
+                continue
+            tables[name]["foreign_keys"].append({"column": f[3], "references_table": f[2], "references_column": ref_col})
+    return {"tables": tables, "suggested_owner_paths": suggest_paths(tables), "skipped_foreign_keys": skipped}
 
 
 def main(argv=None):
@@ -86,7 +98,8 @@ def main(argv=None):
         print("could not open the database read-only", file=sys.stderr)  # no path or driver text, it can hold secrets
         return 2
     Path(args.out).write_text(json.dumps(result, indent=2), encoding="utf-8")
-    print(f"tables: {len(result['tables'])}, suggested owner paths: {len(result['suggested_owner_paths'])}")
+    print(f"tables: {len(result['tables'])}, suggested owner paths: {len(result['suggested_owner_paths'])}, "
+          f"skipped foreign keys: {len(result['skipped_foreign_keys'])}")
     return 0
 
 

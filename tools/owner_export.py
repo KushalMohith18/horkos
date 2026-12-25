@@ -50,6 +50,13 @@ def follow(conn, path, object_id):
         lookup, value = step["references_column"], rows[0][0]
     rows = conn.execute(f"SELECT {quote(path['owner_column'])} FROM {quote(path['owner_table'])} "
                         f"WHERE {quote(lookup)} = ?", (value,)).fetchall()
+    if len(rows) != 1 or rows[0][0] is None:
+        return None
+    if path.get("login_table") is None:  # the owner column already holds the login
+        return str(rows[0][0])
+    # the owner column holds a database id: the login is the email of the referenced user row
+    rows = conn.execute(f"SELECT email FROM {quote(path['login_table'])} "
+                        f"WHERE {quote(path['login_key'])} = ?", (rows[0][0],)).fetchall()
     return str(rows[0][0]) if len(rows) == 1 and rows[0][0] is not None else None
 
 
@@ -63,7 +70,15 @@ def export(conn, scan, mapping):
         if len(pk_of.get(path["table"], [])) != 1:
             rejected["no single primary key"] += 1
             continue
-        path = {**path, "id_column": pk_of[path["table"]][0]}
+        path = {**path, "id_column": pk_of[path["table"]][0], "login_table": None}
+        key = next((fk for fk in scan["tables"][path["owner_table"]]["foreign_keys"]
+                    if fk["column"] == path["owner_column"]), None)
+        if key is not None:
+            users = scan["tables"].get(key["references_table"], {"columns": []})
+            if not any(c["name"] == "email" for c in users["columns"]):
+                rejected["owner id without email"] += 1
+                continue
+            path.update(login_table=key["references_table"], login_key=key["references_column"])
         ids = conn.execute(f"SELECT {quote(path['id_column'])} FROM {quote(path['table'])}").fetchall()
         for (raw_id,) in ids:
             object_id = str(raw_id)

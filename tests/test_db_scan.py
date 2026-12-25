@@ -101,6 +101,54 @@ def test_owner_export_resolves_indirect_owner_and_maps_login(conn):
     assert ROW_SECRET not in json.dumps(body)
 
 
+def test_owner_id_is_followed_to_the_users_email(tmp_path):
+    path = tmp_path / "users.db"
+    with contextlib.closing(sqlite3.connect(path)) as setup:
+        setup.executescript(
+            """
+            CREATE TABLE users (id TEXT PRIMARY KEY, email TEXT);
+            CREATE TABLE orders (id TEXT PRIMARY KEY, user_id TEXT REFERENCES users(id));
+            INSERT INTO users VALUES ('42', 'c1@acme.test');
+            INSERT INTO orders VALUES ('ord-1001', '42');
+            INSERT INTO orders VALUES ('ord-1002', '99');
+            """
+        )
+        setup.commit()
+    mapping = {LOGIN: {"login": LOGIN, "company": "acme", "user_id": "u-acme-c1"}}
+    with contextlib.closing(db_scan.connect(path)) as c:
+        body, rejected = owner_export.export(c, db_scan.scan(c), mapping)
+
+    owned = {(o["type"], o["id"]): o["owner"] for o in body["objects"]}
+    assert owned == {("order", "ord-1001"): "u-acme-c1"}  # the database id '42' is never used as a login
+    assert rejected["owner not resolved"] == 1  # user '99' has no row
+
+
+def test_composite_and_unfollowable_keys_are_reported_and_export_still_runs(tmp_path):
+    path = tmp_path / "tenants.db"
+    with contextlib.closing(sqlite3.connect(path)) as setup:
+        setup.executescript(
+            """
+            CREATE TABLE orders (tenant TEXT, id TEXT, user_id TEXT, PRIMARY KEY (tenant, id));
+            CREATE TABLE invoices (id TEXT PRIMARY KEY, tenant TEXT, order_id TEXT,
+                FOREIGN KEY (tenant, order_id) REFERENCES orders (tenant, id));
+            CREATE TABLE notes (id TEXT PRIMARY KEY, order_id TEXT REFERENCES orders);
+            INSERT INTO orders VALUES ('t-other', 'ord-1', 'stranger@other.test');
+            INSERT INTO orders VALUES ('t-acme', 'ord-1', 'c1@acme.test');
+            INSERT INTO invoices VALUES ('inv-9', 't-acme', 'ord-1');
+            """,
+        )
+        setup.commit()
+    mapping = {LOGIN: {"login": LOGIN, "company": "acme", "user_id": "u-acme-c1"}}
+    with contextlib.closing(db_scan.connect(path)) as c:
+        scan = db_scan.scan(c)
+        body, rejected = owner_export.export(c, scan, mapping)
+
+    reasons = {(s["table"], s["reason"]) for s in scan["skipped_foreign_keys"]}
+    assert reasons == {("invoices", "composite key"), ("notes", "no referenced column")}
+    assert all(p["table"] != "invoices" for p in scan["suggested_owner_paths"])
+    assert ("invoice", "inv-9") not in {(o["type"], o["id"]) for o in body["objects"]}
+
+
 def test_unmapped_and_unresolvable_rows_are_reported_not_guessed(conn):
     scan = db_scan.scan(conn)
     mapping = {LOGIN: {"login": LOGIN, "company": "acme", "user_id": "u-acme-c1"}}
