@@ -18,13 +18,14 @@ async def run(redis, store) -> None:
     warned = False
     while True:
         try:
-            if not store.lead():  # standby copy: waits until the active one stops
-                await asyncio.sleep(1)
-                continue
+            # before the lead check: a standby or a database outage must still show a growing backlog
             backlog = await redis.xlen(keys.EVENTS)
             if backlog >= WARN_BACKLOG and not warned:
                 log.warning("event backlog %d reached the warning level %d", backlog, WARN_BACKLOG)
             warned = backlog >= WARN_BACKLOG
+            if not store.lead():  # standby copy: waits until the active one stops
+                await asyncio.sleep(1)
+                continue
             done = store.position()
             if done != "0":  # every pass, so a trim that failed or was cut off by a restart is repeated
                 ms, seq = done.split("-")
