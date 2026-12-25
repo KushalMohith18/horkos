@@ -127,3 +127,14 @@ async def test_company_admin_read_is_unchanged(client, admin):
     r = await client.get(P + "/identifiers", headers=admin)
     assert r.status_code == 200
     assert set(r.json()) == {"path_ids", "fields", "names"}
+
+
+async def test_owner_read_lists_path_ids_of_the_pending_draft_company_admin_does_not(client, owner, admin, app):
+    draft = {"paths": {**SPEC["paths"], "/tickets/{ticket_ref}": {"get": {"security": SECURED, "responses": OK}}}}
+    r = await client.post(P + "/specs", headers=owner,
+                          files={"file": ("spec.json", json.dumps(draft).encode(), "application/json")})
+    assert r.status_code == 200
+    names = [p["name"] for p in (await client.get(P + "/identifiers", headers=owner,
+                                                  params={"company": "acme"})).json()["path_ids"]]
+    assert "ticket_ref" in names
+    assert "ticket_ref" not in [p["name"] for p in (await client.get(P + "/identifiers", headers=admin)).json()["path_ids"]]

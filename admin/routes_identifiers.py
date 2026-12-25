@@ -4,6 +4,7 @@ A mapping is the company's own: it adds ownership checks to that company's rows,
 shared route table is never changed here. Built-in names (order_id ...) cannot change. Only the API owner maps or marks
 unowned, naming the company, with a fresh second factor; every change is audited in that company's log.
 """
+import json
 import re
 from typing import Optional
 
@@ -41,6 +42,9 @@ async def list_identifiers(request: Request, company: Optional[str] = Query(defa
     with request.app.state.store.transaction(company) as c:
         names = id_names(c, company)
         spec = _prior_spec(c, company)
+        if user.role == "api_owner":  # publish refuses unmapped path IDs of the draft, so list those too
+            row = c.execute("SELECT draft_spec FROM route_table WHERE id = 1").fetchone()
+            spec = json.loads(row[0]) if row and row[0] else spec
     return {**drafting.unresolved(spec or {"paths": {}}, names),
             "names": [{"name": name, "type": type_} for name, type_ in sorted(names.items())]}
 
