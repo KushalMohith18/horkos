@@ -11,6 +11,7 @@ from admin.app import create_app
 from admin.drafting import SpecError, draft, load_spec, unresolved
 from common import keys
 from common.rules import ObjectRef
+from gateway import rebuild
 from gateway.app import create_app as gateway_app
 
 USERS = [
@@ -143,6 +144,7 @@ async def test_after_mapping_another_users_project_is_refused_at_the_gateway(cli
     assert (await approve_all(client, admin)).status_code == 200
     await redis.hset(keys.owner("project", "p1"), mapping={"company": "acme", "owner": "u1"})
     await redis.hset(keys.settings("acme"), "mode", "block")
+    await redis.set(rebuild.ready_key("acme"), await rebuild.run_id(redis))   # the durable-state rebuild marker (#32)
     monkeypatch.setenv("HORKOS_CHECK_TIMEOUT_MS", "2000")
     upstream = httpx.AsyncClient(transport=httpx.MockTransport(lambda request: httpx.Response(200, json={})),
                                  base_url="http://backend")
@@ -246,6 +248,7 @@ async def test_gateway_checks_every_item_of_a_top_level_array_body(redis, keypai
     await redis.set(keys.routes(), json.dumps([rule.model_dump()]))
     await redis.set(keys.rules("acme"), json.dumps([rule.model_dump()]))
     await redis.hset(keys.settings("acme"), "mode", "block")
+    await redis.set(rebuild.ready_key("acme"), await rebuild.run_id(redis))   # the durable-state rebuild marker (#32)
     for id_, owner in (("p1", "u1"), ("p2", "u2")):
         await redis.hset(keys.owner("project", id_), mapping={"company": "acme", "owner": owner})
     monkeypatch.setenv("HORKOS_CHECK_TIMEOUT_MS", "2000")

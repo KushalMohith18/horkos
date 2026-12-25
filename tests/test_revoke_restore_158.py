@@ -12,6 +12,7 @@ from admin.app import create_app
 from admin.store import Unavailable
 from common import keys
 from common.events import Event, session_ref
+from gateway import rebuild
 from tests.admin_signin import sign_in as full_sign_in, use_mfa_key
 
 USERS = [{"username": f"{c}-admin", "company": c, "role": "admin", "password": f"pw-{c}-admin"}
@@ -95,7 +96,7 @@ async def test_database_error_on_revoke_answers_503_and_sets_nothing(app, redis,
     assert "session.revoke" not in audit_actions(store, "acme")
 
 
-async def test_redis_failure_after_database_write_is_restored_by_rebuild(app, redis, monkeypatch):
+async def test_redis_failure_on_revoke_writes_no_row_and_retry_is_restored(app, redis, fake_pg, monkeypatch):
     await routes_rules.on_startup(app)
     app.state.store.ingest([ev()], "1-0")
     real_set = redis.set
@@ -107,11 +108,36 @@ async def test_redis_failure_after_database_write_is_restored_by_rebuild(app, re
     monkeypatch.setattr(redis, "set", down)
     async with admin_client(app, "acme-admin") as c:
         assert (await c.post(f"{API}/sessions/{REF}/revoke", json={"reason": "r"})).status_code == 503
-    assert "session.revoke" in audit_actions(app.state.store, "acme")   # the record is kept
-    monkeypatch.setattr(redis, "set", real_set)
+        assert fake_pg.revocations == []                                  # Redis is set first, so no row yet
+        assert "session.revoke" in audit_actions(app.state.store, "acme")   # the record is kept
+        monkeypatch.setattr(redis, "set", real_set)
+        assert (await c.post(f"{API}/sessions/{REF}/revoke", json={"reason": "r"})).status_code == 204
+    assert [row[1] for row in fake_pg.revocations] == [REF]
     await redis.flushall()
     await routes_rules.repair(app)
     assert await redis.exists(keys.revoked("acme", REF))
+
+
+async def test_postgres_down_on_revoke_refuses_session_now_and_answers_503(app, redis, fake_pg):
+    app.state.store.ingest([ev()], "1-0")
+    async with admin_client(app, "acme-admin") as c:
+        fake_pg.down = True
+        assert (await c.post(f"{API}/sessions/{REF}/revoke", json={"reason": "stolen"})).status_code == 503
+    assert await redis.exists(keys.revoked("acme", REF))             # refused at once, not left usable
+    assert audit_actions(app.state.store, "acme")[:2] == ["session.revoke.failed", "session.revoke"]
+    assert fake_pg.revocations == []
+
+
+async def test_admin_revoke_row_is_restored_by_gateway_rebuild_and_scoped_to_company(app, redis, fake_pg):
+    app.state.store.ingest([ev()], "1-0")
+    async with admin_client(app, "acme-admin") as c:
+        assert (await c.post(f"{API}/sessions/{REF}/revoke", json={"reason": "stolen"})).status_code == 204
+    assert [(row[0], row[1]) for row in fake_pg.revocations] == [("acme", REF)]
+    await redis.flushall()
+    await rebuild._rebuild(redis, "acme", "run-158")
+    assert 0 < await redis.ttl(keys.revoked("acme", REF)) <= routes_timeline.SESSION_TTL
+    await rebuild._rebuild(redis, "globex", "run-158")
+    assert not await redis.exists(keys.revoked("globex", REF))
 
 
 async def test_revoke_is_scoped_to_the_admin_company(app, redis):

@@ -30,7 +30,7 @@ LAYOUT = {
     "webhook_hmac": ["gateway", "payment_fake"],
     "signals_hmac": ["gateway"],  # keys the device and network digests; rotating it causes one false DEVICE_CHANGED flag per user
     "payment_api_key": ["demo_api", "payment_fake"],
-    "redis_password": ["redis", "gateway", "admin"],
+    "redis_password": ["redis", "gateway", "admin", "record_writer"],
     "demo_users.json": ["demo_api", "client"],
     "test_key": ["demo_api", "client"],
     "dashboard_users.json": ["admin", "client"],
@@ -38,7 +38,7 @@ LAYOUT = {
     "admin_mfa_key": ["admin"],  # encrypts TOTP secrets, kept outside the database
     "postgres_password": ["postgres"],  # superuser, used only to create roles and schema
     "pg_gateway_password": ["postgres", "gateway"],
-    "pg_writer_password": ["postgres", "record_writer", "admin"],  # admin runs the event writer
+    "pg_writer_password": ["postgres", "record_writer", "admin"],  # the record writer service (writer/)
     "pg_admin_password": ["postgres", "admin"],
 }
 
@@ -126,6 +126,7 @@ def _tls(base: Path) -> None:
         _write(base / dir_ / "ca_cert.pem", ca_pem)
 
     _write(base / "payment_fake" / "ca_cert.pem", ca_pem)  # verifies the gateway webhook endpoint, no key
+    _write(base / "record_writer" / "ca_cert.pem", ca_pem)  # verifies redis and postgres TLS, no key
     for svc in TLS_SERVERS:
         sans = [x509.DNSName(svc), x509.DNSName("localhost"), x509.IPAddress(ipaddress.ip_address("127.0.0.1"))]
         leaf(svc, svc, ExtendedKeyUsageOID.SERVER_AUTH, sans, "tls")

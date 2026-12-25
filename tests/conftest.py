@@ -12,7 +12,9 @@ from common import config, keys
 from common.init_secrets import _keypair
 from common.rules import Rule
 from demo_api.app import create_app as demo_app
+from gateway import rebuild
 from gateway.app import create_app as gateway_app
+from tests import pg_fake
 
 HMAC_KEY = uuid.uuid4().hex.encode()
 
@@ -32,6 +34,12 @@ def token(keypair):
     return make
 
 
+@pytest.fixture(autouse=True)
+def fake_pg(monkeypatch):
+    """No database in unit tests: claims, revocations, locks and owners live in memory (tests/pg_fake.py)."""
+    return pg_fake.install(monkeypatch)
+
+
 @pytest.fixture
 def redis():
     return fakeredis.FakeAsyncRedis(decode_responses=True)
@@ -46,6 +54,7 @@ async def publish(redis):
         await redis.incr(keys.routes_version())
         if company:
             await redis.set(keys.rules(company), data)
+            await redis.set(rebuild.ready_key(company), await rebuild.run_id(redis))    # as a completed rebuild leaves it
             await redis.hset(keys.settings(company), mapping={"mode": mode})
             await redis.hincrby(keys.settings(company), "config_version", 1)
     return _publish

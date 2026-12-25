@@ -138,9 +138,12 @@ TLS hardening, protecting several APIs at once.
 - Some response fields are not annotated, so the gateway cannot check them by name.
 - In Docker, all clients share one source IP, so IP-based limits treat them as one client.
 - One-time code limits, coupon and payment checks refuse requests in alert mode too.
-- Accepted risk: an automatic session revocation or lock that is still in the Redis event stream, not yet written to
-  PostgreSQL, is lost if Redis is lost before the event writer reads it. Revocations and locks already recorded are
-  restored from PostgreSQL. Revisit after the durable-state change (PR #136) is merged.
+- Durable state: coupon claims, revocations, locks and owners are kept in PostgreSQL and rebuilt into Redis after a loss.
+  Lost counters (attempts, rate, risk and revocation counts) are not rebuilt; they restart from zero.
+- A payment that was paid (webhook received) but not yet used is held in Redis only. After a Redis loss it must be
+  received again, and until then its confirm is refused.
+- Accepted risk: if the gateway's PostgreSQL write of an automatic session revocation or lock fails, and Redis is lost
+  before the event writer stores that event in PostgreSQL, the revocation or lock is not restored.
 
 ## Layout
 | Path | Content |

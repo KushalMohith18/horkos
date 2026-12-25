@@ -201,3 +201,25 @@ def test_set_api_owner_is_transaction_scoped():
 def test_compose_healthcheck_requires_all_service_logins():
     compose = (Path(__file__).resolve().parents[1] / "docker-compose.yml").read_text(encoding="utf-8")
     assert "rolcanlogin" in compose and "= 3 ]" in compose
+
+
+REBUILD_SQL = Path(__file__).resolve().parents[1] / "gateway" / "rebuild.py"
+MIGRATION = Path(__file__).resolve().parents[1] / "common" / "migrations" / "0002_gateway_read_durable_state.sql"
+
+
+def test_gateway_grants_cover_every_table_rebuild_touches():
+    # Proves: every table gateway/rebuild.py reads or writes has the grant the gateway role needs (#32 blocker:
+    # without SELECT on revocations and locks the rebuild fails and every company stays at 503).
+    src = REBUILD_SQL.read_text(encoding="utf-8")
+    needed = ({("SELECT", t) for t in re.findall(r'FROM (\w+)(?= WHERE| ")', src)}
+              | {("INSERT", t) for t in re.findall(r"INSERT INTO (\w+)", src)}
+              | {("UPDATE", t) for t in re.findall(r"UPDATE (\w+) SET", src)}
+              | {("SELECT", "claims")})          # RETURNING id and ON CONFLICT read the claims row
+    granted = {(privs.split()[0], obj) for privs, obj in grants_for("horkos_gateway")}
+    assert needed - granted == set()
+
+
+def test_migration_grants_gateway_read_on_durable_state_for_existing_databases():
+    text = MIGRATION.read_text(encoding="utf-8")
+    assert "GRANT SELECT ON revocations TO horkos_gateway;" in text
+    assert "GRANT SELECT ON locks TO horkos_gateway;" in text

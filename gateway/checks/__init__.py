@@ -5,6 +5,7 @@
     def after_failed(ctx: Ctx, up: Upstream) -> Result | None # optional, used when after() raises or times out
 
 Set ADVISORY = True to let a timeout or error pass instead of refusing the request (flags only, never blocks).
+Set BUDGET = seconds to give a check its own time limit instead of the request's check timeout (PostgreSQL claims).
 
 Rules:
 - Return Result.ok() when the check does not apply to ctx.rule.

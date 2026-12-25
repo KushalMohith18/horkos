@@ -1,9 +1,12 @@
-"""#168: automatic session revocations after Redis loss. Real admin store and rebuild (routes_rules.repair), PostgreSQL
-from tests/pg.py, fakeredis, in process. No Docker.
+"""#168: automatic session revocations and locks after Redis loss. Admin store and rebuild (routes_rules.repair) on
+PostgreSQL from tests/pg.py; gateway risk check and gateway rebuild on tests/pg_fake.py; fakeredis, in process. No Docker.
 
-Recorded revocations (written by the event writer to PostgreSQL) must be restored. Revocations still queued in the
-Redis stream when Redis is lost are the accepted risk documented in README.md; the last test pins that boundary.
+Revocations and locks written to PostgreSQL (by the gateway or the event writer) must be restored. A failed gateway
+write followed by a Redis loss before the event writer stores the event is the accepted risk in README.md; the last
+gateway test pins that boundary.
 """
+import asyncio
+import json
 import time
 from pathlib import Path
 
@@ -12,10 +15,16 @@ import pytest
 from admin import routes_rules
 from admin.app import create_app
 from common import keys
-from common.events import Event
+from common.events import Event, session_ref
+from common.rules import Rule
+from gateway import rebuild
 
 USERS = [{"username": "acme-admin", "company": "acme", "role": "admin", "password": "pw-acme-admin-1"}]
 README = Path(__file__).resolve().parents[1] / "README.md"
+ME = Rule(operation="GET /me", method="GET", path="/me", roles=["customer", "admin"], sensitivity="normal",
+          approved=True)
+ADMIN = Rule(operation="GET /admin/users", method="GET", path="/admin/users", roles=["admin"],
+             sensitivity="normal", approved=True)
 
 
 @pytest.fixture
@@ -49,19 +58,60 @@ async def test_recorded_automatic_lock_is_restored_after_redis_loss(app, redis):
     assert 0 < await redis.ttl(keys.lock("acme", "u-168-locked")) <= keys.LOCK_TTL
 
 
-async def test_revocation_queued_in_stream_is_lost_on_redis_loss(app, redis):
-    # Accepted risk (README.md, known limits): the gateway wrote the event to the Redis stream, the writer has not
-    # read it, then Redis is lost. Nothing in PostgreSQL holds it, so the rebuild cannot restore it.
-    # If this is fixed, flip the last assert and update the README.
-    ev = revoke_event("s-168-queued", "u-168", time.time())
-    await redis.xadd(keys.EVENTS, {"e": ev.model_dump_json()})
-    await redis.flushall()
-    await routes_rules.repair(app)
-    assert not await redis.exists(keys.revoked("acme", "s-168-queued"))
+async def publish_rules(redis):
+    """The access table and company rules after a Redis loss, without the ready marker (the rebuild sets it)."""
+    data = json.dumps([r.model_dump() for r in [ME, ADMIN]])
+    await redis.set(keys.routes(), data)
+    await redis.incr(keys.routes_version())
+    await redis.set(keys.rules("acme"), data)
+    await redis.hset(keys.settings("acme"), mapping={"mode": "block", "config_version": "1"})
 
 
-def test_readme_records_the_queued_revocation_risk():
-    text = README.read_text(encoding="utf-8")
-    assert "Accepted risk: an automatic session revocation or lock that is still in the Redis event stream" in text
-    assert "restored from PostgreSQL" in text
+async def wait_ready(redis):
+    for _ in range(200):
+        if await redis.get(rebuild.ready_key("acme")) == await rebuild.run_id(redis):
+            return
+        await asyncio.sleep(0.01)
+    raise AssertionError("rebuild did not set the ready marker")
+
+
+async def test_gateway_revocation_is_restored_by_rebuild_after_redis_loss(client, publish, token, redis, fake_pg):
+    # Gateway risk check (3rd high denial) writes the revocation to PostgreSQL; the rebuild restores it after the loss.
+    await publish([ME, ADMIN], company="acme", mode="block")
+    headers = {"Authorization": f"Bearer {token(sid='s-168-gw')}"}
+    for _ in range(3):
+        assert (await client.get("/admin/users", headers=headers)).status_code == 403
+    assert [row[1] for row in fake_pg.revocations] == [session_ref("s-168-gw")]
+
+    await redis.flushall()                                       # Redis loss
+    await publish_rules(redis)
+    assert (await client.get("/me", headers=headers)).status_code == 503   # refused until the rebuild is done
+    await wait_ready(redis)
+    assert (await client.get("/me", headers=headers)).status_code == 401
+
+
+async def test_failed_gateway_write_then_redis_loss_is_the_accepted_risk(client, publish, token, redis, fake_pg):
+    # Accepted risk (README.md, known limits): the gateway's PostgreSQL write fails, Redis is lost before the event
+    # writer stores the event, so nothing in PostgreSQL holds the revocation. If this is fixed, flip the last assert
+    # and update the README.
+    await publish([ME, ADMIN], company="acme", mode="block")
+    headers = {"Authorization": f"Bearer {token(sid='s-168-failed')}"}
+    fake_pg.down = True
+    for _ in range(3):
+        await client.get("/admin/users", headers=headers)
+    fake_pg.down = False
+    assert await redis.exists(keys.revoked("acme", session_ref("s-168-failed")))
+    assert fake_pg.revocations == []
+
+    await redis.flushall()                                       # Redis loss
+    await publish_rules(redis)
+    assert (await client.get("/me", headers=headers)).status_code == 503
+    await wait_ready(redis)
+    assert (await client.get("/me", headers=headers)).status_code == 200
+
+
+def test_readme_records_the_failed_write_risk():
+    text = " ".join(README.read_text(encoding="utf-8").split())
+    assert "Accepted risk: if the gateway's PostgreSQL write of an automatic session revocation or lock fails" in text
+    assert "before the event writer stores that event in PostgreSQL" in text
 
