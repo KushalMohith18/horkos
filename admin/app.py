@@ -25,7 +25,7 @@ log = logging.getLogger("admin.auth")
 
 # Each optional router is mounted only when its module exists, so the service runs while parts are missing.
 ROUTERS = ["routes_timeline", "routes_rules", "routes_identifiers", "routes_settings", "routes_learning", "routes_reports",
-           "routes_shares", "routes_accounts", "routes_insights", "routes_simulate"]
+           "routes_shares", "routes_accounts", "routes_insights", "routes_simulate", "routes_guidance", "routes_compliance"]
 
 
 def _optional(name: str) -> bool:
