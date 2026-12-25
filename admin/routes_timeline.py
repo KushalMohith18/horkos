@@ -239,7 +239,7 @@ async def unblock_user(user_id: str, body: ReasonBody, request: Request, admin: 
 
 
 @router.get("/blocks")
-async def blocks(request: Request, user: User = Depends(require_user)):
+async def blocks(request: Request, user: User = Depends(require_company_user)):
     sessions, locked = _storage_503(request.app.state.store.active_blocks, user.company)
     return {"revoked_sessions": sessions, "locked_users": locked}
 

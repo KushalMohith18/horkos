@@ -18,6 +18,7 @@ USERS = [
     {"username": "acme-admin", "company": "acme", "role": "admin", "password": "pw-acme-admin-1"},
     {"username": "acme-viewer", "company": "acme", "role": "viewer", "password": "pw-acme-viewer-1"},
     {"username": "globex-admin", "company": "globex", "role": "admin", "password": "pw-globex-admin-1"},
+    {"username": "owner", "company": None, "role": "api_owner", "password": "pw-owner-1"},
 ]
 BLOCKS = "/admin/v1/blocks"
 CLAIMS = "/admin/v1/claims"
@@ -123,6 +124,16 @@ async def test_lifted_and_expired_blocks_are_not_listed(client, admin):
 
 async def test_blocks_need_a_session(client):
     assert (await client.get(BLOCKS)).status_code == 401
+
+
+async def test_api_owner_is_refused_on_blocks_and_the_refusal_is_logged(client, app, caplog):
+    seed_block("acme", "u-acme-blocked")
+    owner = await session(app, "owner", None, "api_owner")
+    with caplog.at_level("WARNING", logger="admin.auth"):
+        response = await client.get(BLOCKS, headers=owner)
+    assert response.status_code == 403
+    assert "u-acme-blocked" not in response.text
+    assert "auth.role_refused path=/admin/v1/blocks" in caplog.text  # no company, so the service log, not audit_log
 
 
 # POST /claims/{id}/release
