@@ -183,3 +183,16 @@ def test_patroni_presents_its_own_client_certificate_to_etcd():
     assert "cert: /run/horkos/etcd_client_cert.pem" in etcd
     assert "key: /run/pgtls/etcd_client_key.pem" in etcd
     assert 'install -o postgres -g postgres -m 600 "$secrets/etcd_client_key.pem"' in script
+
+
+def test_etcd_commands_start_the_binary():
+    # quay.io/coreos/etcd has no entrypoint: CMD runs /usr/local/bin/etcd, so a bare "--name" command replaces it and the member never starts.
+    for n in (1, 2, 3):
+        assert SERVICES[f"etcd{n}"]["command"][0] == "/usr/local/bin/etcd", n
+
+
+def test_su_exec_is_installed_in_the_postgres_image():
+    # postgres:17-alpine ships gosu, not su-exec; patroni.sh, the healthcheck and the README all call su-exec.
+    dockerfile = (ROOT / "deploy" / "postgres" / "Dockerfile").read_text(encoding="utf-8")
+    assert re.search(r"apk add[^\n]*\bsu-exec\b", dockerfile), "Dockerfile must install su-exec"
+    assert "su-exec" in (ROOT / "deploy" / "postgres" / "patroni.sh").read_text(encoding="utf-8")
