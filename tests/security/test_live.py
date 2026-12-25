@@ -36,9 +36,7 @@ async def test_path_tricks_refused_on_live_gateway():
 
 async def test_spoofed_headers_do_not_change_a_tenant_scoped_read():
     # A public read would pass even if a tenant header were honoured, so compare a logged-in, company-scoped read.
-    from traffic.holdout.run import Env
-    token, status = Env().login("c1@acme.test")
-    assert token, f"login failed with {status}"
+    _, token = sign_in("c1@acme.test")
     async with httpx.AsyncClient(base_url=GATEWAY, verify=VERIFY, timeout=10, headers={"Authorization": f"Bearer {token}"}) as c:
         plain = await c.get("/orders")
         spoofed = await c.get("/orders", headers={"X-Tenant-Id": "globex", "X-Company": "globex",
@@ -54,9 +52,7 @@ async def test_script_text_in_path_refused_on_live_gateway():
 
 
 async def test_other_company_order_refused_on_live_gateway():
-    from traffic.holdout.run import Env
-    token, status = Env().login("c1@acme.test")
-    assert token, f"login failed with {status}"
+    _, token = sign_in("c1@acme.test")
     async with httpx.AsyncClient(base_url=GATEWAY, verify=VERIFY, timeout=10, headers={"Authorization": f"Bearer {token}"}) as c:
         # Control: the same session reads its own order, so the refusal is not a missing route or a dead login.
         assert (await c.get("/orders/ord-1001")).status_code == 200
@@ -64,8 +60,12 @@ async def test_other_company_order_refused_on_live_gateway():
 
 
 def sign_in(email: str):
-    """(Env, token) for a seeded demo account."""
+    """(Env, token) for a seeded demo account, signed in over the scheme-aware gateway and the stack CA."""
+    from traffic.holdout import run
     from traffic.holdout.run import Env
+    run.BASE = GATEWAY  # holdout defaults to http unless HORKOS_GATEWAY_URL is set
+    if CA_FILE.exists():
+        os.environ["SSL_CERT_FILE"] = str(CA_FILE)  # urllib verifies against the stack CA, never disabled
     env = Env()
     token, status = env.login(email)
     assert token, f"login failed with {status}"
@@ -209,9 +209,7 @@ def test_direct_backend_call_without_signature_is_refused():
 @pytest.mark.skipif(os.environ.get("HORKOS_LIVE_DISRUPT") != "1",
                     reason="stops the shared redis: set HORKOS_LIVE_DISRUPT=1 on an isolated stack only")
 async def test_redis_stopped_refuses_logged_in_traffic():
-    from traffic.holdout.run import Env
-    token, status = Env().login("c1@acme.test")
-    assert token, f"login failed with {status}"
+    _, token = sign_in("c1@acme.test")
     requests = [("GET", "/orders", None), ("POST", "/checkout", {"order_id": "ord-1001"}),
                 ("POST", "/payments/pay-1/pay", {}), ("POST", "/coupons/apply", {"order_id": "ord-1001", "code": "FEST20"}),
                 ("PATCH", "/admin/users/u-acme-c2/role", {"role": "admin"})]
