@@ -95,7 +95,8 @@ export async function mockApi<T>(method: string, path: string, body?: unknown): 
   if (method === "GET" && route === "/timeline") return timeline() as T;
   if (method === "GET" && route === "/events") {
     const decision = url.searchParams.get("decision");
-    const items = decision ? events.filter((e) => e.decision === decision) : events;
+    const items = decision === "refused" ? events.filter((e) => ["would_block", "block", "revoke"].includes(e.decision))
+      : decision ? events.filter((e) => e.decision === decision) : events;
     return { items: items.slice(0, 50), next: null } as T;
   }
   if (method === "GET" && route.startsWith("/events/")) return detail(route.slice("/events/".length)) as T;

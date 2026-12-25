@@ -22,6 +22,21 @@ export function DecisionTag({ decision }: { decision: Decision }) {
   );
 }
 
+// Each reason code with the server's sentence for it. The server sends one per code it knows, in order.
+export function Reasons({ codes, messages }: { codes: string[]; messages?: string[] }) {
+  if (codes.length === 0) return <>{"\u2014"}</>;
+  return (
+    <ul className="reasons">
+      {codes.map((code, i) => (
+        <li key={code}>
+          <strong>{REASON_INFO[code]?.label ?? code}</strong> <span className="mono muted">{code}</span>
+          {messages?.[i] && <div>{messages[i]}</div>}
+        </li>
+      ))}
+    </ul>
+  );
+}
+
 interface PendingAction {
   path: string;
   title: string;
@@ -139,11 +154,13 @@ export default function Drawer({ id, me, onClose }: Props) {
               <p>Forwarded in alert mode. Block mode would have refused it.</p>
             )}
             {d.decision === "allow" && d.reasons.length === 0 && <p>No issue found.</p>}
-            <ul>
-              {d.messages.map((m, i) => (
-                <li key={i}>{m}</li>
-              ))}
-            </ul>
+            {d.reasons.length > 0 && <Reasons codes={d.reasons} messages={d.messages} />}
+            <dl className="facts">
+              <dt>Operation</dt>
+              <dd className="mono">{d.operation}</dd>
+              <dt>Object ID</dt>
+              <dd className="mono">{d.object_id ?? "Not recorded"}</dd>
+            </dl>
             <h3>Action taken</h3>
             <p>{d.action}</p>
           </section>

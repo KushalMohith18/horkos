@@ -161,3 +161,16 @@ test("a company admin cannot upload a specification, and no request is sent", as
   for (const input of host.querySelectorAll<HTMLInputElement>('input[type="file"]')) expect(input.disabled).toBe(true);
   expect(calls).toEqual([]);
 });
+
+test.each([
+  ["a rejected file", () => refused("not an OpenAPI document", 422), "Specification rejected: not an OpenAPI document"],
+  ["a role refusal", () => refused("route changes need the API owner role"), "Specification rejected: route changes need the API owner role"],
+  ["a gateway timeout", () => new Response("", { status: 504 }), "No answer from the server"],
+  ["no answer", () => { throw new TypeError("Failed to fetch"); }, "No answer from the server"],
+])("an upload that got %s says so and makes no draft", async (_, answer, message) => {
+  handler = (method) => (method === "POST" ? answer() : json({}));
+  await render();
+  await uploadSpec(new File(["x"], "shop.yaml"));
+  expect(host.querySelector('[role="alert"]')!.textContent).toContain(message);
+  expect(publishButton()).toBeUndefined();
+});

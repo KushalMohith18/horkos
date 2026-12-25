@@ -21,6 +21,7 @@ log = logging.getLogger("admin.store")
 GROUP_SECONDS = 60
 WRITER_LOCK = 0x686F726B  # advisory lock key: one active record writer across all copies
 DENIED = ("block", "revoke")
+REFUSED = ("would_block", *DENIED)
 DENIED_ACTIONS = {"block": "request.block", "revoke": "session.auto_revoke"}
 # The record itself cannot be stored. Anything else (connection, lock, rights) is a storage error and the batch is retried.
 BAD_RECORD = (ValueError, TypeError, OverflowError, RecursionError, psycopg.DataError, psycopg.IntegrityError)
@@ -193,11 +194,12 @@ class Store:
         return rows[0] if rows else None
 
     def events(self, company: str, decision: str | None, user: str | None, before: tuple[float, str] | None,
-               limit: int) -> list[dict]:
-        """One item per event, except denials of one kind by one user in one clock minute, which are one item with
-        a count. Paging is over items, on the newest event's (ts, id), so a group is never split or skipped."""
+               limit: int, group: bool = True) -> list[dict]:
+        """One item per event, except (when grouped) denials of one kind by one user in one clock minute, which are one
+        item with a count. "refused" means blocked, revoked or would be blocked. Paging is over items, on the newest event's (ts, id), so a group is never split or skipped."""
         filters, args = ["TRUE"], [company]
-        for clause, value in (("decision = %s", decision), ("user_id = %s", user)):
+        wanted = None if decision is None else list(REFUSED) if decision == "refused" else [decision]
+        for clause, value in (("decision = ANY(%s)", wanted), ("user_id = %s", user)):
             if value is not None:
                 filters.append(clause)
                 args.append(value)
@@ -207,14 +209,16 @@ class Store:
             after = ' AND (ts, id COLLATE "C") < (%s, %s)'
             args += before
         args.append(limit)
+        single = "CASE WHEN decision = 'allow' THEN id END" if group else "id"
         # shortcut: groups the company's whole history per page; add retention or a group column when it gets slow.
         return self._rows(company, f"""
             WITH ev AS ({EVENTS.format(where="")}),
-            keyed AS (SELECT *, CASE WHEN decision = 'allow' THEN id END AS single, reasons[1] AS reason
+            keyed AS (SELECT *, {single} AS single, reasons[1] AS reason
                       FROM ev WHERE {" AND ".join(filters)}),
             ranked AS (SELECT *, count(*) OVER g AS count, row_number() OVER (g ORDER BY ts DESC, id COLLATE "C" DESC) AS n
                        FROM keyed WINDOW g AS (PARTITION BY single, user_id, decision, reason, floor(ts / %s)))
-            SELECT id, ts, user_id, role, operation, decision, reasons, status, count FROM ranked
+            SELECT id, ts, user_id, role, operation, decision, reasons, status, count, snapshot->>'object_id' AS object_id
+            FROM ranked
             WHERE n = 1{after} ORDER BY ts DESC, id COLLATE "C" DESC LIMIT %s""", args)
 
     def counts(self, company: str, since: float, bucket: int) -> list[tuple[int, str, int]]:
@@ -224,10 +228,13 @@ class Store:
                 "SELECT floor(ts / %s)::bigint * %s AS b, decision, count(*) FROM ev WHERE ts >= %s "
                 "GROUP BY b, decision", (company, bucket, bucket, since)).fetchall()
 
-    def audit_list(self, company: str, before: int | None, limit: int) -> list[dict]:
+    def audit_list(self, company: str, before: int | None, limit: int, gateway: bool = True) -> list[dict]:
         sql = ("SELECT id, extract(epoch FROM ts)::float8 AS ts, actor, action, target, detail FROM audit_log "
                "WHERE company = %s")
         args: list = [company]
+        if not gateway:  # administrator actions only; the gateway's entries stay in the chain
+            sql += " AND action <> ALL(%s)"
+            args.append(list(DENIED_ACTIONS.values()))
         if before is not None:
             sql += " AND id < %s"
             args.append(before)
@@ -293,6 +300,16 @@ class Store:
                                        "AND lifted_at IS NULL AND expires_at > now() ORDER BY id DESC", (company,))
         locked = self._rows(company, f"SELECT user_id, {cols} FROM locks WHERE company = %s "
                                      "AND lifted_at IS NULL AND expires_at > now() ORDER BY id DESC", (company,))
+        return sessions, locked
+
+    def block_history(self, company: str, limit: int) -> tuple[list[dict], list[dict]]:
+        """The newest session revocations and user locks of the company, lifted and expired ones included."""
+        cols = ("extract(epoch FROM created_at)::float8 AS since, extract(epoch FROM expires_at)::float8 AS until, "
+                "extract(epoch FROM lifted_at)::float8 AS lifted_at, reason, created_by")
+        sessions = self._rows(company, f"SELECT session_ref, user_id, {cols} FROM revocations WHERE company = %s "
+                                       "ORDER BY id DESC LIMIT %s", (company, limit))
+        locked = self._rows(company, f"SELECT user_id, {cols} FROM locks WHERE company = %s ORDER BY id DESC LIMIT %s",
+                            (company, limit))
         return sessions, locked
 
     def release_claim(self, company: str, claim_id: int, actor: str, reason: str) -> tuple[str, str | None, str | None]:

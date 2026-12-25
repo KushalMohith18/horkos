@@ -4,7 +4,7 @@ import { UNKNOWN_OUTCOME, isAdminRefusal, unknownOutcome, writeError, type Me } 
 import { BlurText } from '../components/ReactBits';
 
 // docs/contracts.md section 11 (/ownership/import). API owner only, with a fresh code. A preview writes nothing.
-// File format: docs/contracts.md section 11. CSV, header row, no quoted fields.
+// File format: docs/contracts.md section 11. CSV, header row, quoted fields allowed (one line per row).
 export interface AccountRow {
   email: string;
   user_id: string;
@@ -25,19 +25,36 @@ const MAX_BYTES = 1024 * 1024;
 const USER_FIELDS = ['email', 'user_id', 'company'];
 const OWNER_FIELDS = ['type', 'id', 'owner', 'company'];
 
+// One field and the comma or line end after it: quoted with "" for a quote, or bare without any quote.
+// The two forms start differently and share no whitespace run, so a bad line fails in linear time.
+const CSV_FIELD = /(?:[ \t]*"((?:[^"]|"")*)"[ \t]*|([^",]*))(,|$)/y;
+
+// Null for a stray or unclosed quote: the line cannot be split as written.
+function splitLine(line: string): string[] | null {
+  const cells: string[] = [];
+  CSV_FIELD.lastIndex = 0;
+  for (;;) {
+    const m = CSV_FIELD.exec(line);
+    if (!m) return null;
+    cells.push(m[1] === undefined ? m[2].trim() : m[1].replace(/""/g, '"'));
+    if (!m[3]) return cells;
+  }
+}
+
 // Reads a CSV file with a header row. Only the named fields are kept; anything else is refused before it is sent.
 async function readRows<T extends object>(file: File | undefined, fields: string[], label: string): Promise<T[] | string> {
   if (!file) return `${label}: choose a file.`;
   if (file.size > MAX_BYTES) return `${label}: the file is larger than 1 MB.`;
   const lines = (await file.text()).split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
   if (lines.length < 2) return `${label}: needs a header row and at least one row.`;
-  // No quoting in this format, so a quote character means a value we would split wrongly: refuse the file.
-  if (lines.some((l) => l.includes('"'))) return `${label}: quoted fields are not supported. Remove the quote characters.`;
-  const header = lines[0].split(',').map((h) => h.trim());
+  const badQuote = (n: number) => `${label}: line ${n} has a stray or unclosed quote.`;
+  const header = splitLine(lines[0]);
+  if (!header) return badQuote(1);
   if (fields.some((f) => !header.includes(f))) return `${label}: the header must contain ${fields.join(', ')}.`;
   const rows: T[] = [];
   for (let i = 1; i < lines.length; i++) {
-    const cells = lines[i].split(',').map((c) => c.trim());
+    const cells = splitLine(lines[i]);
+    if (!cells) return badQuote(i + 1);
     if (cells.length !== header.length) return `${label}: line ${i + 1} has ${cells.length} values, expected ${header.length}.`;
     rows.push(Object.fromEntries(fields.map((f) => [f, cells[header.indexOf(f)]])) as unknown as T);
   }

@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-// CSV format for /ownership/import: header row, no quoted fields, columns matched by name.
+// CSV format for /ownership/import: header row, standard quoted fields, columns matched by name.
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
@@ -107,11 +107,27 @@ test("an empty file is refused, because the users and owners files are both requ
   expect(calls).toEqual([]);
 });
 
-test("a quoted field is refused before any request, so no value is sent in a form the server cannot read as written", async () => {
-  // Assumption from the ticket: no quoted fields. Refusing here is the fail-closed reading.
+test("quoted fields keep commas and doubled quotes, and a preview only asks for a dry run", async () => {
   await renderOwner();
-  await chooseBoth('email,user_id,company\n"ann@example.com",u-1,demo\n', OWNERS);
-  expect(alertText()).not.toBe("");
+  await chooseBoth('"email","user_id",company\r\n "ann@example.com" ,"u,""1""",demo\r\n', 'type,id,owner,company\norder,"","u,1",demo\n');
+  await act(async () => button("Preview").click());
+  await settle();
+  expect(calls).toHaveLength(1);
+  expect(calls[0].path).toBe("/ownership/import?dry_run=1");
+  expect(calls[0].body).toEqual({
+    objects: [{ type: "order", id: "", owner: "u,1", company: "demo" }],
+    accounts: [{ email: "ann@example.com", user_id: 'u,"1"', company: "demo" }],
+  });
+});
+
+test.each([
+  ["unclosed", '"ann@example.com,u-1,demo'],
+  ["stray", 'ann@"example.com,u-1,demo'],
+  ["text after the closing quote", '"ann"x,u-1,demo'],
+])("a %s quote refuses the file before any request", async (_, line) => {
+  await renderOwner();
+  await chooseBoth(`email,user_id,company\n${line}\n`, OWNERS);
+  expect(alertText()).toContain("Users file: line 2 has a stray or unclosed quote.");
   expect(button("Preview").disabled).toBe(true);
   expect(calls).toEqual([]);
 });

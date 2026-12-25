@@ -122,6 +122,11 @@ def _cursor(before: Optional[str]) -> Optional[tuple[float, str]]:
     return value, event_id
 
 
+def _messages(codes: list[str]) -> list[str]:
+    """One sentence per known reason code, in the order of the codes."""
+    return [MESSAGE_BY_CODE[code] for code in codes if code in MESSAGE_BY_CODE]
+
+
 @router.get("/summary")
 async def summary(request: Request, minutes: int = Query(60, ge=1, le=1440), user: User = Depends(require_company_user)):
     store, redis = request.app.state.store, request.app.state.redis
@@ -156,13 +161,16 @@ async def timeline(request: Request, minutes: int = Query(60, ge=1, le=1440),
 
 @router.get("/events")
 async def list_events(request: Request,
-                      decision: Optional[Literal["allow", "flag", "would_block", "block", "revoke"]] = None,
+                      decision: Optional[Literal["allow", "flag", "would_block", "block", "revoke", "refused"]] = None,
                       user: Optional[str] = Query(None, max_length=64),
                       before: Optional[str] = Query(None, max_length=200),
                       limit: int = Query(50, ge=1, le=200),
+                      group: bool = True,
                       current: User = Depends(require_company_user)):
-    rows = _storage_503(request.app.state.store.events, current.company, decision, user, _cursor(before), limit)
-    items = [{**row, "severity": severity(row["decision"], row["reasons"])} for row in rows]
+    rows = _storage_503(request.app.state.store.events, current.company, decision, user, _cursor(before), limit,
+                        group)
+    items = [{**row, "severity": severity(row["decision"], row["reasons"]), "messages": _messages(row["reasons"])}
+             for row in rows]
     return {"items": items, "next": f"{rows[-1]['ts']!r}:{rows[-1]['id']}" if len(rows) == limit else None}
 
 
@@ -180,7 +188,8 @@ async def event_detail(event_id: str, request: Request, current: User = Depends(
         **event,
         "severity": severity(event["decision"], event["reasons"]),
         "claim": claim,
-        "messages": [MESSAGE_BY_CODE[code] for code in event["reasons"] if code in MESSAGE_BY_CODE],
+        "messages": _messages(event["reasons"]),
+        "object_id": snapshot.get("object_id"),
         "action": ACTIONS.get(event["decision"], ""),
         "call_chain": event["snapshot"].get("recent_ops", []),
         "session_revoked": bool(revoked),
@@ -246,8 +255,12 @@ async def unblock_user(user_id: str, body: ReasonBody, request: Request, admin: 
 
 
 @router.get("/blocks")
-async def blocks(request: Request, user: User = Depends(require_company_user)):
-    sessions, locked = _storage_503(request.app.state.store.active_blocks, user.company)
+async def blocks(request: Request, history: bool = False, user: User = Depends(require_company_user)):
+    store = request.app.state.store
+    if history:
+        sessions, locked = _storage_503(store.block_history, user.company, 100)
+    else:
+        sessions, locked = _storage_503(store.active_blocks, user.company)
     return {"revoked_sessions": sessions, "locked_users": locked}
 
 
@@ -282,6 +295,6 @@ async def release_claim(claim_id: int, body: ReasonBody, request: Request, admin
 
 @router.get("/audit")
 async def audit_log(request: Request, before: Optional[int] = Query(None, ge=1, le=2**63 - 1), limit: int = Query(50, ge=1, le=200),
-                    user: User = Depends(require_company_user)):
-    rows = _storage_503(request.app.state.store.audit_list, user.company, before, limit)
+                    gateway: bool = True, user: User = Depends(require_company_user)):
+    rows = _storage_503(request.app.state.store.audit_list, user.company, before, limit, gateway)
     return {"items": rows, "next": rows[-1]["id"] if len(rows) == limit else None}

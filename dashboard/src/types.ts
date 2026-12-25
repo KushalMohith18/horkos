@@ -54,6 +54,8 @@ export interface EventItem {
   reasons: string[];
   status: number | null;
   count: number;
+  messages?: string[];
+  object_id?: string | null;
 }
 
 export interface EventList {
@@ -88,6 +90,7 @@ export interface EventDetail {
   latency_ms: number | null;
   snapshot: EventSnapshot;
   messages: string[];
+  object_id?: string | null;
   action: string;
   call_chain: string[];
   session_revoked: boolean;

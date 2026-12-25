@@ -29,7 +29,7 @@ const ROUTE_META: Record<Route, { label: string; group: string; sub: string }> =
   blocks: { label: "Blocks", group: "Monitor", sub: "Active revoked sessions & locked accounts" },
   access: { label: "Access table", group: "Policy", sub: "Route-level RBAC, ownership & rate rules" },
   sharing: { label: "Sharing", group: "Policy", sub: "Explicit cross-user record grants" },
-  audit: { label: "Audit", group: "Policy", sub: "Immutable administrative action log" },
+  audit: { label: "Audit", group: "Policy", sub: "Refused requests and administrator actions" },
   publish: { label: "Specification", group: "Control", sub: "OpenAPI ingestion & path ID mapping" },
   import: { label: "Import", group: "Control", sub: "Ownership CSV dry-run & ingestion" },
   accounts: { label: "Accounts", group: "Control", sub: "Operator accounts & role management" },

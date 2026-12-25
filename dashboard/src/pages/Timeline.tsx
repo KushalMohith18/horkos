@@ -3,7 +3,6 @@ import { api } from "../api";
 import { usePoll } from "../usePoll";
 import {
   DECISION_INFO,
-  REASON_INFO,
   formatTime,
   isoTime,
   type Decision,
@@ -14,7 +13,7 @@ import {
   type Timeline as TimelineData,
   type TimelineBucket,
 } from "../types";
-import Drawer, { DecisionTag } from "./Drawer";
+import Drawer, { DecisionTag, Reasons } from "./Drawer";
 import { ConnectionLost, LoadError, Skeleton } from "./ui";
 import { Icon } from "./Icon";
 import { BlurText, CountUp, SpotlightCard } from "../components/ReactBits";
@@ -174,11 +173,6 @@ function CountCards({ summary, loading }: { summary: Summary | null; loading: bo
       </SpotlightCard>
     </section>
   );
-}
-
-function reasonLabels(codes: string[]): string {
-  if (codes.length === 0) return "\u2014";
-  return codes.map((c) => REASON_INFO[c]?.label ?? c).join(", ");
 }
 
 function countCell(count: number) {
@@ -450,8 +444,11 @@ export default function Timeline({ me }: { me: Me }) {
                       <DecisionTag decision={e.decision} />
                     </td>
                     <td className="mono">{e.user_id ?? "\u2014"}</td>
-                    <td className="mono">{e.operation}</td>
-                    <td>{reasonLabels(e.reasons)}</td>
+                    <td className="mono">
+                      {e.operation}
+                      {e.object_id && <div className="muted">{e.object_id}</div>}
+                    </td>
+                    <td><Reasons codes={e.reasons} messages={e.messages} /></td>
                     <td>{e.status ?? "\u2014"}</td>
                     <td>{countCell(e.count)}</td>
                   </tr>
