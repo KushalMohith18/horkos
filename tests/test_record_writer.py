@@ -11,8 +11,6 @@ import json
 import logging
 import time
 
-import pytest
-
 from admin import event_writer
 from admin.store import Store
 from common import keys
@@ -96,8 +94,6 @@ async def test_standby_redelivery_of_stored_entries_stores_nothing_twice(redis, 
 
 
 # Criterion 3: the backlog warning fires before the limit; at the limit, sensitive requests are still refused.
-# The gateway does not log a warning yet (#39 follow-up), so only the warning assertion is expected to fail.
-@pytest.mark.xfail(strict=True, reason="gateway logs no backlog warning yet; the writer's warning is tested below")
 async def test_gateway_warns_before_the_limit(client, redis, publish, token, monkeypatch, caplog):
     monkeypatch.setattr(gateway_module, "MAX_BACKLOG", 10)
     await publish([RULE], company="acme", mode="block")
