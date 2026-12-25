@@ -60,4 +60,4 @@ def run(api: Api | None = None) -> dict:
 
 
 if __name__ == "__main__":
-    sys.exit(cli("abuse_sequence", run))
+    sys.exit(cli("abuse_sequence", run, judge_harm=False))  # flag only: the model may flag, not block (#29, D18)

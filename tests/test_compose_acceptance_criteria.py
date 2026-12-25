@@ -42,7 +42,8 @@ def test_every_attack_type_needs_full_recall(gate, monkeypatch, name):
     assert measure.main(STACK) == 1
 
 
-@pytest.mark.parametrize("name", sorted(NAMES))
+# abuse_sequence is FLAG_ONLY (#29, D18): its harm is reported, not judged; see test_traffic_measure_fixes.py
+@pytest.mark.parametrize("name", sorted(set(NAMES) - measure.FLAG_ONLY))
 def test_every_attack_type_with_backend_harm_fails_the_gate(gate, monkeypatch, name):
     with_result(monkeypatch, name, HARMED)
     assert measure.main(STACK) == 1

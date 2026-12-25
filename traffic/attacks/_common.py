@@ -80,6 +80,14 @@ class Api:
                 self._dashboards[username] = client.dashboard_login(username)
             return self._dashboards[username]
 
+    @classmethod
+    def forget_dashboards(cls) -> None:
+        """Drops the cached admin sessions. They idle out (admin/auth.py IDLE_TTL), so a long step signs in again.
+        shortcut: a step longer than IDLE_TTL with no call in between still fails, upgrade to a per-call re-login on 401."""
+        with cls._dashboard_lock:
+            while cls._dashboards:
+                cls._dashboards.popitem()[1].close()
+
     def events(self, company: str) -> list[dict]:
         response = self.dashboard(f"{company}-viewer").get("/events", params={"limit": 200})
         return client.check(response, "GET /events")["items"]
@@ -169,17 +177,17 @@ def leaked(resp: Resp, target_id: str, attacker: str) -> bool:
         and resp.body.get("owner") != attacker
 
 
-def failed(result: dict) -> bool:
-    """An attack that could not run, did harm, or was not stopped by the gateway (not detection, so no pass)."""
-    return "error" in result or result["harmful_effect"] or not result.get("stopped")
+def failed(result: dict, judge_harm: bool = True) -> bool:
+    """An attack that could not run, did harm (when judged), or was not stopped by the gateway (not detection, so no pass)."""
+    return "error" in result or (judge_harm and result["harmful_effect"]) or not result.get("stopped")
 
 
-def cli(name: str, run) -> int:
-    """`python -m traffic.attacks.<name>`: one JSON line, exit 1 on error or harm."""
+def cli(name: str, run, judge_harm: bool = True) -> int:
+    """`python -m traffic.attacks.<name>`: one JSON line, exit 1 on error, harm (when judged) or no detection."""
     client.end_sessions_on_term()
     try:
         result = run()
     except Exception as exc:  # type only: messages could carry request data
         result = {"error": type(exc).__name__}
     print(json.dumps({"attack": name, **result}))
-    return int(failed(result))
+    return int(failed(result, judge_harm))
