@@ -67,15 +67,14 @@ services:
   sentinel3:
     <<: *sentinel
 
-  # Two load balancer instances with the same config. Each publishes its own local port; a virtual address in front is needed for one entry point.
+  # Two load balancer instances with the same config. The edge below is the one published entry point.
   lb_a:
     <<: *app
     image: nginx:1.27-alpine
     command: ["nginx", "-g", "daemon off;", "-c", "/deploy/nginx.conf"]
     # Only the TLS files: the load balancer holds no HMAC, Redis, PostgreSQL or client keys.
     volumes: ["./deploy/lb:/deploy:ro", "./secrets/gateway/tls_cert.pem:/run/horkos/tls_cert.pem:ro", "./secrets/gateway/tls_key.pem:/run/horkos/tls_key.pem:ro", "./secrets/gateway/ca_cert.pem:/run/horkos/ca_cert.pem:ro"]
-    ports: ["127.0.0.1:${HORKOS_GATEWAY_PORT:-8080}:8443"]
-    networks: [internal, edge]
+    networks: [internal]
     depends_on: [gateway]
 
   lb_b:
@@ -83,9 +82,18 @@ services:
     image: nginx:1.27-alpine
     command: ["nginx", "-g", "daemon off;", "-c", "/deploy/nginx.conf"]
     volumes: ["./deploy/lb:/deploy:ro", "./secrets/gateway/tls_cert.pem:/run/horkos/tls_cert.pem:ro", "./secrets/gateway/tls_key.pem:/run/horkos/tls_key.pem:ro", "./secrets/gateway/ca_cert.pem:/run/horkos/ca_cert.pem:ro"]
-    ports: ["127.0.0.1:${HORKOS_GATEWAY_PORT_B:-8082}:8443"]
-    networks: [internal, edge]
+    networks: [internal]
     depends_on: [gateway]
+
+  # The single client entry point: TCP pass-through to lb_a or lb_b, whichever answers.
+  edge:
+    <<: *app
+    image: nginx:1.27-alpine
+    command: ["nginx", "-g", "daemon off;", "-c", "/deploy/nginx.conf"]
+    volumes: ["./deploy/edge:/deploy:ro"]
+    ports: ["127.0.0.1:${HORKOS_GATEWAY_PORT:-8080}:8443"]
+    networks: [internal, edge]
+    depends_on: [lb_a, lb_b]
 
   demo_api:
     <<: *app
