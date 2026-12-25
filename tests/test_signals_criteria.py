@@ -1,6 +1,6 @@
 """Acceptance gaps for device and location signals (ticket #59), in process with fakeredis.
 
-Covers what tests/test_signals.py does not: the per-deployment keyed network digest (open item from the backend lead)
+Covers what tests/test_signals.py does not: the per-deployment keyed network digest
 and the retention bounds (1 and 90 days). Needs a signals_hmac secret, provided per test from a temp directory.
 """
 import time

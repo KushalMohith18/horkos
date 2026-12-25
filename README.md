@@ -225,12 +225,13 @@ Deletes Redis data and the dashboard database (needs `--yes`). Then start again 
 - ID guessing detection, adaptive rate limits, session revocation, user lock and unblock with a reason
 - Sequence scoring of unusual step orders (flags only)
 - Alert mode (record what would be blocked) and block mode, switched per company
-- Dashboard: timeline with plain reasons and severity, blocks, access table, sharing, audit; API owner screens for the
+- Dashboard: timeline with plain reasons, severity, most refused operations and p95 delay; event review (revoke,
+  unblock, mark a false positive), blocks, access table, sharing, audit; API owner screens for the
   specification, imports and accounts
 - Admin sign-in with two factors and recovery codes; tamper-evident audit log with a copy outside the database
 - Durable state in PostgreSQL, rebuilt into Redis after a loss
-- API only (no screen yet): dry run of a draft rule, suggested rules with evidence, relationship data, missing rate limits, latency and
-  false-positive figures, offline database structure scan (`tools/db_scan.py`, SQLite)
+- API only (no screen yet): dry run of a draft rule, suggested rules with evidence, relationship data, missing rate limits,
+  offline database structure scan (`tools/db_scan.py`, SQLite)
 - Signed high-severity alerts to a configured webhook; release test (`tools/horkos_test.py`)
 - ASGI middleware and an Envoy ext_authz adapter (`integrations/`) that run the same checks
 

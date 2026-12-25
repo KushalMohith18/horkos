@@ -164,6 +164,6 @@ def test_load_balancer_mounts_only_tls_files(name):
 
 
 def test_single_client_entry_point():
-    # Backend Lead (#34): clients must have one entry address. Two published load balancer ports do not meet that.
+    # #34: clients must have one entry address. Two published load balancer ports do not meet that.
     published = [p for n in SERVICES if any(w in blob(n) for w in LB_WORDS) for p in SERVICES[n].get("ports", [])]
     assert len(published) == 1, f"clients need one entry point, load balancers publish {published}"

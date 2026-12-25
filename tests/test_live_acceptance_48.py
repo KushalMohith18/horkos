@@ -2,7 +2,7 @@
 
 What the live run proves on the stack cannot be shown here. These tests cover what can be shown in process:
 - the log scan flags planted secrets in stack logs and passes clean logs (criterion 4, the scanner itself);
-- the latency gate must also cover a protected route, not only the public GET /products (QA Lead finding 3).
+- the latency gate must also cover a protected route, not only the public GET /products.
 """
 import pytest
 
