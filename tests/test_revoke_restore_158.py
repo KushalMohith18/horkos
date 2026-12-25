@@ -88,8 +88,9 @@ async def test_database_error_on_revoke_answers_503_and_sets_nothing(app, redis,
     async with admin_client(app, "acme-admin") as c:
         def broken_transaction(*args, **kwargs):
             raise Unavailable()
-        monkeypatch.setattr(store, "transaction", broken_transaction)  # after sign-in, which also writes
-        assert (await c.post(f"{API}/sessions/{REF}/revoke", json={"reason": "r"})).status_code == 503
+        with monkeypatch.context() as broken:  # after sign-in, which also writes
+            broken.setattr(store, "transaction", broken_transaction)
+            assert (await c.post(f"{API}/sessions/{REF}/revoke", json={"reason": "r"})).status_code == 503
     assert not await redis.exists(keys.revoked("acme", REF))
     assert "session.revoke" not in audit_actions(store, "acme")
 
@@ -135,7 +136,7 @@ async def test_manual_revoke_survives_loss_of_only_the_revoke_key(app, redis):
 
 def auto_revoke(store, sid: str, user: str, ts: float) -> None:
     store._apply(Event(request_id=sid, company="acme", user_id=user, role="customer", session_ref=sid,
-                       operation="GET /orders/{order_id}", decision="revoke", ts=ts).model_dump_json())
+                       operation="GET /orders/{order_id}", decision="revoke", ts=ts).model_dump_json(), f"{sid}:{ts}")
 
 
 async def test_user_lock_survives_loss_of_only_the_lock_key(app, redis):

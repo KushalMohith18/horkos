@@ -3,18 +3,16 @@
 Row-level security and append-only audit are checked with the admin role. The 503 test builds the app on a
 store whose PostgreSQL is not listening. No mocks, no skips: a missing PostgreSQL binary fails the run.
 ASSUMPTION: Store(dsn) takes a PostgreSQL DSN as its only argument. If the port uses another signature,
-change only the constructor call in down_app; the 503 expectation stays.
+change only the arguments in down_app; the 503 expectation stays.
 """
-import asyncio
 import socket
 
 import httpx
 import pytest
-from fastapi import FastAPI
 
-from admin import routes_settings
+from admin.app import create_app
 from admin.auth import User, require_admin, require_step_up
-from admin.store import Store
+from common import keys
 from tests.test_db_live import ADMIN, denied, ok, server  # noqa: F401  (server is the module fixture)
 
 PREFIX = "/admin/v1"
@@ -58,19 +56,17 @@ def test_admin_audit_is_appended_and_never_edited(server):
 def down_app(redis):
     """Admin app whose store points at a PostgreSQL that is not running."""
     dsn = f"postgresql://{ADMIN}@127.0.0.1:{closed_port()}/horkos?connect_timeout=2"
-    app = FastAPI()
-    app.include_router(routes_settings.router, prefix=PREFIX)
-    app.state.redis = redis
-    app.state.store = Store(dsn)
-    app.state.rules_lock = asyncio.Lock()  # as create_app sets it
+    app = create_app(redis=redis, users=[], dsn=dsn, writer_dsn=dsn)
     app.dependency_overrides[require_admin] = lambda: User("a1", "acme", "admin")
     app.dependency_overrides[require_step_up] = lambda: User("a1", "acme", "admin")
     return app
 
 
-async def test_admin_change_is_refused_with_503_when_postgresql_is_down(down_app):
+async def test_admin_change_is_refused_with_503_when_postgresql_is_down(down_app, redis):
+    await redis.set(keys.rules("acme"), '[{"approved": true}]')  # so the block-mode gate has to ask the database
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=down_app), base_url="https://admin") as c:
         r = await c.put(PREFIX + "/settings/mode", json={"mode": "block"}, headers={"X-CSRF-Token": "test"})
     assert r.status_code == 503, r.text
+    assert await redis.hget(keys.settings("acme"), "mode") is None  # nothing changed
     assert set(r.json()) == {"error"}
     assert "Traceback" not in r.text and "password" not in r.text.lower()

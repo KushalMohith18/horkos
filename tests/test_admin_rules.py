@@ -443,7 +443,7 @@ async def test_repair_restores_only_unexpired_unrevoked_session_revocations(app,
 
 def auto_revoke(store, sid: str, user: str, ts: float, company: str = "acme") -> None:
     store._apply(Event(request_id=sid, company=company, user_id=user, role="customer", session_ref=sid,
-                       operation="GET /orders/{id}", decision="revoke", ts=ts).model_dump_json())
+                       operation="GET /orders/{id}", decision="revoke", ts=ts).model_dump_json(), f"{sid}:{ts}")
 
 
 @pytest.mark.parametrize("restore", [routes_rules.repair, routes_rules.on_startup])
