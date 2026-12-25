@@ -1,12 +1,15 @@
 """Evidence export (admin/routes_compliance.py). In process, fakeredis."""
 import json
 
+import time
+
 import fakeredis
 import httpx
 import pytest
 
 from admin import auth, routes_rules
 from admin.app import create_app
+from common.events import Event, session_ref
 
 USERS = [
     {"username": "acme-admin", "company": "acme", "role": "admin", "password": "pw-acme-admin-1"},
@@ -52,11 +55,24 @@ def audit_actions(app, company: str) -> list[str]:
 
 # --- export: session company only, audited, states what it does not prove -----------------------
 
+def decision_record(company: str, user: str, event_id: str) -> str:
+    return Event(kind="decision", id=event_id, ts=time.time(), request_id="r1", company=company, user_id=user,
+                 role="customer", session_ref=session_ref("sid-" + company), operation="GET /orders/{order_id}",
+                 decision="block", reasons=["ROLE_DENIED"]).model_dump_json()
+
+
 async def test_export_holds_only_the_session_companys_data_and_is_audited(client, app, admin):
+    store = app.state.store
+    store.audit("acme", "acme-admin", "seed.test", "acme", "ACME-AUDIT-MARK")
+    store.audit("globex", "globex-admin", "seed.test", "globex", "GLOBEX-AUDIT-MARK")
+    store.ingest([decision_record("acme", "u-acme-mark-1", "e-acme"),
+                  decision_record("globex", "u-globex-mark-2", "e-globex")], "9-0")
     r = await client.get(P + "/compliance/export", headers=admin)
     assert r.status_code == 200, r.text
-    body = r.text.lower()
-    assert "globex" not in body
+    body = r.text
+    assert "ACME-AUDIT-MARK" in body and "u-acme-mark-1" in body
+    assert "GLOBEX-AUDIT-MARK" not in body and "u-globex-mark-2" not in body
+    assert "globex" not in body.lower()
     assert "compliance.export" in audit_actions(app, "acme")
 
 
