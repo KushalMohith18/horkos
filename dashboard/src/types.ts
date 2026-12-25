@@ -1,6 +1,6 @@
 // Response shapes of docs/contracts.md section 11 (admin API) and section 10 (access table row).
 
-export type Role = "admin" | "viewer"; // dashboard user; API roles are plain strings
+export type Role = "admin" | "viewer" | "api_owner"; // dashboard user; API roles are plain strings
 export type Mode = "alert" | "block";
 export type Decision = "allow" | "flag" | "would_block" | "block" | "revoke";
 export type LearningStatus = "not_trained" | "training" | "ready";
