@@ -168,6 +168,10 @@ def test_etcd_members_serve_tls_and_require_client_certificates():
         assert f"https://etcd{n}:2379" in command and "https://0.0.0.0:2379" in command, n
         assert "http://0.0.0.0:2379" not in command and f"http://etcd{n}:2379" not in command, n
         assert "--client-cert-auth" in command and "--trusted-ca-file" in command, n
+        # Peer port 2380 is TLS too, with client certificates required from the other members
+        assert f"https://etcd{n}:2380" in command and "https://0.0.0.0:2380" in command, n
+        assert "http://0.0.0.0:2380" not in command and f"http://etcd{n}:2380" not in command, n
+        assert "--peer-client-cert-auth" in command and "--peer-trusted-ca-file" in command, n
         assert f"./secrets/etcd{n}:/run/horkos:ro" in service["volumes"], n
 
 

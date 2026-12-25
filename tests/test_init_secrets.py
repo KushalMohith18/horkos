@@ -122,6 +122,8 @@ def test_etcd_members_get_own_server_certificates_and_nodes_get_client_certifica
     for n in (1, 2, 3):
         cert = x509.load_pem_x509_certificate((tmp_path / f"etcd{n}" / "tls_cert.pem").read_bytes())
         assert f"etcd{n}" in cert.extensions.get_extension_for_class(x509.SubjectAlternativeName).value.get_values_for_type(x509.DNSName)
+        ekus = cert.extensions.get_extension_for_class(x509.ExtendedKeyUsage).value
+        assert ExtendedKeyUsageOID.SERVER_AUTH in ekus and ExtendedKeyUsageOID.CLIENT_AUTH in ekus, n  # peer traffic needs both
         assert (tmp_path / f"etcd{n}" / "tls_key.pem").read_bytes() != (tmp_path / "postgres" / "tls_key.pem").read_bytes()
         assert not (tmp_path / f"etcd{n}" / "etcd_client_key.pem").exists()
     for node in ("postgres", "postgres_standby"):

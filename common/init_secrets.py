@@ -110,7 +110,7 @@ def _sign(subject: x509.Name, pub, issuer: x509.Name, issuer_key, days: int, *, 
             key_agreement=False, key_cert_sign=True, crl_sign=True, encipher_only=False, decipher_only=False),
             critical=True)
     if eku:
-        builder = builder.add_extension(x509.ExtendedKeyUsage([eku]), critical=False)
+        builder = builder.add_extension(x509.ExtendedKeyUsage(eku), critical=False)
     if sans:
         builder = builder.add_extension(x509.SubjectAlternativeName(sans), critical=False)
     return builder.sign(issuer_key, hashes.SHA256())
@@ -159,10 +159,12 @@ def _tls(base: Path) -> None:
     for svc in TLS_SERVERS:
         extra = REDIS_EXTRA_SANS if svc == "redis" else []
         sans = [x509.DNSName(n) for n in [svc, *extra, "localhost"]] + [x509.IPAddress(ipaddress.ip_address("127.0.0.1"))]
-        leaf(svc, svc, ExtendedKeyUsageOID.SERVER_AUTH, sans, "tls")
-    leaf("gateway", "horkos-gateway-client", ExtendedKeyUsageOID.CLIENT_AUTH, None, "client")
+        # etcd members also dial each other on the peer port, so they need client auth as well as server auth
+        ekus = [ExtendedKeyUsageOID.SERVER_AUTH, ExtendedKeyUsageOID.CLIENT_AUTH] if svc.startswith("etcd") else [ExtendedKeyUsageOID.SERVER_AUTH]
+        leaf(svc, svc, ekus, sans, "tls")
+    leaf("gateway", "horkos-gateway-client", [ExtendedKeyUsageOID.CLIENT_AUTH], None, "client")
     for node in ("postgres", "postgres_standby"):  # Patroni presents this certificate to etcd (client certificate auth)
-        leaf(node, f"horkos-{node}-etcd-client", ExtendedKeyUsageOID.CLIENT_AUTH, None, "etcd_client")
+        leaf(node, f"horkos-{node}-etcd-client", [ExtendedKeyUsageOID.CLIENT_AUTH], None, "etcd_client")
     _own_keys(base)
 
 
