@@ -6,7 +6,7 @@ A company's rebuild fills Redis, then sets its ready marker. A protected request
 the marker, then is refused (503) if it still does not exist. The rebuild starts in the background on the first such
 request; nothing is served from a half-filled Redis.
 
-shortcut: one synchronous connection per company behind one lock, serialised by a lock; add a pool when request volume needs it.
+shortcut: one synchronous connection per company, all serialised by one lock; add a pool when request volume needs it.
 shortcut: a company is rebuilt only once it has sent a verified token here; a company that never does is not rebuilt.
 """
 import asyncio
