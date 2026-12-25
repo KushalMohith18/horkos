@@ -201,6 +201,8 @@ def create_app(redis=None, upstream: httpx.AsyncClient | None = None,
                 reason = Reason.TOKEN_MISSING if str(exc) == "missing" else Reason.TOKEN_INVALID
                 return await deny(Result.block(reason, 401, always=True))
         try:
+            if ctx.claims:
+                await identity.record_user(ctx.redis, ctx.claims)
             healthy = await load_company(ctx) and healthy
         except Exception as exc:
             log.error("company data unreadable: %s", type(exc).__name__)

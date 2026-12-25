@@ -18,9 +18,9 @@ from pydantic import BaseModel, ConfigDict, Field
 from starlette.datastructures import UploadFile  # what request.form() returns
 
 from admin import drafting
-from admin.auth import User, refuse, require_company_user, require_step_up
+from admin.auth import User, refuse, require_company_user, require_owner_step_up, require_step_up
 from admin.routes_timeline import SESSION_TTL
-from common import keys, seed
+from common import db, keys, seed
 from common.rules import COMPANY_FIELDS, Rule
 
 log = logging.getLogger("admin.rules")
@@ -61,12 +61,14 @@ class ObjectIn(BaseModel):
     type: Literal["user", "order", "invoice", "account", "card", "payment"]
     id: str = Field(pattern=ID_PATTERN)
     owner: str = Field(pattern=ID_PATTERN)
+    company: str = Field(pattern=ID_PATTERN)  # each row names its own company
 
 
 class AccountIn(BaseModel):
     model_config = ConfigDict(extra="forbid")
     email: str = Field(max_length=254, pattern=EMAIL_PATTERN)
     user_id: str = Field(pattern=ID_PATTERN)
+    company: str = Field(pattern=ID_PATTERN)
 
 
 class OwnershipImport(BaseModel):
@@ -167,35 +169,73 @@ def _ceiling(c, operation: str) -> Optional[int]:
     return None
 
 
-def _apply(c, company: str, spec: dict, prior: Optional[dict]) -> tuple[dict, list[dict]]:
-    """Writes the company's rows for `spec`, on first start only. Returns the change and the route rows of this spec.
+def _apply(c, company: str, spec: dict, ceilings: dict) -> None:
+    """Brings the company's rows to `spec`, drafted with the company's own ID names (the caller set the company).
 
-    Unchanged rows keep their company settings and approved version. Added and changed rows are unapproved and,
-    when there was a table before, sensitive. Removed rows are deleted.
+    A route change keeps the company's roles, admin_any_object and rate limit (capped at the new route value) and
+    leaves the row pending approval. Public to private drops the old approval: the public-era one would let the
+    operation through unreviewed. An unchanged row keeps everything. Removed rows are deleted.
     """
-    change = drafting.diff(prior or {"paths": {}}, spec)
-    kinds = {**{op: "added" for op in change["added"]}, **{op: "changed" for op in change["changed"]}}
     existing = {row[1]: row for row in _rows(c, company)}
-    routes = []
-    for rule in drafting.draft(spec):
+    wanted = drafting.draft(spec, id_names(c, company))
+    for rule in wanted:
         old = existing.get(rule.operation)
-        kind = kinds.get(rule.operation, "unchanged")
-        if kind == "unchanged" and old:
-            draft = Rule.model_validate_json(old[2])  # route fields are identical, so the old draft stands
-        else:
-            draft = rule.model_copy(update={"sensitivity": "sensitive" if prior is not None else rule.sensitivity})
-            kind = "added" if old is None else "changed"
-        draft = draft.model_copy(update={"approved": False})
-        routes.append(draft.model_dump())
         if old is None:
-            c.execute("INSERT INTO access_rows (company, operation, draft, approved, change) VALUES (%s, %s, %s, NULL, %s)",
-                      (company, rule.operation, draft.model_dump_json(), kind))
+            c.execute("INSERT INTO access_rows (company, operation, draft, approved, change) VALUES (%s, %s, %s, NULL, 'added')",
+                      (company, rule.operation, rule.model_dump_json()))
+            continue
+        prev = Rule.model_validate_json(old[2])
+        if _route_part(rule.model_dump()) == _route_part(prev.model_dump()):
+            continue
+        if prev.public and not rule.public:  # a public row has no company fields to keep: take the route's own
+            fields = {name: getattr(rule, name) for name in COMPANY_FIELDS}
+            approved = None
         else:
-            c.execute("UPDATE access_rows SET draft = %s, change = %s WHERE company = %s AND id = %s",
-                      (draft.model_dump_json(), old[4] if kind == "unchanged" else kind, company, old[0]))  # pending until approved
-    for operation in change["removed"]:
+            fields = {name: getattr(prev, name) for name in COMPANY_FIELDS}
+            approved = old[3]
+        fields["rate_limit_per_min"] = min(fields["rate_limit_per_min"], ceilings.get(rule.operation, rule.rate_limit_per_min))
+        draft = rule.model_copy(update={**fields, "approved": False})
+        c.execute("UPDATE access_rows SET draft = %s, approved = %s, change = 'changed' WHERE company = %s AND id = %s",
+                  (draft.model_dump_json(), approved, company, old[0]))
+    keep = {rule.operation for rule in wanted}
+    for operation in existing.keys() - keep:
         c.execute("DELETE FROM access_rows WHERE company = %s AND operation = %s", (company, operation))
-    return change, routes
+
+
+def _losses(old: list, new: list) -> bool:
+    """True when a record check of `old` is gone from `new` or now has another record type."""
+    now = {(ref["location"], ref["name"]): ref["type"] for ref in new}
+    return any((ref["location"], ref["name"]) not in now or now[(ref["location"], ref["name"])] != ref["type"]
+               for ref in old)
+
+
+def _changes(published: dict, rules: list[Rule]) -> dict:
+    """Operations added, changed and removed by a draft, against the published routes (route fields only)."""
+    drafted = {rule.operation: _route_part(rule.model_dump()) for rule in rules}
+    return {"added": sorted(drafted.keys() - published.keys()),
+            "changed": sorted(op for op in drafted.keys() & published.keys() if drafted[op] != published[op]),
+            "removed": sorted(published.keys() - drafted.keys())}
+
+
+def _confirmations(c, published: dict, rules: list[Rule], spec: dict) -> set[str]:
+    """Everything the API owner must confirm: a newly public operation, `removed: <op>` for a removed operation, and
+    for a surviving operation that loses or retypes a record check, globally or in any company's approved row."""
+    need = {f"removed: {op}" for op in published.keys() - {rule.operation for rule in rules}}
+    for rule in rules:
+        old = published.get(rule.operation)
+        if rule.public and (old is None or not old["public"]):
+            need.add(rule.operation)
+        if old and _losses(old["object_refs"], [ref.model_dump() for ref in rule.object_refs]):
+            need.add(f"removed: {rule.operation}")
+    for company in seed.COMPANIES:
+        db.set_company(c, company)
+        enforced = {row[1]: row[3] if row[3] is not None else row[2] for row in _rows(c, company)}  # what publish sends
+        for rule in drafting.draft(spec, id_names(c, company)):
+            if rule.operation in enforced:
+                old_refs = [ref.model_dump() for ref in Rule.model_validate_json(enforced[rule.operation]).object_refs]
+                if _losses(old_refs, [ref.model_dump() for ref in rule.object_refs]):
+                    need.add(f"removed: {rule.operation}")
+    return need
 
 
 def _set_routes(c, routes: list[dict]) -> None:
@@ -335,11 +375,11 @@ async def on_startup(app) -> None:
     for company in seed.COMPANIES:
         with store.transaction(company) as c:
             if _prior_spec(c, company) is None:
-                _, routes = _apply(c, company, demo, None)
+                _apply(c, company, demo, {})
                 c.execute("INSERT INTO rules_state (company, version, spec) VALUES (%s, 0, %s)",
                           (company, json.dumps(demo, default=str)))
                 if c.execute("SELECT 1 FROM route_table WHERE id = 1").fetchone() is None:
-                    _set_routes(c, routes)
+                    _set_routes(c, [rule.model_dump() for rule in drafting.draft(demo)])
     await _seed_owners(app.state.redis)
     for company in seed.COMPANIES:  # a restart together with Redis leaves repair() nothing missing to notice
         await _restore_revocations(app, company)
@@ -356,9 +396,9 @@ async def list_rules(request: Request, user: User = Depends(require_company_user
 
 
 @router.post("/specs")
-async def upload_spec(request: Request, user: User = Depends(require_admin_step_up)):
-    """Checks a specification against the published routes. The route table is shared by every company, so a
-    specification that changes any route is refused and audited. Only the API owner may change routes (D6)."""
+async def upload_spec(request: Request, user: User = Depends(require_owner_step_up)):
+    """Stores a specification as the global draft and reports what it changes. Nothing the gateway enforces changes
+    until POST /specs/publish. Only the API owner uploads (D6); a company admin is refused and audited."""
     store = request.app.state.store
     declared = request.headers.get("content-length", "")
     if not declared.isdigit() or "transfer-encoding" in request.headers:  # a chunked body has no size to check
@@ -373,17 +413,74 @@ async def upload_spec(request: Request, user: User = Depends(require_admin_step_
     async with request.app.state.rules_lock:
         try:
             spec = drafting.load_spec(data)
-            routes = {r.operation: _route_part(r.model_dump()) for r in drafting.draft(spec)}
+            rules = drafting.draft(spec)
         except drafting.SpecError as exc:
             raise HTTPException(422, str(exc))
-        with store.transaction(user.company) as c:
-            if routes == _published_routes(c):
-                _bump(c, user.company, json.dumps(spec, default=str))
-                redraft(c, user.company)  # a new field may carry an ID name the company has mapped
-                store.audit(user.company, user.username, "spec.upload", "specs", "routes unchanged")
-                return {"added": [], "changed": [], "removed": []}
-        store.audit(user.company, user.username, "spec.upload.refused", "specs", "route change")
-    raise HTTPException(403, "route changes need the API owner role")
+        with store.transaction() as c:
+            change = _changes(_published_routes(c), rules)
+            row = c.execute("UPDATE route_table SET draft_spec = %s, draft_version = draft_version + 1 WHERE id = 1 "
+                            "RETURNING draft_version", (json.dumps(spec, default=str),)).fetchone()
+        if row is None:
+            raise HTTPException(503, "route table is not ready")
+    store.audit(None, user.username, "spec.upload", "specs", f"version {row[0]}")
+    return {**change, "version": row[0]}
+
+
+class Publish(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    version: int  # the draft version the upload returned; any other is stale
+    confirm: list[str] = Field(default_factory=list, max_length=1000)
+
+
+@router.post("/specs/publish")
+async def publish_spec(body: Publish, request: Request, user: User = Depends(require_owner_step_up)):
+    """Applies the draft to every company in one transaction, then sends it to the gateway. `confirm` must list every
+    line of _confirmations. Any failed check changes nothing."""
+    app, store = request.app, request.app.state.store
+    async with app.state.rules_lock:
+        with store.transaction() as c:
+            row = c.execute("SELECT draft_spec, draft_version FROM route_table WHERE id = 1").fetchone()
+            if row is None or row[0] is None or body.version != row[1]:
+                problem = (409, "stale version")
+            else:
+                spec = json.loads(row[0])
+                rules = drafting.draft(spec)
+                published = _published_routes(c)
+                need = _confirmations(c, published, rules, spec)
+                missing = sorted(need - set(body.confirm))
+                unmapped = []
+                for company in seed.COMPANIES:
+                    db.set_company(c, company)
+                    names = id_names(c, company)
+                    unmapped += [f"{company}: {n}" for rule in rules if rule.public
+                                 for n in re.findall(r"{([^}]+)}", rule.path) if not drafting._covered(n, names)]
+                if missing:
+                    problem = (422, "confirm: " + ", ".join(missing))
+                elif unmapped:
+                    problem = (422, "map these public path IDs or mark them unowned first: " + ", ".join(sorted(set(unmapped))))
+                else:
+                    problem = None
+                    for company in seed.COMPANIES:
+                        db.set_company(c, company)
+                        _apply(c, company, spec, {rule.operation: rule.rate_limit_per_min for rule in rules})
+                        _bump(c, company, json.dumps(spec, default=str))
+                        store._append(c, company, user.username, "spec.publish", "specs", f"version {body.version}")
+                    _set_routes(c, [rule.model_dump() for rule in rules])
+                    c.execute("UPDATE route_table SET draft_spec = NULL WHERE id = 1")
+        if problem:
+            store.audit(None, user.username, "spec.publish.refused", "specs", problem[1][:500])
+            raise HTTPException(*problem)
+        app.state.pending_publish.update(seed.COMPANIES)
+        try:
+            await publish_routes(app)
+            for company in seed.COMPANIES:
+                await publish_company(app, company)
+        except Exception:
+            for company in seed.COMPANIES:
+                store.audit(company, user.username, "spec.publish.failed", "specs", "publish to the gateway failed")
+            raise HTTPException(503, "saved, but the gateway was not updated; the next change publishes it")
+        app.state.pending_publish.clear()
+    return {"published": True, "version": body.version}
 
 
 @router.patch("/access-rules/{rule_id}")
@@ -450,12 +547,59 @@ async def approve_rules(body: Approve, request: Request, user: User = Depends(re
     return {"applied": True}
 
 
+async def _known_for(redis, user_id: str, company: str) -> bool:
+    """A user the gateway saw with a verified token of this company (never overwritten by another company)."""
+    return await redis.hget(keys.user(user_id), "company") == company
+
+
 @router.post("/ownership/import")
-async def import_ownership(body: OwnershipImport, request: Request, user: User = Depends(require_admin_step_up)):
-    """Refused for company admins. A company cannot prove who owns a record ID it has not registered, so claiming one
-    would let another company's record be read through an unprotected backend (D9). Owners of the demo records are
-    seeded at startup. The API owner role will take this over."""
-    store = request.app.state.store
-    store.audit(user.company, user.username, "ownership.import.refused", "ownership",
-                    f"objects={len(body.objects)} accounts={len(body.accounts)}")
-    raise HTTPException(403, "ownership import needs the API owner role")
+async def import_ownership(body: OwnershipImport, request: Request, dry_run: bool = False,
+                           user: User = Depends(require_owner_step_up)):
+    """Owners and account mappings, per row and company (D9). A row is refused when its company is unknown, its owner
+    is not known for that company, or the record or email already has a mapping; nothing existing is overwritten.
+    A dry run reports the same result and writes nothing, not even the audit entry."""
+    app, store, redis = request.app, request.app.state.store, request.app.state.redis
+    known = {c: {acc["user_id"] for acc in seed.ownership_import(c)["accounts"]} for c in seed.COMPANIES}
+    rejected, objects, accounts, seen = [], [], [], set()
+    for account in body.accounts:  # first, so an object can only name an owner from an accepted account
+        if account.company not in known:
+            reason = "unknown company"
+        elif account.email.lower() in seen or await redis.exists(keys.account(account.email)):
+            reason = "already mapped"
+        elif not dry_run and not await _claim(redis, keys.account(account.email), account.company, "user_id", account.user_id):
+            reason = "already mapped"
+        else:
+            reason = None
+            seen.add(account.email.lower())
+            accounts.append(account)
+            known[account.company].add(account.user_id)
+        if reason:
+            rejected.append({"row": account.model_dump(), "reason": reason})
+    for obj in body.objects:
+        if obj.company not in known:
+            reason = "unknown company"
+        elif obj.owner not in known[obj.company] and not await _known_for(redis, obj.owner, obj.company):
+            reason = "owner not known for this company"
+        elif (obj.type, obj.id) in seen or await redis.hexists(keys.owner(obj.type, obj.id), "company"):
+            reason = "already mapped"
+        else:
+            reason = None
+            seen.add((obj.type, obj.id))
+            objects.append(obj)
+        if reason:
+            rejected.append({"row": obj.model_dump(), "reason": reason})
+    if not dry_run:
+        for obj in objects:
+            if not await _claim(redis, keys.owner(obj.type, obj.id), obj.company, "owner", obj.owner):
+                rejected.append({"row": obj.model_dump(), "reason": "already mapped"})
+    done = {c: [0, 0] for c in known}  # objects and accounts written, per company named in the request
+    for obj in objects:
+        done[obj.company][0] += 1
+    for account in accounts:
+        done[account.company][1] += 1
+    if not dry_run:
+        for company in {obj.company for obj in body.objects} | {a.company for a in body.accounts}:
+            if company in known:
+                store.audit(company, user.username, "ownership.import", "ownership",
+                            f"objects={done[company][0]} accounts={done[company][1]}")
+    return {"imported": len(objects) + len(accounts), "rejected": rejected}

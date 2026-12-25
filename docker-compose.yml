@@ -49,6 +49,7 @@ services:
     image: quay.io/coreos/etcd:v3.5.17
     command: ["--name", "etcd1", "--data-dir", "/etcd-data", "--listen-client-urls", "https://0.0.0.0:2379", "--advertise-client-urls", "https://etcd1:2379", "--listen-peer-urls", "https://0.0.0.0:2380", "--initial-advertise-peer-urls", "https://etcd1:2380", "--initial-cluster", "etcd1=https://etcd1:2380,etcd2=https://etcd2:2380,etcd3=https://etcd3:2380", "--initial-cluster-state", "new", "--initial-cluster-token", "horkos-pg", "--cert-file", "/run/horkos/tls_cert.pem", "--key-file", "/run/horkos/tls_key.pem", "--trusted-ca-file", "/run/horkos/ca_cert.pem", "--client-cert-auth", "--peer-cert-file", "/run/horkos/tls_cert.pem", "--peer-key-file", "/run/horkos/tls_key.pem", "--peer-trusted-ca-file", "/run/horkos/ca_cert.pem", "--peer-client-cert-auth"]
     volumes: ["etcd1_data:/etcd-data", "./secrets/etcd1:/run/horkos:ro"]
+    depends_on: { init: { condition: service_completed_successfully } }
     networks: [pgcluster]
 
   etcd2:
@@ -56,6 +57,7 @@ services:
     image: quay.io/coreos/etcd:v3.5.17
     command: ["--name", "etcd2", "--data-dir", "/etcd-data", "--listen-client-urls", "https://0.0.0.0:2379", "--advertise-client-urls", "https://etcd2:2379", "--listen-peer-urls", "https://0.0.0.0:2380", "--initial-advertise-peer-urls", "https://etcd2:2380", "--initial-cluster", "etcd1=https://etcd1:2380,etcd2=https://etcd2:2380,etcd3=https://etcd3:2380", "--initial-cluster-state", "new", "--initial-cluster-token", "horkos-pg", "--cert-file", "/run/horkos/tls_cert.pem", "--key-file", "/run/horkos/tls_key.pem", "--trusted-ca-file", "/run/horkos/ca_cert.pem", "--client-cert-auth", "--peer-cert-file", "/run/horkos/tls_cert.pem", "--peer-key-file", "/run/horkos/tls_key.pem", "--peer-trusted-ca-file", "/run/horkos/ca_cert.pem", "--peer-client-cert-auth"]
     volumes: ["etcd2_data:/etcd-data", "./secrets/etcd2:/run/horkos:ro"]
+    depends_on: { init: { condition: service_completed_successfully } }
     networks: [pgcluster]
 
   etcd3:
@@ -63,6 +65,7 @@ services:
     image: quay.io/coreos/etcd:v3.5.17
     command: ["--name", "etcd3", "--data-dir", "/etcd-data", "--listen-client-urls", "https://0.0.0.0:2379", "--advertise-client-urls", "https://etcd3:2379", "--listen-peer-urls", "https://0.0.0.0:2380", "--initial-advertise-peer-urls", "https://etcd3:2380", "--initial-cluster", "etcd1=https://etcd1:2380,etcd2=https://etcd2:2380,etcd3=https://etcd3:2380", "--initial-cluster-state", "new", "--initial-cluster-token", "horkos-pg", "--cert-file", "/run/horkos/tls_cert.pem", "--key-file", "/run/horkos/tls_key.pem", "--trusted-ca-file", "/run/horkos/ca_cert.pem", "--client-cert-auth", "--peer-cert-file", "/run/horkos/tls_cert.pem", "--peer-key-file", "/run/horkos/tls_key.pem", "--peer-trusted-ca-file", "/run/horkos/ca_cert.pem", "--peer-client-cert-auth"]
     volumes: ["etcd3_data:/etcd-data", "./secrets/etcd3:/run/horkos:ro"]
+    depends_on: { init: { condition: service_completed_successfully } }
     networks: [pgcluster]
 
   # Applies common/migrations to a database that already exists, then exits. schema.sql covers a new one.
@@ -112,18 +115,20 @@ services:
     <<: *app
     image: nginx:1.27-alpine
     command: ["nginx", "-g", "daemon off;", "-c", "/deploy/nginx.conf"]
-    # Only the TLS files: the load balancer holds no HMAC, Redis, PostgreSQL or client keys.
-    volumes: ["./deploy/lb:/deploy:ro", "./secrets/gateway/tls_cert.pem:/run/horkos/tls_cert.pem:ro", "./secrets/gateway/tls_key.pem:/run/horkos/tls_key.pem:ro", "./secrets/gateway/ca_cert.pem:/run/horkos/ca_cert.pem:ro"]
+    # Only the TLS files, in their own directory: the load balancer holds no HMAC, Redis, PostgreSQL or client keys.
+    volumes: ["./deploy/lb:/deploy:ro", "./secrets/lb:/run/horkos:ro"]
     networks: [internal]
-    depends_on: [gateway]
+    # init must finish first: it writes secrets/lb, and Docker creates an empty directory for a missing bind source
+    depends_on: { gateway: { condition: service_started }, init: { condition: service_completed_successfully } }
 
   lb_b:
     <<: *app
     image: nginx:1.27-alpine
     command: ["nginx", "-g", "daemon off;", "-c", "/deploy/nginx.conf"]
-    volumes: ["./deploy/lb:/deploy:ro", "./secrets/gateway/tls_cert.pem:/run/horkos/tls_cert.pem:ro", "./secrets/gateway/tls_key.pem:/run/horkos/tls_key.pem:ro", "./secrets/gateway/ca_cert.pem:/run/horkos/ca_cert.pem:ro"]
+    volumes: ["./deploy/lb:/deploy:ro", "./secrets/lb:/run/horkos:ro"]
     networks: [internal]
-    depends_on: [gateway]
+    # init must finish first: it writes secrets/lb, and Docker creates an empty directory for a missing bind source
+    depends_on: { gateway: { condition: service_started }, init: { condition: service_completed_successfully } }
 
   # The single client entry point: TCP pass-through to lb_a or lb_b, whichever answers.
   edge:

@@ -1,4 +1,5 @@
 """Database passwords reach only their consumers, survive a re-run, and postgres publishes no port."""
+import os
 from pathlib import Path
 
 from common import init_secrets
@@ -58,13 +59,49 @@ def test_root_init_hands_each_tls_key_to_service_uid_on_first_run_and_rerun(tmp_
                 ("admin", "tls_key.pem", 10001), ("payment_fake", "tls_key.pem", 10001),
                 ("redis", "tls_key.pem", 10001), ("postgres", "tls_key.pem", 70),
                 ("postgres_standby", "tls_key.pem", 70), ("gateway", "client_key.pem", 10001),
-                ("etcd1", "tls_key.pem", 0), ("etcd2", "tls_key.pem", 0), ("etcd3", "tls_key.pem", 0)}
+                ("etcd1", "tls_key.pem", 0), ("etcd2", "tls_key.pem", 0), ("etcd3", "tls_key.pem", 0),
+                ("lb", "tls_key.pem", 10001)}
     init_secrets.main(tmp_path)
-    assert set(chowned) == expected and len(chowned) == 11
+    assert set(chowned) == expected and len(chowned) == 12
     chowned.clear()
     init_secrets.main(tmp_path)  # keys that already exist are handed over too
-    assert set(chowned) == expected and len(chowned) == 11
+    assert set(chowned) == expected and len(chowned) == 12
     assert not any(name == "ca_key.pem" for _, name, _ in chowned)
+
+
+def test_load_balancer_copies_match_gateway_tls_files_and_survive_rerun(tmp_path):
+    init_secrets.main(tmp_path)
+    for name in ("tls_cert.pem", "tls_key.pem", "ca_cert.pem"):
+        assert (tmp_path / "lb" / name).read_bytes() == (tmp_path / "gateway" / name).read_bytes()
+    assert not (tmp_path / "lb" / "client_key.pem").exists()  # gateway client key never reaches the load balancers
+    first = (tmp_path / "lb" / "tls_cert.pem").read_bytes()
+    init_secrets.main(tmp_path)
+    assert (tmp_path / "lb" / "tls_cert.pem").read_bytes() == first
+
+
+def test_existing_secrets_directory_gets_load_balancer_copies_on_rerun(tmp_path):
+    init_secrets.main(tmp_path)
+    for name in ("tls_cert.pem", "tls_key.pem", "ca_cert.pem"):
+        (tmp_path / "lb" / name).unlink()  # a stack that predates the load balancer directory
+    init_secrets.main(tmp_path)
+    assert (tmp_path / "lb" / "tls_key.pem").read_bytes() == (tmp_path / "gateway" / "tls_key.pem").read_bytes()
+
+
+def test_reissued_gateway_certificate_refreshes_load_balancer_copies(tmp_path):
+    init_secrets.main(tmp_path)
+    (tmp_path / "gateway" / "tls_cert.pem").unlink()  # forces a reissue of the gateway leaf
+    (tmp_path / "gateway" / "tls_key.pem").unlink()
+    init_secrets.main(tmp_path)
+    for name in ("tls_cert.pem", "tls_key.pem"):
+        assert (tmp_path / "lb" / name).read_bytes() == (tmp_path / "gateway" / name).read_bytes()
+
+
+def test_load_balancer_key_is_owner_only(tmp_path):
+    import stat
+    init_secrets.main(tmp_path)
+    if os.name == "nt":
+        return  # POSIX file modes only
+    assert stat.S_IMODE((tmp_path / "lb" / "tls_key.pem").stat().st_mode) & 0o077 == 0
 
 
 def _owner_files(base: Path):

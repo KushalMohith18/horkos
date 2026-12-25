@@ -13,11 +13,13 @@ from common import keys, seed
 from common.events import Event
 from gateway import rebuild
 from gateway.app import create_app as gateway_app
+from tests import pg as pgdb
 
 USERS = [
     {"username": "acme-admin", "company": "acme", "role": "admin", "password": "pw-acme-admin-1"},
     {"username": "acme-viewer", "company": "acme", "role": "viewer", "password": "pw-acme-viewer-1"},
     {"username": "globex-admin", "company": "globex", "role": "admin", "password": "pw-globex-admin-1"},
+    {"username": "api-owner", "company": None, "role": "api_owner", "password": "pw-api-owner-1"},
 ]
 P = "/admin/v1"
 DEMO = Path(__file__).resolve().parents[1] / "specs" / "demo-openapi.json"
@@ -53,6 +55,16 @@ async def session(app, username: str, company: str, role: str, fresh: bool = Tru
 @pytest.fixture
 async def admin(app):
     return await session(app, "acme-admin", "acme", "admin")
+
+
+@pytest.fixture
+async def owner(app):
+    return await session(app, "api-owner", None, "api_owner")
+
+
+def service_actions() -> list[str]:
+    """Entries of the API owner's own log (no company), read as the superuser of the throwaway database."""
+    return [row[0] for row in pgdb.query("SELECT action FROM audit_log WHERE company IS NULL ORDER BY id")]
 
 
 async def rows(client, headers) -> dict:
@@ -181,31 +193,31 @@ async def test_approve_publishes_and_stale_or_foreign_ids_apply_nothing(client, 
     assert "access_rule.approve" in actions(app)
 
 
-async def test_bad_specs_are_refused_and_the_old_table_stays(client, admin, app):
+async def test_bad_specs_are_refused_and_the_old_table_stays(client, admin, app, owner):
     before = await rows(client, admin)
     remote = demo()
     remote["paths"]["/products"]["get"]["responses"] = {"200": {"$ref": "https://evil.test/schema.json"}}
     for data in (b"{not json and not yaml: [", json.dumps(remote).encode(), b"x" * (1024 * 1024 + 1),
                  json.dumps({"info": {}}).encode()):
-        r = await upload(client, admin, data)
+        r = await upload(client, owner, data)
         assert r.status_code == 422
     assert await rows(client, admin) == before
-    assert "spec.upload" not in actions(app)
+    assert "spec.upload" not in service_actions()
 
 
-async def test_import_validates_ids_and_refuses_unknown_types(client, admin):
-    for body in ({"objects": [{"type": "secret", "id": "x", "owner": "u-acme-c1"}]},
-                 {"objects": [{"type": "order", "id": "bad id!", "owner": "u-acme-c1"}]},
-                 {"accounts": [{"email": "not-an-email", "user_id": "u-acme-c1"}]},
-                 {"objects": [{"type": "order", "id": "ord-9", "owner": "u-acme-c1", "company": "globex"}]}):
-        r = await client.post(P + "/ownership/import", headers=admin, json=body)
+async def test_import_validates_ids_and_refuses_unknown_types(client, owner):
+    for body in ({"objects": [{"type": "secret", "id": "x", "owner": "u-acme-c1", "company": "acme"}]},
+                 {"objects": [{"type": "order", "id": "bad id!", "owner": "u-acme-c1", "company": "acme"}]},
+                 {"accounts": [{"email": "not-an-email", "user_id": "u-acme-c1", "company": "acme"}]},
+                 {"objects": [{"type": "order", "id": "ord-9", "owner": "u-acme-c1"}]}):  # no company: each row names one
+        r = await client.post(P + "/ownership/import", headers=owner, json=body)
         assert r.status_code == 422
 
 
 async def test_import_needs_admin_and_fresh_second_factor(client, app):
     viewer = await session(app, "acme-viewer", "acme", "viewer")
     stale = await session(app, "acme-admin", "acme", "admin", fresh=False)
-    body = {"objects": [{"type": "order", "id": "ord-1001", "owner": "u-acme-c1"}]}
+    body = {"objects": [{"type": "order", "id": "ord-1001", "owner": "u-acme-c1", "company": "acme"}]}
     assert (await client.post(P + "/ownership/import", headers=viewer, json=body)).status_code == 403
     assert (await client.post(P + "/ownership/import", headers=stale, json=body)).status_code == 403
 
@@ -229,32 +241,36 @@ async def test_startup_seeds_demo_owners_and_never_overwrites(app, redis):
     assert await redis.hget(keys.owner("order", "ord-1001"), "owner") == "someone-else"
 
 
-async def test_upload_of_the_published_routes_is_accepted_and_changes_nothing(client, admin, app):
+async def test_upload_of_the_published_routes_is_accepted_and_changes_nothing(client, admin, app, owner):
     before = await rows(client, admin)
-    r = await upload(client, admin, json.dumps(demo()).encode())
-    assert r.status_code == 200 and r.json() == {"added": [], "changed": [], "removed": []}
+    r = await upload(client, owner, json.dumps(demo()).encode())
+    assert r.status_code == 200
+    assert {k: r.json()[k] for k in ("added", "changed", "removed")} == {"added": [], "changed": [], "removed": []}
     assert (await rows(client, admin))["items"] == before["items"]
-    assert "spec.upload" in actions(app)
+    assert "spec.upload" in service_actions()
 
 
 @pytest.mark.parametrize("change", ["public_to_signed", "added", "removed", "repeated_parameter"])
-async def test_route_changes_are_refused_and_the_gateway_is_not_touched(client, admin, app, redis, change):
+async def test_route_changes_are_drafts_and_the_gateway_is_not_touched(client, admin, app, redis, owner, change):
     before_rows, before_routes = await rows(client, admin), await redis.get(keys.routes())
     spec = demo()
     if change == "public_to_signed":
         spec["paths"]["/products"]["get"]["security"] = [{"bearer": []}]
     elif change == "added":
-        spec["paths"]["/extra"] = {"get": {"responses": {"200": {"description": "ok"}}}}
+        spec["paths"]["/extra"] = {"get": {"security": [{"bearer": []}], "responses": {"200": {"description": "ok"}}}}
     elif change == "removed":
         del spec["paths"]["/products"]
     else:
         spec["paths"]["/a/{x}/{x}"] = {"get": {"responses": {"200": {"description": "ok"}}}}
-    r = await upload(client, admin, json.dumps(spec).encode())
-    assert r.status_code == (422 if change == "repeated_parameter" else 403)
+    r = await upload(client, owner, json.dumps(spec).encode())
+    assert r.status_code == (422 if change == "repeated_parameter" else 200)
+    if change != "repeated_parameter":  # the draft says what would change, and nothing the gateway uses has
+        expected = {"public_to_signed": ("changed", ["GET /products"]), "added": ("added", ["GET /extra"]),
+                    "removed": ("removed", ["GET /products"])}[change]
+        assert r.json()[expected[0]] == expected[1]
     assert await rows(client, admin) == before_rows
     assert await redis.get(keys.routes()) == before_routes
-    assert "spec.upload" not in actions(app)
-    assert ("spec.upload.refused" in actions(app)) == (change != "repeated_parameter")
+    assert "spec.upload" not in service_actions() if change == "repeated_parameter" else "spec.upload" in service_actions()
 
 
 @pytest.mark.parametrize("data", [
@@ -263,8 +279,8 @@ async def test_route_changes_are_refused_and_the_gateway_is_not_touched(client, 
     b"paths: {}\nx: &a {y: 1}\nz: *a\n",    # shared node: a YAML alias
     b"paths: {}\nx: &a long\ny: [*a, *a]\n",  # aliased scalar: expands when stored
 ])
-async def test_yaml_tricks_are_422_not_500(client, admin, data):
-    assert (await upload(client, admin, data)).status_code == 422
+async def test_yaml_tricks_are_422_not_500(client, admin, data, owner):
+    assert (await upload(client, owner, data)).status_code == 422
 
 
 async def test_upload_needs_a_session_and_a_csrf_token(client, admin):
@@ -337,7 +353,7 @@ async def test_import_is_refused_for_company_admins_and_writes_nothing(client, a
     assert r.status_code == 403
     assert await redis.hgetall(keys.owner("order", "ord-1001")) == before
     assert await redis.exists(keys.owner("order", "ord-9001")) == 0
-    assert "ownership.import.refused" in actions(app)
+    assert "auth.role_refused" in actions(app)
     assert "c2@acme.test" not in json.dumps(app.state.store.audit_list("acme", None, 50))
 
 
@@ -385,10 +401,10 @@ async def test_approve_with_a_foreign_or_missing_id_is_audited_and_applies_nothi
     assert entry and entry[0]["detail"] == "missing ids: 1"
 
 
-async def test_upload_declared_over_the_limit_is_413_before_parsing(client, admin, app):
-    r = await upload(client, admin, b"x" * (2 * 1024 * 1024))
+async def test_upload_declared_over_the_limit_is_413_before_parsing(client, admin, app, owner):
+    r = await upload(client, owner, b"x" * (2 * 1024 * 1024))
     assert r.status_code == 413
-    assert "spec.upload" not in actions(app)
+    assert "spec.upload" not in service_actions()
 
 
 async def test_edit_of_a_foreign_or_missing_rule_is_404_and_audited(client, admin, app):
@@ -397,14 +413,14 @@ async def test_edit_of_a_foreign_or_missing_rule_is_404_and_audited(client, admi
     assert "access_rule.edit.refused" in actions(app)
 
 
-async def test_upload_without_a_declared_length_is_411(client, admin, app):
+async def test_upload_without_a_declared_length_is_411(client, owner, app):
     async def body():
         yield b"x" * 1024
 
-    headers = {**admin, "Content-Type": "multipart/form-data; boundary=b"}
+    headers = {**owner, "Content-Type": "multipart/form-data; boundary=b"}
     r = await client.post(P + "/specs", headers=headers, content=body())
     assert r.status_code == 411
-    assert "spec.upload" not in actions(app)
+    assert "spec.upload" not in service_actions()
 
 
 async def test_startup_mode_publish_is_audited_once_and_not_repeated(app, redis):
