@@ -16,9 +16,13 @@ async def check(ctx: Ctx) -> Result:
         return Result.ok()
     if not (ctx.rule and ctx.rule.public) and not await rebuild.ready(ctx.redis, c.company):
         return Result.block(Reason.CHECK_FAILED, 503, always=True)
-    if await ctx.redis.exists(keys.revoked(c.company, c.sid), keys.revoked(c.company, c.jti),
-                              keys.revoked(c.company, session_ref(c.sid))):
+    async with ctx.redis.pipeline(transaction=False) as p:      # one round trip for both lookups
+        p.exists(keys.revoked(c.company, c.sid), keys.revoked(c.company, c.jti),
+                 keys.revoked(c.company, session_ref(c.sid)))
+        p.exists(keys.lock(c.company, c.sub))
+        revoked, locked = await p.execute()
+    if revoked:
         return Result.block(Reason.SESSION_REVOKED, 401, always=True)
-    if await ctx.redis.exists(keys.lock(c.company, c.sub)):
+    if locked:
         return Result.block(Reason.USER_LOCKED, 403, always=True)
     return Result.ok()

@@ -19,6 +19,12 @@ from gateway.context import Ctx, Result
 log = logging.getLogger("horkos.signals")
 DEFAULT_RETENTION_DAYS = 7
 ADVISORY = True                      # pipeline: a timeout or error passes, never 503
+# KEYS[1] company settings, KEYS[2] user's stored signals. Returns 1 with consent; without it, deletes what was stored.
+CONSENT_OR_CLEAR = """
+if redis.call('HGET', KEYS[1], 'device_signals') == '1' then return 1 end
+redis.call('DEL', KEYS[2])
+return 0
+"""
 
 
 def _coarse_network(ip: str) -> str:
@@ -39,8 +45,7 @@ async def check(ctx: Ctx) -> Result:
     try:
         settings_key = keys.settings(c.company)
         key = keys.signals(c.company, c.sub)
-        if (await ctx.redis.hget(settings_key, "device_signals")) != "1":   # off by default: two calls, no transaction
-            await ctx.redis.delete(key)                # consent withdrawn or never given: remove what was stored
+        if not int(await ctx.redis.eval(CONSENT_OR_CLEAR, 2, settings_key, key)):   # one call when off (default)
             return Result.ok()
         # WATCH the settings: a consent withdrawal that lands after our read aborts this write (WatchError, skipped)
         async with ctx.redis.pipeline(transaction=True) as p:
