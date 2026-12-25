@@ -19,6 +19,7 @@ from common.events import Event
 log = logging.getLogger("admin.store")
 
 GROUP_SECONDS = 60
+WRITER_LOCK = 0x686F726B  # advisory lock key: one active record writer across all copies
 DENIED = ("block", "revoke")
 DENIED_ACTIONS = {"block": "request.block", "revoke": "session.auto_revoke"}
 # The record itself cannot be stored. Anything else (connection, lock, rights) is a storage error and the batch is retried.
@@ -47,6 +48,7 @@ class Store:
         """Without a DSN each role connects with its secret file. Connections are opened on first use."""
         self._dsns = {db.ADMIN_ROLE: dsn, db.WRITER_ROLE: writer_dsn}
         self._conns: dict = {}
+        self._led = None  # writer connection that holds the leader lock
 
     def _connection(self, role: str):
         conn = self._conns.get(role)
@@ -85,6 +87,33 @@ class Store:
         with self.transaction(role=db.WRITER_ROLE) as c:
             row = c.execute("SELECT last_id FROM consumer WHERE name = 'events'").fetchone()
         return row[0] if row else "0"
+
+    def lead(self) -> bool:
+        """True while this copy is the active record writer. The session lock is taken once per connection and is
+        released by PostgreSQL when the connection dies, so a standby takes over with no lost or repeated event."""
+        conn = self._connection(db.WRITER_ROLE)
+        if self._led is conn:
+            return True
+        with self.transaction(role=db.WRITER_ROLE) as c:
+            got = c.execute("SELECT pg_try_advisory_lock(%s)", (WRITER_LOCK,)).fetchone()[0]
+        self._led = conn if got else None
+        return got
+
+    def audit_copy_position(self) -> int:
+        with self.transaction(role=db.WRITER_ROLE) as c:
+            row = c.execute("SELECT last_id FROM consumer WHERE name = 'audit_copy'").fetchone()
+        return int(row[0]) if row else 0
+
+    def audit_copy_read(self, after: int, limit: int) -> list[dict]:
+        with self.transaction(role=db.WRITER_ROLE) as c:
+            with c.connection.cursor(row_factory=dict_row) as cur:
+                return cur.execute("SELECT id, ts, company, actor, action, target, detail, prev_hash, hash FROM audit_log "
+                                   "WHERE id > %s ORDER BY id LIMIT %s", (after, limit)).fetchall()
+
+    def audit_copy_mark(self, last_id: int) -> None:
+        with self.transaction(role=db.WRITER_ROLE) as c:
+            c.execute("INSERT INTO consumer (name, last_id) VALUES ('audit_copy', %s) "
+                      "ON CONFLICT (name) DO UPDATE SET last_id = excluded.last_id", (str(last_id),))
 
     def ingest(self, records: list[str], last_id: str, positions: list[str] | None = None) -> None:
         """Stores each record once (by stream position); the consumer position moves in the same transaction."""
