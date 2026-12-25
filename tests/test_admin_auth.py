@@ -303,7 +303,10 @@ async def test_parallel_guesses_cannot_pass_the_account_limit(admin_client, cloc
     await login(admin_client, "acme-admin", PW["acme-admin"])
     replies = await asyncio.gather(*(admin_client.post(P + "/auth/mfa/verify", json={"code": "000000"})
                                      for _ in range(30)))
-    assert [r.status_code for r in replies].count(401) <= mfa.LOCK_AFTER
+    # A request that arrives after the sign-in is dropped gets 401 "sign in again" without its code being checked,
+    # so count only the guesses that were checked.
+    checked = [r for r in replies if r.status_code == 401 and r.json()["error"] == "code is wrong"]
+    assert 0 < len(checked) <= mfa.LOCK_AFTER, [(r.status_code, r.text) for r in replies]
 
 
 async def test_second_enrolment_cannot_overwrite_the_first(admin_client, clock):
