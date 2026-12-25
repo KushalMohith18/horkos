@@ -94,11 +94,13 @@ async def change_role(username: str, body: RoleChange, request: Request, user: U
     company = None if body.role == "api_owner" else target["company"]
     if company is None and body.role != "api_owner":
         raise HTTPException(422, "this account has no company for its role")
-    with request.app.state.store.account_transaction(target["company"]):
+    # A promotion leaves no company, so the write and its audit entry go on the API owner login (a company login
+    # cannot write a row without a company). The entry is in the API owner's log and names the company it left.
+    with request.app.state.store.account_transaction(company):
         _claim(request, username, target)
         accounts.set_role(request.app.state.store, username, company, body.role)
-        _audit(request, target["company"], user.username, "account.role_changed", username,
-               f"role={target['role']}->{body.role}")
+        _audit(request, company, user.username, "account.role_changed", username,
+               f"role={target['role']}->{body.role}, was company={target['company']}")
     return {"username": username, "company": company, "role": body.role}
 
 

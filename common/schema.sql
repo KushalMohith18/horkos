@@ -527,6 +527,13 @@ LANGUAGE sql STABLE SECURITY DEFINER SET search_path = public, pg_temp AS $$
 $$;
 REVOKE ALL ON FUNCTION account_company(text) FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION account_company(text) TO horkos_admin;
+-- True for an API owner account, so a sign-in name can get the API owner login only when it is one (migration 0008).
+CREATE OR REPLACE FUNCTION account_is_owner(p_username text) RETURNS boolean
+LANGUAGE sql STABLE SECURITY DEFINER SET search_path = public, pg_temp AS $$
+  SELECT coalesce((SELECT role = 'api_owner' FROM accounts WHERE username = p_username), false)
+$$;
+REVOKE ALL ON FUNCTION account_is_owner(text) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION account_is_owner(text) TO horkos_admin;
 GRANT SELECT ON feedback TO horkos_admin;
 GRANT INSERT ON feedback TO horkos_admin;
 GRANT USAGE ON SEQUENCE feedback_id_seq TO horkos_admin;

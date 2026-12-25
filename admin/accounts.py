@@ -14,11 +14,31 @@ def hash_code(code: str) -> str:
     return hashlib.sha256(code.encode()).hexdigest()
 
 
+NO_COMPANY = ""  # the login of a name that is no account: the unscoped login, which sees no company rows
+
+
 def scope(store, users: dict, username: str) -> str | None:
-    """The company whose login may see this account: the database's, else the secret file's. None: the API owner's."""
+    """The login for this account: its company (database, else secret file). None: the API owner login, for API owner
+    accounts only. A name that is no account gets NO_COMPANY, never the API owner login."""
     with store.transaction() as c:
-        company = c.execute("SELECT account_company(%s)", (username,)).fetchone()[0]
-    return company if company is not None else (users.get(username) or {}).get("company")
+        company, owner = c.execute("SELECT account_company(%s), account_is_owner(%s)", (username, username)).fetchone()
+    if owner:
+        return None
+    if company is not None:
+        return company
+    if username in users:
+        return users[username]["company"]  # None for a secret-file API owner
+    return NO_COMPANY
+
+
+def backfill(store, users: dict) -> None:
+    """Gives rows written before row-level security (company NULL, no role) the company the secret file gives them.
+    Runs on the API owner login, the only one that sees such rows. Called at startup and by the reset command."""
+    with store.account_transaction(None) as c:
+        for username, user in users.items():
+            if user["company"] is not None:
+                c.execute("UPDATE accounts SET company = %s WHERE username = %s AND company IS NULL AND role IS NULL",
+                          (user["company"], username))
 
 
 def read(store, users: dict, username: str) -> dict:
