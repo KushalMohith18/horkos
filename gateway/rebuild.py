@@ -2,8 +2,9 @@
 
 PostgreSQL decides coupon and payment claims (claims table, unique and final-state triggers) before a request is
 forwarded. Revocations, locks and owners are written to PostgreSQL as well as Redis, so a Redis loss can be rebuilt.
-A company's rebuild fills Redis, then sets its ready marker. Protected requests are refused (503) until the marker
-exists. The rebuild starts in the background on the first refused request; nothing is served from a half-filled Redis.
+A company's rebuild fills Redis, then sets its ready marker. A protected request waits up to REBUILD_WAIT seconds for
+the marker, then is refused (503) if it still does not exist. The rebuild starts in the background on the first such
+request; nothing is served from a half-filled Redis.
 
 shortcut: one synchronous connection per company behind one lock, serialised by a lock; add a pool when request volume needs it.
 shortcut: a company is rebuilt only once it has sent a verified token here; a company that never does is not rebuilt.
@@ -22,6 +23,9 @@ _tasks: set[asyncio.Task] = set()
 # Seconds a coupon or payment claim may wait for PostgreSQL. The checks declare it as BUDGET, so the pipeline's
 # 50 ms check timeout does not cut a claim that is still committing.
 CLAIM_BUDGET = 1.0
+# Seconds a protected request waits for its company's first rebuild after a Redis start, instead of refusing at once.
+# shortcut: fixed wait, a slower PostgreSQL still answers 503 after it; upgrade by rebuilding companies at startup
+REBUILD_WAIT = 2.0
 
 
 def ready_key(company: str) -> str:
@@ -148,6 +152,22 @@ async def ready(redis, company: str) -> bool:
         _tasks.add(task)
         task.add_done_callback(_tasks.discard)
     return False
+
+
+async def wait_ready(redis, company: str, budget: float | None = None) -> None:
+    """Starts the company's rebuild if needed, then waits up to budget (default REBUILD_WAIT) for it. A budget of 0 or
+    less returns at once. The revocation check still decides after this: a rebuild not done in time refuses (503), so
+    nothing is served from a half-filled Redis.
+    """
+    budget = REBUILD_WAIT if budget is None else budget
+    if budget <= 0:
+        return
+    if await ready(redis, company):
+        return
+    loop = asyncio.get_running_loop()
+    deadline = loop.time() + budget
+    while company in _inflight and loop.time() < deadline:
+        await asyncio.sleep(0.01)
 
 
 async def _rebuild(redis, company: str, current: str) -> None:
