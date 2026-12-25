@@ -9,7 +9,7 @@ from typing import Literal, Optional
 from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, ConfigDict, Field
 
-from admin.auth import User, require_company_user
+from admin.auth import User, require_admin
 from admin.routes_rules import ID_PATTERN, _view
 from common import keys, seed
 from common.rules import Rule
@@ -32,7 +32,7 @@ class Simulate(BaseModel):
 
 
 @router.post("/access-rules/simulate")
-async def simulate(body: Simulate, request: Request, user: User = Depends(require_company_user)):
+async def simulate(body: Simulate, request: Request, user: User = Depends(require_admin)):
     app, store, redis = request.app, request.app.state.store, request.app.state.redis
     with store.transaction(user.company) as c:
         row = c.execute("SELECT id, operation, draft, approved, change FROM access_rows "
@@ -52,11 +52,9 @@ async def simulate(body: Simulate, request: Request, user: User = Depends(requir
         if not any(ref.type == body.record.type for ref in refs):
             raise HTTPException(422, "operation has no check on this record type")
         owner = await redis.hgetall(keys.owner(body.record.type, body.record.id))
-        if owner and owner.get("company") != user.company:
+        if not owner or owner.get("company") != user.company:
             raise HTTPException(404, "not found")  # another company's record is the same as a missing one
-        if not owner:
-            reasons.append("UNKNOWN_OWNER")
-        elif owner.get("owner") != body.user_id and not (body.role == "admin" and draft.admin_any_object):
+        if owner.get("owner") != body.user_id and not (body.role == "admin" and draft.admin_any_object):
             reasons.append("NOT_OWNER")
     if not draft.public and body.role not in draft.roles:
         reasons.insert(0, "ROLE_DENIED")

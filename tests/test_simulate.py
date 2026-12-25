@@ -1,8 +1,8 @@
 """Dry run of a draft access rule (admin/routes_simulate.py, #52). In process, fakeredis.
 
-Assumed endpoint, to be confirmed in docs/contracts.md: POST /admin/v1/simulate
+Endpoint: POST /admin/v1/access-rules/simulate
   {user_id, role, operation, record: {type, id}} -> 200 {decision: "allow"|"deny", reasons: [code]}
-Company admin with a fresh second factor and a CSRF token only.
+Company admin role with a CSRF token. No second-factor check on this route.
 """
 import json
 
@@ -13,7 +13,7 @@ import pytest
 from admin import auth, routes_rules
 from admin.app import create_app
 from common import keys
-from tests.test_admin_rules import USERS, P, rows
+from tests.test_admin_rules import USERS, P, rows, session
 
 ME = "acme"
 
@@ -103,3 +103,39 @@ async def test_another_companys_user_or_record_is_404(client, admin, owners):
     r = await simulate(client, admin, {"user_id": "u-acme-c1", "role": "customer", "operation": op,
                                         "record": {"type": "order", "id": "o-globex-1"}})
     assert r.status_code == 404
+
+
+async def test_missing_record_and_another_companys_record_look_the_same(client, admin, owners):
+    op = await draft_only_for_admins(client, admin)
+    body = {"user_id": "u-acme-c1", "role": "customer", "operation": op}
+    missing = await simulate(client, admin, {**body, "record": {"type": "order", "id": "o-none-9"}})
+    foreign = await simulate(client, admin, {**body, "record": {"type": "order", "id": "o-globex-1"}})
+    assert missing.status_code == foreign.status_code == 404
+    assert missing.json() == foreign.json()
+
+
+async def test_viewer_is_refused_and_nothing_is_audited(client, admin, app, owners):
+    op = await draft_only_for_admins(client, admin)
+    viewer = await session(app, "acme-viewer", "acme", "viewer")
+    r = await simulate(client, viewer, {"user_id": "u-acme-c1", "role": "customer", "operation": op,
+                                         "record": {"type": "order", "id": "o-acme-1"}})
+    assert r.status_code == 403
+    actions = [row["action"] for row in app.state.store.audit_list("acme", None, 50)]
+    assert "access_rule.simulate" not in actions
+    assert "auth.role_refused" in actions
+
+
+async def test_missing_csrf_token_is_403_and_nothing_is_audited(client, admin, app, owners):
+    op = await draft_only_for_admins(client, admin)
+    r = await simulate(client, {"Cookie": admin["Cookie"]}, {"user_id": "u-acme-c1", "role": "admin", "operation": op,
+                                                             "record": {"type": "order", "id": "o-acme-1"}})
+    assert r.status_code == 403
+    assert "access_rule.simulate" not in [row["action"] for row in app.state.store.audit_list("acme", None, 50)]
+
+
+async def test_successful_dry_run_writes_an_audit_entry(client, admin, app, owners):
+    op = await draft_only_for_admins(client, admin)
+    r = await simulate(client, admin, {"user_id": "u-acme-c1", "role": "customer", "operation": op,
+                                        "record": {"type": "order", "id": "o-acme-1"}})
+    assert r.status_code == 200
+    assert "access_rule.simulate" in [row["action"] for row in app.state.store.audit_list("acme", None, 50)]
