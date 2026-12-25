@@ -236,7 +236,7 @@ export default function AccessTable({ me }: { me: Me }) {
         <h1 id="access-title" ref={titleRef} tabIndex={-1}><BlurText text="Access table" /></h1>
         {data && (
           <span className="muted">
-            Version {data.version} · <CountBadge count={unapproved} label={`${unapproved} need approval`} /> need approval
+            Version {data.version} · <CountBadge count={unapproved} /> need approval
           </span>
         )}
       </div>
@@ -249,8 +249,7 @@ export default function AccessTable({ me }: { me: Me }) {
       <ConnectionLost since={error && data ? (updatedAt ? new Date(updatedAt * 1000).toLocaleTimeString() : 'earlier') : null} />
       {data && items.length === 0 && <div className="card empty-state"><p>No rules yet. Upload an OpenAPI specification.</p></div>}
 
-      {items.length > 0 && (
-        <div className="card card-table">
+      <div className="card card-table">
           <div className="toolbar">
             <button type="button" className="btn btn-primary" onClick={approve} disabled={!admin || busy || selected.size === 0 || blockedIds.length > 0}>
               Approve selected ({selected.size})
@@ -260,7 +259,7 @@ export default function AccessTable({ me }: { me: Me }) {
             )}
             {!admin && <span className="muted">{ADMIN_REQUIRED}</span>}
           </div>
-          <div className="table-wrap">
+          {items.length > 0 && <div className="table-wrap">
           <table className="table">
             <thead>
               <tr>
@@ -331,9 +330,8 @@ export default function AccessTable({ me }: { me: Me }) {
               })}
             </tbody>
           </table>
-        </div>
-        </div>
-      )}
+        </div>}
+      </div>
 
       {editing && draft && (
         <EditForm

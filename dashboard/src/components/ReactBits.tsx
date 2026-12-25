@@ -110,8 +110,9 @@ export function BlurText({
  */
 export function CountBadge({ count, label }: { count: number; label?: string }) {
   return (
-    <span className="rb-count-badge" aria-label={label}>
-      {count}
+    <span className="rb-count-badge">
+      {/* aria-label is not allowed on a plain span: screen readers get hidden text instead. */}
+      {label ? <><span aria-hidden="true">{count}</span><span className="sr-only">{label}</span></> : count}
     </span>
   );
 }
@@ -205,10 +206,15 @@ export function NetworkMesh({ density = 26, className = "" }: { density?: number
     };
 
     draw();
-    window.addEventListener("resize", resize);
+    // Resizing clears the canvas; without an animation loop it has to be drawn again.
+    const onResize = () => {
+      resize();
+      if (reduced) draw();
+    };
+    window.addEventListener("resize", onResize);
     return () => {
       if (raf) cancelAnimationFrame(raf);
-      window.removeEventListener("resize", resize);
+      window.removeEventListener("resize", onResize);
     };
   }, [density]);
 

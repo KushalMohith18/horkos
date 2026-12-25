@@ -150,6 +150,8 @@
   z-index: 35;
   width: 360px;
   max-width: calc(100vw - 32px);
+  max-height: calc(100vh - 100px);
+  overflow-y: auto;
   display: flex;
   flex-direction: column;
   gap: 10px;

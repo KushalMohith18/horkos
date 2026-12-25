@@ -140,6 +140,7 @@ export default function App() {
   const meRef = useRef(me);
   meRef.current = me;
 
+  // True when the session is still the one on screen (its token is refreshed). A different one replaces it.
   async function checkSession(): Promise<boolean> {
     const shown = meRef.current;
     const { csrf_token, username, company, role } = await api<LoginResponse>("GET", "/auth/me");
@@ -157,6 +158,7 @@ export default function App() {
     return () => window.removeEventListener("hashchange", onHash);
   }, []);
 
+  // Restore the session on load. The CSRF token is kept in memory only.
   useEffect(() => {
     let active = true;
     api<LoginResponse>("GET", "/auth/me")
@@ -176,12 +178,14 @@ export default function App() {
     };
   }, []);
 
+  // Any 401 after sign-in ends the session: data is cleared by unmounting the pages.
   useEffect(() => {
     if (!me) {
       onUnauthorized(null);
       return;
     }
     onStaleCsrf(() => checkSession().catch(() => false));
+    // One dialog, however many writes are refused at once.
     let waiting: Promise<boolean> | null = null;
     let cancel = () => {};
     onStepUp(() => (waiting ??= new Promise<boolean>((resolve) => {
@@ -201,6 +205,7 @@ export default function App() {
       onUnauthorized(null);
       onStaleCsrf(null);
       onStepUp(null);
+      // A write and a dialog of the previous identity must not carry over to the next one.
       cancel();
       setStepUp(null);
       setChangingPassword(false);
@@ -212,12 +217,14 @@ export default function App() {
     try {
       await api<void>("POST", "/auth/logout");
     } catch (err) {
+      // The session cookie is HttpOnly: only the server can end it, so do not claim to be signed out.
       if (!(err instanceof ApiError && err.status === 401)) {
         setSignOutFailed(true);
         return;
       }
     }
     setCsrfToken(null);
+    // A deliberate sign out is not an expired session.
     setSessionEnded(false);
     setMe(null);
   }
@@ -242,6 +249,7 @@ export default function App() {
             setSessionEnded(false);
             setMe(signedIn);
             const channel = new BroadcastChannel(SESSION_CHANNEL);
+            // No identity in the message: other tabs ask the server.
             channel.postMessage("signed-in");
             channel.close();
           }}
@@ -256,8 +264,10 @@ export default function App() {
   const meta = ROUTE_META[page];
 
   return (
+    // The key drops every page, row and dialog of the previous identity.
     <div className="app noc-shell" key={JSON.stringify([me.company, me.username, me.role])}>
       <SessionWatch check={checkSession} />
+      {/* preventDefault keeps the hash route; focus moves to the content instead */}
       <a
         className="skip-link"
         href="#content"

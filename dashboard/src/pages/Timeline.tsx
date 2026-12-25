@@ -91,7 +91,7 @@ function StackedChart({ buckets }: { buckets: TimelineBucket[] }) {
         })}
       </svg>
       {activeBucket && (
-        <div className="chart-tooltip-bar" role="status" aria-live="polite">
+        <div className="chart-tooltip-bar">
           <span className="chart-tooltip-time">{formatTime(activeBucket.ts)}</span>
           {ORDER.map((key) => (
             <span key={key} className="chart-tooltip-pill">

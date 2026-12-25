@@ -127,7 +127,7 @@ export default function Publish({ me }: { me: Me }) {
       {draft && (
         <section className="card" aria-labelledby="publish-diff">
           <h2 id="publish-diff" className="card-section-title">Draft version {draft.version}</h2>
-          <div className="diff-summary">
+          <div className="diff-summary" aria-hidden="true">
             <span>Added <CountBadge count={draft.added.length} /></span>
             <span>Changed <CountBadge count={draft.changed.length} /></span>
             <span>Removed <CountBadge count={draft.removed.length} /></span>
@@ -144,12 +144,6 @@ export default function Publish({ me }: { me: Me }) {
               <li key={`r${op}`}><span className="status status-removed"><Icon name="minus" /> Removed</span> <span className="mono">{op}</span></li>
             ))}
           </ul>
-          <div className="form-actions">
-            <button type="button" className="btn btn-primary" onClick={() => void publish()}
-              disabled={!owner || busy || !allTicked}>
-              {busy ? 'Saving...' : 'Publish'}
-            </button>
-          </div>
         </section>
       )}
 
@@ -166,6 +160,16 @@ export default function Publish({ me }: { me: Me }) {
             ))}
           </div>
         </section>
+      )}
+
+      {/* After the ticks, so reading and tab order reach every confirmation before Publish. */}
+      {draft && (
+        <div className="form-actions">
+          <button type="button" className="btn btn-primary" onClick={() => void publish()}
+            disabled={!owner || busy || !allTicked}>
+            {busy ? 'Saving...' : 'Publish'}
+          </button>
+        </div>
       )}
     </section>
   );

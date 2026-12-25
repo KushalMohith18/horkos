@@ -34,7 +34,7 @@ export default function Audit(_: { me: Me }) {
     <section aria-labelledby="audit-title" className="page">
       <div className="page-head">
         <h1 id="audit-title"><BlurText text="Audit" /></h1>
-        {items.length > 0 && <CountBadge count={items.length} label={`${items.length} entries`} />}
+        {items.length > 0 && <CountBadge count={items.length} label={`${items.length} entries shown`} />}
       </div>
 
       {loading && !data && <Skeleton label="Loading audit log..." />}

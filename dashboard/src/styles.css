@@ -611,7 +611,7 @@ input, select, textarea {
 input:focus, select:focus, textarea:focus {
   border-color: var(--primary);
   box-shadow: 0 0 0 3px rgba(56, 189, 248, 0.18);
-  outline: none;
+  outline: 2px solid transparent; /* stays visible in forced-colours mode */
 }
 textarea { min-height: 76px; resize: vertical; }
 .filters {
@@ -971,7 +971,7 @@ textarea { min-height: 76px; resize: vertical; }
 }
 
 @media (prefers-reduced-motion: reduce) {
-  * { transition: none !important; animation: none !important; }
+  *, *::before, *::after, *::backdrop { transition: none !important; animation: none !important; }
   .rb-spotlight::before { display: none; }
 }
 
