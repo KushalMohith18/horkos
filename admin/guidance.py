@@ -37,16 +37,17 @@ SUGGESTIONS: dict[Reason, str] = {
 assert set(SUGGESTIONS) == set(Reason), "every reason code needs a suggestion"
 
 # edits are the company fields of an access row (see RuleEdit in routes_rules). Each only tightens the row.
+# lower-rate-limit and customers-only are computed from the row's current draft in routes_guidance, so their edits are empty here.
 TEMPLATES: list[dict] = [
     {"id": "no-admin-any-object", "title": "Admins may not reach other users' objects",
      "description": "Turns off admin access to any object of the company for this operation.",
      "edits": {"admin_any_object": False}},
     {"id": "lower-rate-limit", "title": "Limit to 60 calls per minute",
-     "description": "Caps calls per minute for this operation. Refused when above the route value.",
-     "edits": {"rate_limit_per_min": 60}},
+     "description": "Lowers calls per minute for this operation to 60. Refused when the row is already at or below 60.",
+     "edits": {}},
     {"id": "customers-only", "title": "Customers only",
-     "description": "Removes admin from this operation. Refused for admin paths.",
-     "edits": {"roles": ["customer"]}},
+     "description": "Removes admin from this operation and keeps customer. Refused when customer is not set, and for admin paths.",
+     "edits": {}},
 ]
 
 

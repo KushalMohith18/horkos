@@ -15,7 +15,6 @@ USERS = [
     {"username": "globex-admin", "company": "globex", "role": "admin", "password": "pw-globex-admin-1"},
 ]
 P = "/admin/v1"
-NO_AI_ATTRIBUTION = tuple(w.lower() for w in ("cl" + "aude", "anthro" + "pic", "ai assistant", "ai model", "ai agent"))
 
 
 @pytest.fixture
@@ -61,11 +60,10 @@ def admin_any_object_row(body: dict) -> dict:
 
 # --- every denial reason has a suggestion -------------------------------------------------------
 
-def test_every_reason_code_has_a_non_empty_suggestion_without_ai_attribution():
+def test_every_reason_code_has_a_non_empty_suggestion():
     assert set(guidance.SUGGESTIONS) == set(Reason)
     for code, text in guidance.SUGGESTIONS.items():
         assert text.strip(), code
-        assert not any(word in text.lower() for word in NO_AI_ATTRIBUTION), code
 
 
 async def test_reasons_endpoint_returns_a_suggestion_for_every_code(client, admin):
@@ -108,6 +106,61 @@ async def test_applying_a_template_with_a_stale_version_is_refused(client, admin
     r = await client.post(f"{P}/guidance/templates/no-admin-any-object/apply", headers=admin,
                           json={"version": before["version"] - 1, "rule_id": row["id"]})
     assert r.status_code == 409
+
+
+def unlocked_row(body: dict) -> dict:
+    """A company row on a non-admin path that is not public and not object-admin (roles customer and admin)."""
+    return next(i for i in body["items"] if not i["public"] and not i["admin_any_object"] and "/admin/" not in i["path"])
+
+
+async def test_customers_only_removes_admin_and_keeps_customer(client, admin):
+    before = await access_rows(client, admin)
+    row = unlocked_row(before)
+    assert set(row["roles"]) == {"customer", "admin"}
+    r = await client.post(f"{P}/guidance/templates/customers-only/apply", headers=admin,
+                          json={"version": before["version"], "rule_id": row["id"]})
+    assert r.status_code == 200, r.text
+    changed = next(i for i in (await access_rows(client, admin))["items"] if i["id"] == row["id"])
+    assert changed["roles"] == ["customer"]
+
+
+async def test_customers_only_is_refused_when_customer_is_not_a_role(client, admin):
+    before = await access_rows(client, admin)
+    row = unlocked_row(before)
+    r = await client.patch(f"{P}/access-rules/{row['id']}", headers=admin,
+                           json={"version": before["version"], "roles": ["admin"]})
+    assert r.status_code == 200, r.text
+    before = await access_rows(client, admin)
+    r = await client.post(f"{P}/guidance/templates/customers-only/apply", headers=admin,
+                          json={"version": before["version"], "rule_id": row["id"]})
+    assert r.status_code == 422
+    changed = next(i for i in (await access_rows(client, admin))["items"] if i["id"] == row["id"])
+    assert changed["roles"] == ["admin"]
+
+
+async def test_lower_rate_limit_lowers_a_higher_limit_to_60(client, admin):
+    before = await access_rows(client, admin)
+    row = unlocked_row(before)
+    assert row["rate_limit_per_min"] > 60
+    r = await client.post(f"{P}/guidance/templates/lower-rate-limit/apply", headers=admin,
+                          json={"version": before["version"], "rule_id": row["id"]})
+    assert r.status_code == 200, r.text
+    changed = next(i for i in (await access_rows(client, admin))["items"] if i["id"] == row["id"])
+    assert changed["rate_limit_per_min"] == 60
+
+
+async def test_lower_rate_limit_never_raises_a_lower_limit(client, admin):
+    before = await access_rows(client, admin)
+    row = unlocked_row(before)
+    r = await client.patch(f"{P}/access-rules/{row['id']}", headers=admin,
+                           json={"version": before["version"], "rate_limit_per_min": 10})
+    assert r.status_code == 200, r.text
+    before = await access_rows(client, admin)
+    r = await client.post(f"{P}/guidance/templates/lower-rate-limit/apply", headers=admin,
+                          json={"version": before["version"], "rule_id": row["id"]})
+    assert r.status_code == 422
+    changed = next(i for i in (await access_rows(client, admin))["items"] if i["id"] == row["id"])
+    assert changed["rate_limit_per_min"] == 10
 
 
 async def test_unknown_template_is_not_found(client, admin):

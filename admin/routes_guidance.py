@@ -8,8 +8,9 @@ from pydantic import BaseModel, ConfigDict
 
 from admin import guidance
 from admin.auth import User, require_company_user
-from admin.routes_rules import RuleEdit, edit_rule, require_admin_step_up
+from admin.routes_rules import RuleEdit, _row, edit_rule, require_admin_step_up
 from common.reasons import MESSAGES, Reason
+from common.rules import Rule
 
 router = APIRouter()
 
@@ -37,5 +38,22 @@ async def apply_template(template_id: str, body: ApplyTemplate, request: Request
     template = guidance.template(template_id)
     if template is None:
         raise HTTPException(404, "not found")
-    edit = RuleEdit(version=body.version, **template["edits"])
+    with request.app.state.store.transaction(user.company) as c:
+        row = _row(c, user.company, body.rule_id)
+    if row is None:
+        request.app.state.store.audit(user.company, user.username, "access_rule.edit.refused", "access_rules",
+                                      "missing id")
+        raise HTTPException(404, "not found")  # another company's row is the same as a missing one
+    draft = Rule.model_validate_json(row[2])
+    if template_id == "customers-only":
+        if "customer" not in draft.roles:
+            raise HTTPException(422, "customer is not a role of this operation")
+        edits = {"roles": [role for role in draft.roles if role != "admin"]}  # removes admin only
+    elif template_id == "lower-rate-limit":
+        if draft.rate_limit_per_min <= 60:
+            raise HTTPException(422, "rate limit is already at or below 60")
+        edits = {"rate_limit_per_min": 60}
+    else:
+        edits = template["edits"]
+    edit = RuleEdit(version=body.version, **edits)
     return await edit_rule(body.rule_id, edit, request, user)
