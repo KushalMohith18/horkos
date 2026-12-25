@@ -98,3 +98,16 @@ def test_load_users_accepts_api_owner_without_company():
 def test_load_users_refuses_bad_role_company_pairs(entry):
     with pytest.raises(ValueError):
         auth.load_users([entry])
+
+
+COMPANY_WRITES = [
+    ("PUT", "/settings/mode", {"mode": "alert"}),
+    ("PATCH", "/access-rules/1", {"version": 1, "rate_limit_per_min": 60}),
+    ("POST", "/access-rules/approve", {"version": 1, "ids": [1]}),
+]
+
+
+@pytest.mark.parametrize("method, path, body", COMPANY_WRITES)
+async def test_api_owner_is_refused_on_company_writes(owner_client, method, path, body):
+    r = await owner_client.request(method, P + path, json=body)
+    assert r.status_code == 403, r.text

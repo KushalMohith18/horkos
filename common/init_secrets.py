@@ -56,14 +56,37 @@ def _new(name: str) -> bytes:
     if name == "demo_users.json":
         return json.dumps({u["email"]: secrets.token_urlsafe(12) for u in USERS}, indent=2).encode()
     if name == "dashboard_users.json":
-        return json.dumps([{"username": f"{c}-{role}", "company": c, "role": role, "password": secrets.token_urlsafe(12)}
-                           for c in COMPANIES for role in ("admin", "viewer")], indent=2).encode()
+        users = [{"username": f"{c}-{role}", "company": c, "role": role, "password": secrets.token_urlsafe(12)}
+                 for c in COMPANIES for role in ("admin", "viewer")]
+        return json.dumps(users + [_owner_entry()], indent=2).encode()
     if name == "dashboard_setup_codes.json":
         return json.dumps({f"{c}-{role}": secrets.token_urlsafe(12)
-                           for c in COMPANIES for role in ("admin", "viewer")}, indent=2).encode()
+                           for c in COMPANIES for role in ("admin", "viewer")} | {API_OWNER: secrets.token_urlsafe(12)},
+                          indent=2).encode()
     if name == "admin_mfa_key":
         return Fernet.generate_key()
     return secrets.token_hex(32).encode()
+
+
+API_OWNER = "api-owner"  # the first API owner: no company, owns account management and identifier mapping
+
+
+def _owner_entry() -> dict:
+    return {"username": API_OWNER, "company": None, "role": "api_owner", "password": secrets.token_urlsafe(12)}
+
+
+def _ensure_api_owner(values: dict[str, bytes]) -> None:
+    """Existing stacks predate the API owner: add it to their account files, keep everything else."""
+    if "dashboard_users.json" not in values:
+        return
+    users = json.loads(values["dashboard_users.json"])
+    if any(u["role"] == "api_owner" for u in users):
+        return
+    codes = json.loads(values.get("dashboard_setup_codes.json", b"{}"))
+    users.append(_owner_entry())
+    codes[API_OWNER] = secrets.token_urlsafe(12)
+    values["dashboard_users.json"] = json.dumps(users, indent=2).encode()
+    values["dashboard_setup_codes.json"] = json.dumps(codes, indent=2).encode()
 
 
 def _name(cn: str) -> x509.Name:
@@ -155,6 +178,7 @@ def main(base: Path) -> None:
             values[name] = found.read_bytes()
     if "jwt_private.pem" not in values or "jwt_public.pem" not in values:
         values["jwt_private.pem"], values["jwt_public.pem"] = _keypair()
+    _ensure_api_owner(values)
     for name, dirs in LAYOUT.items():
         value = values.get(name) or _new(name)
         for d in dirs:
