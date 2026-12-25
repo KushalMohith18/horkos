@@ -158,12 +158,7 @@ def test_replica_announces_its_own_host_name(name):
 def test_load_balancer_mounts_only_tls_files(name):
     secret_mounts = [v for v in SERVICES[name]["volumes"] if "secrets" in v]
     assert secret_mounts, f"{name} must mount its TLS files"
-    allowed = {"tls_cert.pem", "tls_key.pem", "ca_cert.pem"}
-    for mount in secret_mounts:
-        source = mount.split(":")[0]
-        assert source.startswith("./secrets/gateway/") and source.rsplit("/", 1)[1] in allowed, \
-            f"{name} must not mount {source}"
-    assert not any(v.split(":")[0] == "./secrets/gateway" for v in SERVICES[name]["volumes"])
+    assert secret_mounts == ["./secrets/lb:/run/horkos:ro"], f"{name} must mount only its TLS directory"
 
 
 def test_single_client_entry_point():

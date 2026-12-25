@@ -72,18 +72,20 @@ services:
     <<: *app
     image: nginx:1.27-alpine
     command: ["nginx", "-g", "daemon off;", "-c", "/deploy/nginx.conf"]
-    # Only the TLS files: the load balancer holds no HMAC, Redis, PostgreSQL or client keys.
-    volumes: ["./deploy/lb:/deploy:ro", "./secrets/gateway/tls_cert.pem:/run/horkos/tls_cert.pem:ro", "./secrets/gateway/tls_key.pem:/run/horkos/tls_key.pem:ro", "./secrets/gateway/ca_cert.pem:/run/horkos/ca_cert.pem:ro"]
+    # Only the TLS files, in their own directory: the load balancer holds no HMAC, Redis, PostgreSQL or client keys.
+    volumes: ["./deploy/lb:/deploy:ro", "./secrets/lb:/run/horkos:ro"]
     networks: [internal]
-    depends_on: [gateway]
+    # init must finish first: it writes secrets/lb, and Docker creates an empty directory for a missing bind source
+    depends_on: { gateway: { condition: service_started }, init: { condition: service_completed_successfully } }
 
   lb_b:
     <<: *app
     image: nginx:1.27-alpine
     command: ["nginx", "-g", "daemon off;", "-c", "/deploy/nginx.conf"]
-    volumes: ["./deploy/lb:/deploy:ro", "./secrets/gateway/tls_cert.pem:/run/horkos/tls_cert.pem:ro", "./secrets/gateway/tls_key.pem:/run/horkos/tls_key.pem:ro", "./secrets/gateway/ca_cert.pem:/run/horkos/ca_cert.pem:ro"]
+    volumes: ["./deploy/lb:/deploy:ro", "./secrets/lb:/run/horkos:ro"]
     networks: [internal]
-    depends_on: [gateway]
+    # init must finish first: it writes secrets/lb, and Docker creates an empty directory for a missing bind source
+    depends_on: { gateway: { condition: service_started }, init: { condition: service_completed_successfully } }
 
   # The single client entry point: TCP pass-through to lb_a or lb_b, whichever answers.
   edge:
