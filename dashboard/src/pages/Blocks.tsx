@@ -28,9 +28,9 @@ const MAX_REASON = 500;
 
 function Until({ ts }: { ts: number }) {
   const left = Math.ceil(ts - Date.now() / 1000);
-  if (!Number.isFinite(left)) return <Time ts={ts} />;
+  if (!Number.isFinite(left)) return null;
   const text = left <= 0 ? 'Expired' : left < 3600 ? `${Math.ceil(left / 60)} min left` : `${Math.floor(left / 3600)} h ${Math.ceil((left % 3600) / 60)} min left`;
-  return <time dateTime={new Date(ts * 1000).toISOString()} title={new Date(ts * 1000).toLocaleString()}>{text}</time>;
+  return <div className="muted">{text}</div>;
 }
 
 export default function Blocks({ me }: { me: Me }) {
@@ -128,7 +128,7 @@ export default function Blocks({ me }: { me: Me }) {
                     <td className="mono">{s.user_id}</td>
                     <td>{s.reason}</td>
                     <td><Time ts={s.since} /></td>
-                    <td><Until ts={s.until} /></td>
+                    <td><Time ts={s.until} /> <Until ts={s.until} /></td>
                     <td>
                       <button
                         type="button"
@@ -170,7 +170,7 @@ export default function Blocks({ me }: { me: Me }) {
                     <td className="mono">{u.user_id}</td>
                     <td>{u.reason}</td>
                     <td><Time ts={u.since} /></td>
-                    <td><Until ts={u.until} /></td>
+                    <td><Time ts={u.until} /> <Until ts={u.until} /></td>
                     <td>
                       <button
                         type="button"

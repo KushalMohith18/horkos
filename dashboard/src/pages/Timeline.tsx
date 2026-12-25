@@ -3,7 +3,6 @@ import { api } from "../api";
 import { usePoll } from "../usePoll";
 import {
   DECISION_INFO,
-  REASON_INFO,
   formatTime,
   isoTime,
   type Decision,
@@ -15,7 +14,7 @@ import {
   type Timeline as TimelineData,
   type TimelineBucket,
 } from "../types";
-import Drawer, { DecisionTag, SeverityTag } from "./Drawer";
+import Drawer, { DecisionTag, Reasons, SeverityTag } from "./Drawer";
 import { ConnectionLost, LoadError, Skeleton } from "./ui";
 import { Icon } from "./Icon";
 import { CountUp } from "../components/ReactBits";
@@ -175,16 +174,6 @@ function BucketTable({ buckets }: { buckets: TimelineBucket[] }) {
         ))}
       </tbody>
     </table>
-  );
-}
-
-function Why({ codes, messages }: { codes: string[]; messages?: string[] }) {
-  if (codes.length === 0) return <>{"\u2014"}</>;
-  return (
-    <>
-      {messages?.[0] ?? REASON_INFO[codes[0]]?.label ?? codes[0]} <span className="mono muted">{codes[0]}</span>
-      {codes.length > 1 && <span className="muted"> +{codes.length - 1}</span>}
-    </>
   );
 }
 
@@ -568,7 +557,7 @@ export default function Timeline({ me }: { me: Me }) {
                       {e.object_id && <div className="muted">{e.object_id}</div>}
                     </td>
                     <td>
-                      <Why codes={e.reasons} messages={e.messages} />
+                      <Reasons codes={e.reasons} messages={e.messages} />
                     </td>
                     <td>{e.status ?? "\u2014"}</td>
                     <td>{e.count > 1 ? `${e.count} similar in one minute` : e.count}</td>

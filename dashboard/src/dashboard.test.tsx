@@ -1103,3 +1103,13 @@ test("audit: View event on a refused request opens the event drawer", async () =
   expect(host.querySelector("dialog.drawer")).not.toBeNull();
   expect(calls).toContain("GET /events/u1");
 });
+
+test("timeline: every refusal reason is written out, not only the first", async () => {
+  handler = (_, path) =>
+    path.startsWith("/events")
+      ? { items: [{ ...event("u1"), reasons: ["NOT_OWNER", "RATE_LIMITED"], messages: ["The object belongs to another user.", "Too many requests."] }], next: null }
+      : path.startsWith("/timeline") ? { buckets: [] } : { mode: "block", totals: {} };
+  await show(<Timeline me={admin} />);
+  expect(host.querySelector("tbody")!.textContent).toContain("The object belongs to another user.");
+  expect(host.querySelector("tbody")!.textContent).toContain("Too many requests.");
+});

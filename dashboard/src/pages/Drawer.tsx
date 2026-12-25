@@ -241,7 +241,7 @@ export default function Drawer({ id, me, onClose }: Props) {
                   <strong>{d.messages?.[i] ?? REASON_INFO[code]?.label ?? code}</strong> <span className="mono muted">{code}</span>
                 </p>
                 <dl className="facts">
-                  <dt>{d.decision === "block" || d.decision === "revoke" ? "Refused by" : "Check"}</dt>
+                  <dt>{(d.decision === "block" || d.decision === "revoke") && code !== "DEVICE_CHANGED" ? "Refused by" : "Check"}</dt>
                   <dd>{REFUSED_BY[code] ?? "Not known"}</dd>
                   <dt>What to do next</dt>
                   <dd>

@@ -730,6 +730,11 @@ textarea { min-height: 76px; resize: vertical; }
   padding-bottom: 24px;
   margin-bottom: -24px;
 }
+/* A short or zoomed window: pinned actions would cover the evidence. */
+@media (max-height: 640px) {
+  .drawer { scroll-padding-bottom: 0; }
+  .drawer-body .drawer-actions { position: static; margin-bottom: 0; padding-bottom: 14px; }
+}
 .verdict-head { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 12px; }
 .verdict-sentence { font-size: 15px; line-height: 1.5; overflow-wrap: anywhere; }
 .why { margin-bottom: 12px; }
