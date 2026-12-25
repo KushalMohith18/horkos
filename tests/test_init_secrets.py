@@ -57,12 +57,13 @@ def test_root_init_hands_each_tls_key_to_service_uid_on_first_run_and_rerun(tmp_
     expected = {("gateway", "tls_key.pem", 10001), ("demo_api", "tls_key.pem", 10001),
                 ("admin", "tls_key.pem", 10001), ("payment_fake", "tls_key.pem", 10001),
                 ("redis", "tls_key.pem", 10001), ("postgres", "tls_key.pem", 70),
-                ("postgres_standby", "tls_key.pem", 70), ("gateway", "client_key.pem", 10001)}
+                ("postgres_standby", "tls_key.pem", 70), ("gateway", "client_key.pem", 10001),
+                ("etcd1", "tls_key.pem", 0), ("etcd2", "tls_key.pem", 0), ("etcd3", "tls_key.pem", 0)}
     init_secrets.main(tmp_path)
-    assert set(chowned) == expected and len(chowned) == 8
+    assert set(chowned) == expected and len(chowned) == 11
     chowned.clear()
     init_secrets.main(tmp_path)  # keys that already exist are handed over too
-    assert set(chowned) == expected and len(chowned) == 8
+    assert set(chowned) == expected and len(chowned) == 11
     assert not any(name == "ca_key.pem" for _, name, _ in chowned)
 
 
@@ -111,3 +112,20 @@ def test_api_owner_added_without_setup_codes_file_gives_company_accounts_codes_t
     company_accounts = [u["username"] for u in users]
     assert all(codes.get(name) for name in company_accounts)
     assert codes[init_secrets.API_OWNER]
+
+
+def test_etcd_members_get_own_server_certificates_and_nodes_get_client_certificates(tmp_path):
+    from cryptography import x509
+    from cryptography.x509.oid import ExtendedKeyUsageOID
+
+    init_secrets.main(tmp_path)
+    for n in (1, 2, 3):
+        cert = x509.load_pem_x509_certificate((tmp_path / f"etcd{n}" / "tls_cert.pem").read_bytes())
+        assert f"etcd{n}" in cert.extensions.get_extension_for_class(x509.SubjectAlternativeName).value.get_values_for_type(x509.DNSName)
+        assert (tmp_path / f"etcd{n}" / "tls_key.pem").read_bytes() != (tmp_path / "postgres" / "tls_key.pem").read_bytes()
+        assert not (tmp_path / f"etcd{n}" / "etcd_client_key.pem").exists()
+    for node in ("postgres", "postgres_standby"):
+        cert = x509.load_pem_x509_certificate((tmp_path / node / "etcd_client_cert.pem").read_bytes())
+        assert ExtendedKeyUsageOID.CLIENT_AUTH in cert.extensions.get_extension_for_class(x509.ExtendedKeyUsage).value
+        assert (tmp_path / node / "etcd_client_key.pem").exists()
+    assert not (tmp_path / "gateway" / "etcd_client_key.pem").exists()

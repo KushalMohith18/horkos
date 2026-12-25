@@ -15,6 +15,7 @@ api=$(cat "$secrets/patroni_api_password")
 # Patroni refuses to run as root, and PostgreSQL refuses a key with the wrong owner or mode: copy the key to a postgres-owned 0600 file.
 install -d -o postgres -g postgres -m 700 /run/pgtls
 install -o postgres -g postgres -m 600 "$secrets/tls_key.pem" /run/pgtls/tls_key.pem
+install -o postgres -g postgres -m 600 "$secrets/etcd_client_key.pem" /run/pgtls/etcd_client_key.pem
 install -d -o postgres -g postgres -m 700 /var/lib/postgresql/data
 # A data directory without the cluster marker was made by the old single-node image: it has no replicator role and
 # post_bootstrap never ran. Refuse to start it; deploy/postgres/README.md has the migration.
@@ -35,6 +36,11 @@ restapi:
   authentication: {username: patroni, password: "$api"}
 etcd3:
   hosts: etcd1:2379,etcd2:2379,etcd3:2379
+  # The coordinator accepts only clients with a certificate from our CA (etcd --client-cert-auth).
+  protocol: https
+  cacert: /run/horkos/ca_cert.pem
+  cert: /run/horkos/etcd_client_cert.pem
+  key: /run/pgtls/etcd_client_key.pem
 bootstrap:
   dcs:
     ttl: 30

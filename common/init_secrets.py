@@ -18,9 +18,9 @@ from cryptography.x509.oid import ExtendedKeyUsageOID, NameOID
 
 from common.seed import COMPANIES, USERS
 
-TLS_SERVERS = ["gateway", "demo_api", "admin", "payment_fake", "redis", "postgres", "postgres_standby"]  # each serves TLS with its own certificate
+TLS_SERVERS = ["gateway", "demo_api", "admin", "payment_fake", "redis", "postgres", "postgres_standby", "etcd1", "etcd2", "etcd3"]  # each serves TLS with its own certificate
 KEY_OWNER_UID = 10001  # uid the service containers run as (Dockerfiles: useradd --uid 10001)
-KEY_OWNER_UIDS = {"postgres": 70, "postgres_standby": 70}  # postgres:17-alpine runs the server as this uid and must read its own key
+KEY_OWNER_UIDS = {"postgres": 70, "postgres_standby": 70, "etcd1": 0, "etcd2": 0, "etcd3": 0}  # postgres:17-alpine runs as uid 70; quay.io/coreos/etcd runs as root
 # The redis certificate is also served by the replica and the Sentinels, and clients verify the host name they dial
 REDIS_EXTRA_SANS = ["redis_replica", "sentinel1", "sentinel2", "sentinel3"]
 
@@ -161,6 +161,8 @@ def _tls(base: Path) -> None:
         sans = [x509.DNSName(n) for n in [svc, *extra, "localhost"]] + [x509.IPAddress(ipaddress.ip_address("127.0.0.1"))]
         leaf(svc, svc, ExtendedKeyUsageOID.SERVER_AUTH, sans, "tls")
     leaf("gateway", "horkos-gateway-client", ExtendedKeyUsageOID.CLIENT_AUTH, None, "client")
+    for node in ("postgres", "postgres_standby"):  # Patroni presents this certificate to etcd (client certificate auth)
+        leaf(node, f"horkos-{node}-etcd-client", ExtendedKeyUsageOID.CLIENT_AUTH, None, "etcd_client")
     _own_keys(base)
 
 

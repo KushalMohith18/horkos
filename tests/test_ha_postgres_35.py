@@ -158,3 +158,24 @@ def test_existing_single_node_volume_fails_closed_with_the_marker():
     assert "horkos_patroni_cluster" in script and "exit 1" in script
     assert "horkos_patroni_cluster" in (ROOT / "deploy" / "postgres" / "post_bootstrap.sh").read_text()
     assert (ROOT / "deploy" / "postgres" / "README.md").exists()
+
+
+def test_etcd_members_serve_tls_and_require_client_certificates():
+    # Without this, any process on pgcluster can rewrite the leader key and the cluster configuration.
+    for n in (1, 2, 3):
+        service = SERVICES[f"etcd{n}"]
+        command = service["command"]
+        assert f"https://etcd{n}:2379" in command and "https://0.0.0.0:2379" in command, n
+        assert "http://0.0.0.0:2379" not in command and f"http://etcd{n}:2379" not in command, n
+        assert "--client-cert-auth" in command and "--trusted-ca-file" in command, n
+        assert f"./secrets/etcd{n}:/run/horkos:ro" in service["volumes"], n
+
+
+def test_patroni_presents_its_own_client_certificate_to_etcd():
+    script = (ROOT / "deploy" / "postgres" / "patroni.sh").read_text(encoding="utf-8")
+    etcd = script.split("etcd3:", 1)[1].split("bootstrap:", 1)[0]
+    assert "protocol: https" in etcd
+    assert "cacert: /run/horkos/ca_cert.pem" in etcd
+    assert "cert: /run/horkos/etcd_client_cert.pem" in etcd
+    assert "key: /run/pgtls/etcd_client_key.pem" in etcd
+    assert 'install -o postgres -g postgres -m 600 "$secrets/etcd_client_key.pem"' in script
