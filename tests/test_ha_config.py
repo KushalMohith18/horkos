@@ -123,3 +123,44 @@ def test_redis_client_fixed_host_without_sentinels(secrets_dir, monkeypatch):
     client = config.redis_client(decode_responses=True)
     assert client.connection_pool.connection_kwargs["host"] == "redis"
     assert client.connection_pool.connection_kwargs["ssl_cert_reqs"] == "required"
+
+
+def _redis_hostnames() -> set[str]:
+    # Every name a client dials for Redis or Sentinel: the services that mount the redis secrets, plus the Sentinel list
+    names = {n for n, s in SERVICES.items() if any(str(v).startswith("./secrets/redis:") for v in s.get("volumes", []))}
+    env = SERVICES["gateway"].get("environment") or {}
+    names |= {item.rsplit(":", 1)[0] for item in env["REDIS_SENTINELS"].split(",")}
+    return names
+
+
+def test_redis_certificate_covers_dialled_hostnames(tmp_path):
+    from cryptography import x509
+
+    from common.init_secrets import _tls
+
+    _tls(tmp_path)
+    cert = x509.load_pem_x509_certificate((tmp_path / "redis" / "tls_cert.pem").read_bytes())
+    sans = set(cert.extensions.get_extension_for_class(x509.SubjectAlternativeName).value.get_values_for_type(x509.DNSName))
+    assert {"redis", "redis_replica", "sentinel1", "sentinel2", "sentinel3"} <= _redis_hostnames()
+    assert _redis_hostnames() <= sans, f"redis certificate lacks {_redis_hostnames() - sans}"
+
+
+def test_sentinel_announces_host_names():
+    assert "sentinel announce-hostnames yes" in (ROOT / "deploy" / "redis" / "sentinel.conf").read_text(encoding="utf-8")
+
+
+@pytest.mark.parametrize("name", ["redis", "redis_replica"])
+def test_replica_announces_its_own_host_name(name):
+    assert f"--replica-announce-ip {name} " in " ".join(SERVICES[name]["command"]) + " "
+
+
+@pytest.mark.parametrize("name", ["lb_a", "lb_b"])
+def test_load_balancer_mounts_only_tls_files(name):
+    secret_mounts = [v for v in SERVICES[name]["volumes"] if "secrets" in v]
+    assert secret_mounts, f"{name} must mount its TLS files"
+    allowed = {"tls_cert.pem", "tls_key.pem", "ca_cert.pem"}
+    for mount in secret_mounts:
+        source = mount.split(":")[0]
+        assert source.startswith("./secrets/gateway/") and source.rsplit("/", 1)[1] in allowed, \
+            f"{name} must not mount {source}"
+    assert not any(v.split(":")[0] == "./secrets/gateway" for v in SERVICES[name]["volumes"])
