@@ -165,7 +165,7 @@ class Store:
 
     def claim_for_event(self, company: str, kind: str | None, reference: str | None):
         """The company's claim row ({id, kind, state}) for an event's claim key, or None."""
-    # shortcut: the claim row is shared per (company, kind, reference), so an old event shows the current state, not the state of its own attempt; upgrade with a per-attempt claim id on the event
+        # shortcut: the claim row is shared per (company, kind, reference), so an old event shows the current state, not the state of its own attempt; upgrade with a per-attempt claim id on the event
         if not kind or not reference:
             return None
         rows = self._rows(company, "SELECT id, kind, state FROM claims WHERE company = %s AND kind = %s "
