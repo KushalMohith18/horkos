@@ -66,7 +66,7 @@ async def reconcile(app) -> None:
     redis, store = app.state.redis, app.state.store
     async with app.state.grant_lock:
         rows = []
-        for company in sorted(set(seed.COMPANIES) | {u["company"] for u in app.state.users.values()}):
+        for company in sorted(set(seed.COMPANIES) | {u["company"] for u in app.state.users.values() if u["company"]}):  # API owner has no company
             with store.transaction(company) as c:
                 rows += c.execute(
                     "SELECT grant_id, company, type, object_id, grantee, actions[1], "

@@ -48,3 +48,50 @@ def test_root_init_hands_each_tls_key_to_service_uid_on_first_run_and_rerun(tmp_
     init_secrets.main(tmp_path)  # keys that already exist are handed over too
     assert set(chowned) == expected and len(chowned) == 7
     assert not any(name == "ca_key.pem" for _, name, _ in chowned)
+
+
+def _owner_files(base: Path):
+    import json
+    users = json.loads((base / "admin" / "dashboard_users.json").read_text())
+    codes = json.loads((base / "admin" / "dashboard_setup_codes.json").read_text())
+    return [u for u in users if u["role"] == "api_owner"], codes
+
+
+def test_first_run_creates_the_api_owner_with_no_company_and_a_setup_code(tmp_path):
+    init_secrets.main(tmp_path)
+    owners, codes = _owner_files(tmp_path)
+    assert len(owners) == 1
+    assert owners[0]["username"] == init_secrets.API_OWNER and owners[0]["company"] is None
+    assert codes[init_secrets.API_OWNER]
+
+
+def test_rerun_on_an_existing_stack_adds_the_api_owner_and_keeps_other_accounts(tmp_path):
+    import json
+    init_secrets.main(tmp_path)
+    users_path = tmp_path / "admin" / "dashboard_users.json"
+    users = [u for u in json.loads(users_path.read_text()) if u["role"] != "api_owner"]
+    users_path.write_text(json.dumps(users))  # a stack that predates the API owner
+    before = {u["username"]: u["password"] for u in users}
+
+    init_secrets.main(tmp_path)
+
+    owners, codes = _owner_files(tmp_path)
+    assert len(owners) == 1 and codes[init_secrets.API_OWNER]
+    after = {u["username"]: u["password"] for u in json.loads(users_path.read_text())}
+    assert all(after[name] == pw for name, pw in before.items())
+
+
+def test_api_owner_added_without_setup_codes_file_gives_company_accounts_codes_too(tmp_path):
+    import json
+    init_secrets.main(tmp_path)
+    users = [u for u in json.loads((tmp_path / "admin" / "dashboard_users.json").read_text()) if u["role"] != "api_owner"]
+    (tmp_path / "admin" / "dashboard_users.json").write_text(json.dumps(users))  # predates the API owner
+    (tmp_path / "admin" / "dashboard_setup_codes.json").unlink()  # and its codes file is missing in every copy
+    (tmp_path / "client" / "dashboard_setup_codes.json").unlink()
+
+    init_secrets.main(tmp_path)
+
+    _, codes = _owner_files(tmp_path)
+    company_accounts = [u["username"] for u in users]
+    assert all(codes.get(name) for name in company_accounts)
+    assert codes[init_secrets.API_OWNER]
