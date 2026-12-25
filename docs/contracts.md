@@ -217,6 +217,7 @@ no session is 401. Times are unix seconds. Errors: {error}.
 | GET /learning; POST /learning/train | {status:"not_trained"/"training"/"ready", trained_at, data_hash, counts} |
 | GET /settings; PUT /settings/mode | {mode (alert, block, or null when none is published), all_approved}; {mode} -> same; block with unapproved rows is 409 |
 | PUT /settings/signals | {device_signals: bool, signals_retention_days: int 1..90} -> 200 {device_signals, signals_retention_days}; company admin with step-up, audited as settings.signals before it takes effect; out of range is 422 |
+| GET /insights?minutes=1440 (1..10080) | {window_minutes, operations:[{operation,refused}] (refused = block + revoke, ranked), latency:{count,p50_ms,p95_ms} (nulls without outcome latency), false_positives (events whose latest feedback verdict is false_positive), before_after:{before:{mode:"alert",refused,label}\|null, after:{mode:"block",refused,label}\|null}}. Any company user; company from the session only; stored events and feedback only |
 | GET /audit?before=&limit=50 | {items:[{ts,actor,action,target,detail}], next} |
 | GET /rate-limits/missing | {items:[operation]} (later) |
 
