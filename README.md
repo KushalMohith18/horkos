@@ -30,7 +30,7 @@ action, confirm an unpaid order or reuse a coupon.
 ## Prerequisites
 - Docker with Compose v2
 - Python 3.11 or newer on the host (for the test and traffic scripts)
-- Free host ports 8080 and 8081, or set the alternatives below
+- Free host ports 8080 and 8081 (and 8090 for the optional shop page), or set the alternatives below
 
 ## Run the stack
     docker compose up --build
@@ -59,11 +59,10 @@ A small web page for the Demo Shop, with one-click attack attempts. With the sta
 `--no-deps` leaves the running services as they are. Open
 https://127.0.0.1:8090 (set `HORKOS_SHOP_PORT` for another port; same local CA as the dashboard).
 
-- Demo Shop account names (prints names only; customers are `c1` and `c2`). Use a `c1` customer if you also run the attack
-  scripts: they use `c2`, and the wrong-code button locks the account it was used on for 10 minutes.
-  `.venv/Scripts/python -c "import json; print(*json.load(open('secrets/client/demo_users.json')), sep='\n')"`
 - Print every account with its password (test accounts; do not copy the output into logs or chat):
   `.venv/Scripts/python -c "import json; [print(k, v) for k, v in json.load(open('secrets/client/demo_users.json')).items()]"`
+  Customers are `c1` and `c2`. Use a `c1` customer if you also run the attack scripts: they use `c2`, and the wrong-code
+  button locks the account it was used on for 10 minutes.
 - The one-time code: the page shows a `tools/otp_code.py` command to run; it prints the code. With a non-default
   gateway port, set `HORKOS_GATEWAY_PORT` in that terminal too.
 - After the ID sweep Horkos ends the session, so later requests get 401. Sign out and sign in again.
@@ -132,7 +131,7 @@ fresh code.
 
 ## What each test does
 Run these with the stack from step 4 (block mode). Each command prints one JSON line. `"stopped": true` and
-`"harmful_effect": false` means the gateway refused (or, for the last test, flagged) the attempt for a fitting reason
+`"harmful_effect": false` mean the gateway refused (or, for the last test, flagged) the attempt for a fitting reason
 and the protected data did not change. The command exits 1 if the attack could not run, did harm or was not stopped.
 The attacker is the seeded customer `u-acme-c2`; before each step the script clears that user's lock and risk
 counters through the admin API (shown in Audit under Administrator actions).
@@ -219,7 +218,7 @@ To see the result, sign in to https://127.0.0.1:8081 as `acme-admin` (see Dashbo
   Side effects: the attacker's address stays changed until a reset.
 
 ## Measure
-After step 4. Trains the sequence model for `acme` (leave `globex` untrained: it is the model-off side), then
+Run this after step 4. It trains the sequence model for `acme` (leave `globex` untrained: it is the model-off side), then
 prints recall per attack type, model off and on, false-block rate and latency, and writes `traffic/results.json`:
 
     .venv/Scripts/python -m traffic.measure --compose-latency
