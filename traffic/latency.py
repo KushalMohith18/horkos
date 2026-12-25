@@ -14,6 +14,7 @@ import argparse
 import asyncio
 import json
 import math
+import ssl
 import sys
 import time
 from pathlib import Path
@@ -35,6 +36,11 @@ ME = Rule(operation="GET /me", method="GET", path="/me", public=False, roles=["c
 ME_RATE = 1.0    # requests per second for GET /me
 ME_N = 300       # requests for GET /me (a 300 s run)
 ME_RATE_MAX = 2.0  # 120 per minute: the default limit; above it the run would be refused
+
+
+def tls_context(ca_file: str) -> ssl.SSLContext:
+    """Verifies the server against the stack CA. Verification is never switched off."""
+    return ssl.create_default_context(cafile=ca_file)
 
 
 def percentile(values: list[float], p: float) -> float:
@@ -116,8 +122,11 @@ async def through_stack(args) -> int:
         return headers
 
     limits = httpx.Limits(max_connections=500, max_keepalive_connections=500)
-    async with httpx.AsyncClient(base_url=args.url, limits=limits, timeout=10.0) as gw, \
-            httpx.AsyncClient(base_url=args.direct_url, limits=limits, timeout=10.0) as direct:
+    async with httpx.AsyncClient(base_url=args.url, limits=limits, timeout=10.0,
+                                 verify=tls_context(args.ca_file)) as gw, \
+            httpx.AsyncClient(base_url=args.direct_url, limits=limits, timeout=10.0,
+                              verify=tls_context(args.ca_file),
+                              cert=(args.client_cert, args.client_key)) as direct:
         try:
             authorization = f"Bearer {await sign_in(gw, args)}"
         except (RuntimeError, OSError, ValueError, KeyError) as exc:   # no token, no protected run: fail, do not guess
@@ -205,6 +214,9 @@ def main(argv=None) -> int:
     parser.add_argument("--hmac-file", help="gateway HMAC secret file, required with --direct-url")
     parser.add_argument("--demo-users-file", help="seeded demo accounts (email: password), required with --direct-url")
     parser.add_argument("--test-key-file", help="test key for the OTP test route, required with --direct-url")
+    parser.add_argument("--ca-file", help="stack CA certificate to verify the HTTPS servers, required with --url")
+    parser.add_argument("--client-cert", help="gateway client certificate for demo API mTLS, required with --direct-url")
+    parser.add_argument("--client-key", help="gateway client key for demo API mTLS, required with --direct-url")
     parser.add_argument("--n", type=int, default=10000, help="requests per run (default 10000)")
     parser.add_argument("--rate", type=float, default=50.0, help="requests per second (default 50)")
     parser.add_argument("--me-n", type=int, default=ME_N, help=f"protected GET /me requests per run (default {ME_N})")
@@ -219,6 +231,10 @@ def main(argv=None) -> int:
         parser.error("--hmac-file must name the gateway HMAC secret file when --direct-url is given")
     if args.direct_url and not (args.demo_users_file and args.test_key_file):
         parser.error("--demo-users-file and --test-key-file are required when --direct-url is given")
+    if args.url and not (args.ca_file and Path(args.ca_file).is_file()):
+        parser.error("--ca-file must name the stack CA certificate when --url is given")
+    if args.direct_url and not (args.client_cert and args.client_key):
+        parser.error("--client-cert and --client-key are required when --direct-url is given")
     if args.n < 1 or args.rate <= 0:
         parser.error("--n must be at least 1 and --rate above 0")
     return asyncio.run(through_stack(args) if args.url else in_process(args))
