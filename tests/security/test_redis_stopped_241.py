@@ -30,9 +30,10 @@ def test_both_redis_nodes_are_stopped_and_restarted():
     assert _compose_services(fn, "start") == {"redis", "redis_replica"}
 
 
-def test_no_2xx_is_accepted_during_the_outage():
+def test_outage_answers_exactly_503():
     fn = _function("test_redis_stopped_refuses_logged_in_traffic")
     asserts = [n for n in ast.walk(fn) if isinstance(n, ast.Assert)]
     source = [ast.get_source_segment(LIVE.read_text(encoding="utf-8"), a) for a in asserts]
-    assert any("not 200 <= status < 300" in s for s in source), source
+    assert any("status == 503" in s for s in source), source
+    assert not any("not 200 <= status < 300" in s for s in source), source
     assert not any("== 200" in s or "in (200" in s for s in source), source

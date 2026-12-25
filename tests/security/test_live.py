@@ -220,7 +220,7 @@ async def test_redis_stopped_refuses_logged_in_traffic():
                                      headers={"Authorization": f"Bearer {token}"}) as c:
             for method, path, body in requests:
                 status = (await c.request(method, path, json=body)).status_code
-                assert not 200 <= status < 300, (path, status)
+                assert status == 503, (path, status)  # 401 or 500 would pass a "not 2xx" check
     finally:
         compose("start", "redis", "redis_replica")
 
