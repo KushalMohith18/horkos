@@ -33,9 +33,9 @@ Network note: the internal network uses 198.18.250.0/24 (outside Docker's defaul
 A small web page for the shop that is being protected, with one-click attack attempts. With the stack set up
 (steps 1 and 2 of the walk-through below), start it from the repository root:
 
-    docker compose -f docker-compose.yml -f docker-compose.shop.yml up -d shop
+    docker compose -f docker-compose.yml -f docker-compose.shop.yml up -d --no-deps shop
 
-If the stack was started with other override files, name them too, before the shop file. Open
+`--no-deps` leaves the running services as they are. Open
 https://127.0.0.1:8090 (set `HORKOS_SHOP_PORT` for another port; same local CA as the dashboard).
 
 - Demo account names (prints names only; customers are `c1` and `c2`):
