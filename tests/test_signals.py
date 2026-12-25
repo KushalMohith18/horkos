@@ -19,6 +19,7 @@ from common import config, keys
 from common.reasons import MESSAGES
 from demo_api.app import create_app as demo_app
 from common.rules import Rule
+from gateway import rebuild
 from gateway.app import create_app as gateway_app
 from gateway.context import Ctx, Upstream, Claims
 
@@ -265,6 +266,7 @@ async def test_slow_signals_check_never_blocks_the_request(redis, keypair, monke
     app = gateway_app(redis=redis, upstream=upstream, public_key=keypair[1], hmac_key=hmac_key)
     await set_consent(redis, "acme")
     await redis.hset(keys.settings("acme"), mapping={"mode": "block"})
+    await redis.set(rebuild.ready_key("acme"), await rebuild.run_id(redis))   # the durable-state rebuild marker (#32)
     data = json.dumps([ME.model_dump()])
     await redis.set(keys.rules("acme"), data)
     await redis.set(keys.routes(), data)

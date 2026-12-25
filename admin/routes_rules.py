@@ -18,7 +18,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from starlette.datastructures import UploadFile  # what request.form() returns
 
 from admin import drafting
-from admin.auth import User, refuse, require_step_up, require_user
+from admin.auth import User, refuse, require_company_user, require_step_up
 from admin.routes_timeline import SESSION_TTL
 from common import keys, seed
 from common.rules import COMPANY_FIELDS, Rule
@@ -350,7 +350,7 @@ async def on_startup(app) -> None:
 
 
 @router.get("/access-rules")
-async def list_rules(request: Request, user: User = Depends(require_user)):
+async def list_rules(request: Request, user: User = Depends(require_company_user)):
     with request.app.state.store.transaction(user.company) as c:
         return {"version": _version(c, user.company), "items": [_view(r) for r in _rows(c, user.company)]}
 

@@ -200,7 +200,8 @@ async def test_sessions_do_not_survive_a_restart_with_changed_users(make_app):
 
 
 # 8
-async def test_user_unblock_resets_the_revocation_count(app, redis):
+async def test_user_unblock_resets_the_revocation_count(app, redis, monkeypatch):
+    monkeypatch.setattr("admin.routes_timeline._lift", lambda *a: None)  # PostgreSQL part: test_unblock_lifted_at.py
     app.state.store.ingest([ev()], "1-0")
     await redis.set(keys.revocations("acme", "u-acme-c1"), "2")
     async with browser(app) as c:
@@ -271,7 +272,8 @@ async def test_events_and_audit_lists_show_only_own_company(app):
     assert targets == {"event:theirs", "user:globex-viewer"}
 
 
-async def test_revoke_and_unblock_take_effect_at_the_gateway(app, redis, client, publish, token):
+async def test_revoke_and_unblock_take_effect_at_the_gateway(app, redis, client, publish, token, monkeypatch):
+    monkeypatch.setattr("admin.routes_timeline._lift", lambda *a: None)  # PostgreSQL part: test_unblock_lifted_at.py
     await publish([Rule(operation="GET /me", method="GET", path="/me", roles=["customer"], sensitivity="normal",
                         approved=True)], company="acme", mode="alert")
     auth = {"Authorization": f"Bearer {token(sid=SID, jti=uuid.uuid4().hex)}"}

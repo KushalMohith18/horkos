@@ -3,7 +3,7 @@ import json
 
 from fastapi import APIRouter, Depends, HTTPException, Request
 
-from admin.auth import User, require_admin, require_user
+from admin.auth import User, require_admin, require_company_user
 from admin.routes_timeline import _change
 from admin.trainer import train
 from common import keys
@@ -20,7 +20,7 @@ def _summary(meta: dict | None) -> dict:
 
 
 @router.get("/learning")
-async def get_learning(request: Request, user: User = Depends(require_user)):
+async def get_learning(request: Request, user: User = Depends(require_company_user)):
     raw = await request.app.state.redis.get(keys.model(user.company))
     out = _summary(json.loads(raw)["meta"] if raw else None)
     return {**out, "status": "training"} if user.company in _training else out
