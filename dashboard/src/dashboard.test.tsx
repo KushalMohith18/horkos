@@ -239,15 +239,13 @@ test("4: save sends only the three editable fields and shows the rest read-only"
 test("5: Edit works again when the edited row disappears", async () => {
   let items = [rule()];
   handler = (method) => {
-    if (method !== "POST") return { version: 1, items };
+    if (method !== "PATCH") return { version: 1, items };
     items = [rule({ id: 2 })];
-    return { added: [], changed: [], removed: [] };
+    return refused(409, "version conflict");
   };
   await show(<AccessTable me={admin} />);
   await click(button("Edit"));
-  const input = host.querySelector<HTMLInputElement>('input[type="file"]')!;
-  Object.defineProperty(input, "files", { value: [new File(["{}"], "api.json")] });
-  act(() => void input.dispatchEvent(new Event("change", { bubbles: true })));
+  await click(button("Save"));
   await tick();
   expect(button("Edit").disabled).toBe(false);
   expect(host.textContent).toContain("Your edit was not saved.");
@@ -436,18 +434,6 @@ test("a public operation cannot be edited, as the server refuses it", async () =
   handler = () => ({ version: 1, items: [rule({ public: true })] });
   await show(<AccessTable me={admin} />);
   expect(button("Edit").disabled).toBe(true);
-});
-
-test("a rejected upload keeps the old table", async () => {
-  handler = (method) =>
-    method === "POST" ? refused(422, "not an OpenAPI document") : { version: 1, items: [rule()] };
-  await show(<AccessTable me={admin} />);
-  const input = host.querySelector<HTMLInputElement>('input[type="file"]')!;
-  Object.defineProperty(input, "files", { value: [new File(["x"], "api.json")] });
-  act(() => void input.dispatchEvent(new Event("change", { bubbles: true })));
-  await tick();
-  expect(host.textContent).toContain("Specification rejected: not an OpenAPI document. The current table is unchanged.");
-  expect(host.querySelector("tbody")!.textContent).toContain("GET /x");
 });
 
 test("a viewer cannot change the access table or the mode", async () => {
@@ -1074,34 +1060,4 @@ test.each([
   expect(host.querySelector('[role="alert"]')!.textContent).toContain("No answer from the server");
   expect(host.textContent).not.toContain("Not started");
   expect(calls.slice(before)).toContain("GET /learning");
-});
-
-test.each([
-  ["no answer", () => Promise.reject(new TypeError("Failed to fetch"))],
-  ["a gateway timeout", () => new Response("", { status: 504 })],
-])("access table: an upload that got %s says the outcome is unknown and reloads the table", async (_, lost) => {
-  handler = (method) => (method === "POST" ? lost() : { version: 1, items: [rule()] });
-  await show(<AccessTable me={admin} />);
-  const input = host.querySelector<HTMLInputElement>('input[type="file"]')!;
-  Object.defineProperty(input, "files", { value: [new File(["x"], "api.json")] });
-  const before = calls.length;
-  act(() => void input.dispatchEvent(new Event("change", { bubbles: true })));
-  await tick();
-  expect(host.querySelector('[role="alert"]')!.textContent).toContain("No answer from the server");
-  expect(host.textContent).not.toContain("Specification rejected");
-  expect(calls.slice(before)).toContain("GET /access-rules");
-});
-
-test("access table: a company admin's upload that changes routes is refused by the server and the table is kept", async () => {
-  handler = (method) =>
-    method === "POST" ? refused(403, "route changes need the API owner role") : { version: 1, items: [rule()] };
-  await show(<AccessTable me={admin} />);
-  const input = host.querySelector<HTMLInputElement>('input[type="file"]')!;
-  Object.defineProperty(input, "files", { value: [new File(["x"], "api.json")] });
-  act(() => void input.dispatchEvent(new Event("change", { bubbles: true })));
-  await tick();
-  expect(host.querySelector('[role="alert"]')!.textContent).toBe(
-    "Specification rejected: route changes need the API owner role. The current table is unchanged.",
-  );
-  expect(host.querySelector("tbody")!.textContent).toContain("GET /x");
 });

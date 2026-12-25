@@ -26,7 +26,8 @@ const USER_FIELDS = ['email', 'user_id', 'company'];
 const OWNER_FIELDS = ['type', 'id', 'owner', 'company'];
 
 // One field and the comma or line end after it: quoted with "" for a quote, or bare without any quote.
-const CSV_FIELD = /[ \t]*(?:"((?:[^"]|"")*)"|([^",]*))[ \t]*(,|$)/y;
+// The two forms start differently and share no whitespace run, so a bad line fails in linear time.
+const CSV_FIELD = /(?:[ \t]*"((?:[^"]|"")*)"[ \t]*|([^",]*))(,|$)/y;
 
 // Null for a stray or unclosed quote: the line cannot be split as written.
 function splitLine(line: string): string[] | null {

@@ -210,7 +210,7 @@ test("the API owner reaches the path IDs through App navigation and never reads 
   await act(async () => link.click());
   // jsdom changes the hash on a link click but does not announce it: a browser fires hashchange here.
   await act(async () => window.dispatchEvent(new HashChangeEvent("hashchange")));
-  await settle();
+  for (let i = 0; i < 20 && !host.querySelector("#path-ids-title"); i++) await settle();
   expect(host.querySelector("h1#publish-title")?.textContent).toBe("Specification");
   expect(host.querySelector("#path-ids-title")?.textContent).toBe("Path IDs");
   await chooseCompany("demo");
