@@ -21,6 +21,8 @@ from common.seed import COMPANIES, USERS
 TLS_SERVERS = ["gateway", "demo_api", "admin", "payment_fake", "redis", "postgres"]  # each serves TLS with its own certificate
 KEY_OWNER_UID = 10001  # uid the service containers run as (Dockerfiles: useradd --uid 10001)
 KEY_OWNER_UIDS = {"postgres": 70}  # postgres:17-alpine runs the server as this uid and must read its own key
+# The redis certificate is also served by the replica and the Sentinels, and clients verify the host name they dial
+REDIS_EXTRA_SANS = ["redis_replica", "sentinel1", "sentinel2", "sentinel3"]
 
 # file -> directories that receive it (least privilege)
 LAYOUT = {
@@ -128,7 +130,8 @@ def _tls(base: Path) -> None:
     _write(base / "payment_fake" / "ca_cert.pem", ca_pem)  # verifies the gateway webhook endpoint, no key
     _write(base / "record_writer" / "ca_cert.pem", ca_pem)  # verifies redis and postgres TLS, no key
     for svc in TLS_SERVERS:
-        sans = [x509.DNSName(svc), x509.DNSName("localhost"), x509.IPAddress(ipaddress.ip_address("127.0.0.1"))]
+        extra = REDIS_EXTRA_SANS if svc == "redis" else []
+        sans = [x509.DNSName(n) for n in [svc, *extra, "localhost"]] + [x509.IPAddress(ipaddress.ip_address("127.0.0.1"))]
         leaf(svc, svc, ExtendedKeyUsageOID.SERVER_AUTH, sans, "tls")
     leaf("gateway", "horkos-gateway-client", ExtendedKeyUsageOID.CLIENT_AUTH, None, "client")
     _own_keys(base)

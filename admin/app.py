@@ -11,7 +11,6 @@ from pathlib import Path
 from urllib.parse import urlsplit
 
 import psycopg
-import redis.asyncio as aioredis
 from fastapi import APIRouter, FastAPI, HTTPException, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
@@ -26,7 +25,7 @@ log = logging.getLogger("admin.auth")
 
 # Each optional router is mounted only when its module exists, so the service runs while parts are missing.
 ROUTERS = ["routes_timeline", "routes_rules", "routes_identifiers", "routes_settings", "routes_learning", "routes_reports",
-           "routes_shares"]
+           "routes_shares", "routes_accounts"]
 
 
 def _optional(name: str) -> bool:
@@ -53,7 +52,7 @@ def create_app(redis=None, dsn=None, users=None, writer_dsn=None) -> FastAPI:
             app.state.store.close()
 
     app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None, lifespan=lifespan)
-    app.state.redis = redis if redis is not None else aioredis.from_url(config.redis_url(), decode_responses=True, **config.redis_tls())
+    app.state.redis = redis if redis is not None else config.redis_client(decode_responses=True)
     app.state.store = Store(dsn, writer_dsn)
     app.state.users = auth.load_users(users)
     app.state.rules_lock = asyncio.Lock()  # one writer at a time for the rule rows, the mode gate and their publishing
