@@ -163,6 +163,15 @@ class Store:
         rows = self._rows(company, EVENTS.format(where=" AND d.event_id = %s"), (company, event_id))
         return rows[0] if rows else None
 
+    def claim_for_event(self, company: str, kind: str | None, reference: str | None):
+        """The company's claim row ({id, kind, state}) for an event's claim key, or None."""
+    # shortcut: the claim row is shared per (company, kind, reference), so an old event shows the current state, not the state of its own attempt; upgrade with a per-attempt claim id on the event
+        if not kind or not reference:
+            return None
+        rows = self._rows(company, "SELECT id, kind, state FROM claims WHERE company = %s AND kind = %s "
+                                  "AND reference = %s", (company, kind, reference))
+        return rows[0] if rows else None
+
     def events(self, company: str, decision: str | None, user: str | None, before: tuple[float, str] | None,
                limit: int) -> list[dict]:
         """One item per event, except denials of one kind by one user in one clock minute, which are one item with
