@@ -14,6 +14,27 @@ reach objects a user does not own or that abuse a business step.
                                         |
                                         +->  Horkos dashboard (what happened and why)
 
+## Test accounts and passwords (for judges)
+No password is stored in this repository. Each install generates its own into `secrets/client/` on first start, so you
+read them on your own machine. Do this after steps 1 to 3 of the walk-through below, from the repository root
+(Linux and macOS: `.venv/bin/python`). The output is for test accounts only; do not paste it into logs or messages.
+
+**Horkos dashboard** (https://127.0.0.1:8081). Username `acme-admin` (or `globex-admin` for the second company).
+The setup script has already set its password and authenticator, so print the password and the current 6-digit code:
+
+    .venv/Scripts/python -c "import time; from traffic import client as c; a=c._state()['acme-admin']; print('password:', a['password']); print('code:', c.totp(a['secret'], int(time.time())//30))"
+
+Type both into the sign-in page. No authenticator app is needed. A code lasts 30 seconds and works once: if it is
+refused, wait for the next 30 seconds and run the command again. Use the same command when the dashboard asks for a
+fresh code.
+
+**Demo Shop web page** (https://127.0.0.1:8090, optional, see below). Print every shop account with its password:
+
+    .venv/Scripts/python -c "import json; [print(k, v) for k, v in json.load(open('secrets/client/demo_users.json')).items()]"
+
+Sign in as `c1@acme.test`. The page then shows the command that prints its one-time code. The attack scripts use the
+`c2` customers, so leave those to the scripts.
+
 ## Problem statement
 A web application firewall checks the shape of a request. It does not know who owns a record or which step must
 come first, so a well-formed request can still read another user's order, guess a one-time code, call an admin
