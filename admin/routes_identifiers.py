@@ -11,7 +11,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, ConfigDict, Field
 
 from admin import drafting
-from admin.auth import User, require_user
+from admin.auth import User, require_company_user
 from admin.routes_rules import _bump, _prior_spec, id_names, publish, redraft, require_admin_step_up
 
 router = APIRouter()
@@ -26,7 +26,7 @@ class NameIn(BaseModel):
 
 
 @router.get("/identifiers")
-async def list_identifiers(request: Request, user: User = Depends(require_user)):
+async def list_identifiers(request: Request, user: User = Depends(require_company_user)):
     with request.app.state.store.transaction(user.company) as c:
         names = id_names(c, user.company)
         spec = _prior_spec(c, user.company)

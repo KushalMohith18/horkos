@@ -248,8 +248,10 @@ class Store:
         """The only way into the audit log. The database sets the time and chains the entry."""
         c.execute("SELECT append_audit(%s, %s, %s, %s, to_jsonb(%s::text))", (company, actor, action, target, detail))
 
-    def audit(self, company: str, actor: str, action: str, target: str, detail: str) -> None:
+    def audit(self, company: str | None, actor: str, action: str, target: str, detail: str) -> None:
         with self.transaction(company) as c:
+            if company is None:  # API owner entries have no company; the database accepts them only in this declared session
+                db.set_api_owner(c)
             self._append(c, company, actor, action, target, detail)
 
     def feedback(self, company: str, event_id: str, verdict: str, actor: str) -> None:

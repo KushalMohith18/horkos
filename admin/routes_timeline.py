@@ -13,7 +13,7 @@ from typing import Literal, Optional
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from pydantic import BaseModel, Field
 
-from admin.auth import User, require_admin, require_step_up, require_user
+from admin.auth import User, require_admin, require_company_user, require_step_up
 from common import db, keys
 from common.reasons import MESSAGES
 
@@ -123,7 +123,7 @@ def _cursor(before: Optional[str]) -> Optional[tuple[float, str]]:
 
 
 @router.get("/summary")
-async def summary(request: Request, minutes: int = Query(60, ge=1, le=1440), user: User = Depends(require_user)):
+async def summary(request: Request, minutes: int = Query(60, ge=1, le=1440), user: User = Depends(require_company_user)):
     store, redis = request.app.state.store, request.app.state.redis
     totals = dict.fromkeys(TOTALS, 0)
     for _, decision, n in _storage_503(store.counts, user.company, time.time() - minutes * 60, minutes * 60):
@@ -139,7 +139,7 @@ async def summary(request: Request, minutes: int = Query(60, ge=1, le=1440), use
 
 @router.get("/timeline")
 async def timeline(request: Request, minutes: int = Query(60, ge=1, le=1440),
-                   bucket: int = Query(10, ge=1, le=60), user: User = Depends(require_user)):
+                   bucket: int = Query(10, ge=1, le=60), user: User = Depends(require_company_user)):
     store = request.app.state.store
     now, size = time.time(), bucket * 60
     since = now - minutes * 60
@@ -160,13 +160,13 @@ async def list_events(request: Request,
                       user: Optional[str] = Query(None, max_length=64),
                       before: Optional[str] = Query(None, max_length=200),
                       limit: int = Query(50, ge=1, le=200),
-                      current: User = Depends(require_user)):
+                      current: User = Depends(require_company_user)):
     rows = _storage_503(request.app.state.store.events, current.company, decision, user, _cursor(before), limit)
     return {"items": rows, "next": f"{rows[-1]['ts']!r}:{rows[-1]['id']}" if len(rows) == limit else None}
 
 
 @router.get("/events/{event_id}")
-async def event_detail(event_id: str, request: Request, current: User = Depends(require_user)):
+async def event_detail(event_id: str, request: Request, current: User = Depends(require_company_user)):
     event = _storage_503(request.app.state.store.get_event, current.company, event_id)
     if event is None:
         raise HTTPException(404, "not found")
@@ -262,6 +262,6 @@ async def release_claim(claim_id: int, body: ReasonBody, request: Request, admin
 
 @router.get("/audit")
 async def audit_log(request: Request, before: Optional[int] = Query(None, ge=1, le=2**63 - 1), limit: int = Query(50, ge=1, le=200),
-                    user: User = Depends(require_user)):
+                    user: User = Depends(require_company_user)):
     rows = _storage_503(request.app.state.store.audit_list, user.company, before, limit)
     return {"items": rows, "next": rows[-1]["id"] if len(rows) == limit else None}

@@ -3,7 +3,7 @@ import json
 
 from fastapi import APIRouter, Depends, HTTPException, Request
 
-from admin.auth import User, require_user
+from admin.auth import User, require_company_user
 from common import keys
 from common.rules import Rule
 
@@ -13,7 +13,7 @@ router = APIRouter()
 
 
 @router.get("/rate-limits/missing")
-async def missing_limits(request: Request, user: User = Depends(require_user)):
+async def missing_limits(request: Request, user: User = Depends(require_company_user)):
     raw = await request.app.state.redis.get(keys.rules(user.company))
     if raw is None:
         raise HTTPException(503, "rules not published")  # missing data is never a default (contracts.md section 6)
