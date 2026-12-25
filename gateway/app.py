@@ -9,7 +9,6 @@ from contextlib import asynccontextmanager
 import httpx
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse, Response
-from redis.asyncio import Redis
 
 from common import config, keys, signing
 from common.events import Event, session_ref
@@ -68,8 +67,7 @@ def refuse(status: int, request_id: str) -> JSONResponse:
 def create_app(redis=None, upstream: httpx.AsyncClient | None = None,
                public_key: bytes | None = None, hmac_key: bytes | None = None) -> FastAPI:
     """Arguments are for tests; in containers everything comes from env and secret files."""
-    redis = redis or Redis.from_url(config.redis_url(), decode_responses=True,
-                                    socket_timeout=0.5, socket_connect_timeout=0.5, **config.redis_tls())
+    redis = redis or config.redis_client(decode_responses=True, socket_timeout=0.5, socket_connect_timeout=0.5)
     if upstream is None:  # mutual TLS: verify demo_api against the CA and present the gateway client certificate
         tls = config.env("HORKOS_SECRETS_DIR", "/run/horkos")
         ctx = ssl.create_default_context(cafile=f"{tls}/ca_cert.pem")

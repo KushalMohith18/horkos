@@ -39,10 +39,53 @@ services:
   redis:
     <<: *app
     image: redis:7-alpine
-    command: ["sh", "-c", 'exec redis-server --requirepass "$$(cat /run/horkos/redis_password)" --port 0 --tls-port 6379 --tls-cert-file /run/horkos/tls_cert.pem --tls-key-file /run/horkos/tls_key.pem --tls-ca-cert-file /run/horkos/ca_cert.pem --tls-auth-clients no --appendonly yes --appendfsync everysec --maxmemory-policy noeviction']
+    command: ["sh", "-c", 'exec redis-server --requirepass "$$(cat /run/horkos/redis_password)" --masterauth "$$(cat /run/horkos/redis_password)" --replica-announce-ip redis --port 0 --tls-port 6379 --tls-replication yes --tls-cert-file /run/horkos/tls_cert.pem --tls-key-file /run/horkos/tls_key.pem --tls-ca-cert-file /run/horkos/ca_cert.pem --tls-auth-clients no --appendonly yes --appendfsync everysec --maxmemory-policy noeviction']
     volumes: ["./secrets/redis:/run/horkos:ro", "redis_data:/data"]
     networks: [internal]
     depends_on: { init: { condition: service_completed_successfully } }
+
+  # Copies every write from the primary. Sentinel promotes it when the primary is lost.
+  redis_replica:
+    <<: *app
+    image: redis:7-alpine
+    command: ["sh", "-c", 'exec redis-server --requirepass "$$(cat /run/horkos/redis_password)" --masterauth "$$(cat /run/horkos/redis_password)" --replicaof redis 6379 --replica-announce-ip redis_replica --port 0 --tls-port 6379 --tls-replication yes --tls-cert-file /run/horkos/tls_cert.pem --tls-key-file /run/horkos/tls_key.pem --tls-ca-cert-file /run/horkos/ca_cert.pem --tls-auth-clients no --appendonly yes --appendfsync everysec --maxmemory-policy noeviction']
+    volumes: ["./secrets/redis:/run/horkos:ro", "redis_replica_data:/data"]
+    networks: [internal]
+    depends_on: { redis: { condition: service_started } }
+
+  # Three Sentinels (quorum 2) pick the primary. Clients ask them where the primary is; no fixed primary address.
+  sentinel1: &sentinel
+    <<: *app
+    image: redis:7-alpine
+    command: ["sh", "-c", 'cp /deploy/sentinel.conf /tmp/sentinel.conf && { echo "requirepass \"$$(cat /run/horkos/redis_password)\""; echo "sentinel sentinel-pass \"$$(cat /run/horkos/redis_password)\""; echo "sentinel auth-pass horkos-primary \"$$(cat /run/horkos/redis_password)\""; } >> /tmp/sentinel.conf && exec redis-sentinel /tmp/sentinel.conf']
+    volumes: ["./deploy/redis:/deploy:ro", "./secrets/redis:/run/horkos:ro"]
+    networks: [internal]
+    depends_on: { redis: { condition: service_started } }
+
+  sentinel2:
+    <<: *sentinel
+  sentinel3:
+    <<: *sentinel
+
+  # Two load balancer instances with the same config. Each publishes its own local port; a virtual address in front is needed for one entry point.
+  lb_a:
+    <<: *app
+    image: nginx:1.27-alpine
+    command: ["nginx", "-g", "daemon off;", "-c", "/deploy/nginx.conf"]
+    # Only the TLS files: the load balancer holds no HMAC, Redis, PostgreSQL or client keys.
+    volumes: ["./deploy/lb:/deploy:ro", "./secrets/gateway/tls_cert.pem:/run/horkos/tls_cert.pem:ro", "./secrets/gateway/tls_key.pem:/run/horkos/tls_key.pem:ro", "./secrets/gateway/ca_cert.pem:/run/horkos/ca_cert.pem:ro"]
+    ports: ["127.0.0.1:${HORKOS_GATEWAY_PORT:-8080}:8443"]
+    networks: [internal, edge]
+    depends_on: [gateway]
+
+  lb_b:
+    <<: *app
+    image: nginx:1.27-alpine
+    command: ["nginx", "-g", "daemon off;", "-c", "/deploy/nginx.conf"]
+    volumes: ["./deploy/lb:/deploy:ro", "./secrets/gateway/tls_cert.pem:/run/horkos/tls_cert.pem:ro", "./secrets/gateway/tls_key.pem:/run/horkos/tls_key.pem:ro", "./secrets/gateway/ca_cert.pem:/run/horkos/ca_cert.pem:ro"]
+    ports: ["127.0.0.1:${HORKOS_GATEWAY_PORT_B:-8082}:8443"]
+    networks: [internal, edge]
+    depends_on: [gateway]
 
   demo_api:
     <<: *app
@@ -63,21 +106,21 @@ services:
   gateway:
     <<: *app
     build: { context: ., dockerfile: gateway/Dockerfile }
-    environment: { UPSTREAM_URL: "https://demo_api:8000", REDIS_HOST: redis, HORKOS_CHECK_TIMEOUT_MS: "50" }
+    deploy: { replicas: 2 }
+    environment: { UPSTREAM_URL: "https://demo_api:8000", REDIS_SENTINELS: "sentinel1:26379,sentinel2:26379,sentinel3:26379", HORKOS_CHECK_TIMEOUT_MS: "50", HORKOS_TRUSTED_PROXY_HOPS: "1" }
     volumes: ["./secrets/gateway:/run/horkos:ro"]
-    ports: ["127.0.0.1:${HORKOS_GATEWAY_PORT:-8080}:8000"]
-    networks: [internal, edge]
-    depends_on: [redis, demo_api]
+    networks: [internal]
+    depends_on: [sentinel1, sentinel2, sentinel3, demo_api]
 
   admin:
     <<: *app
     build: { context: ., dockerfile: admin/Dockerfile }
-    environment: { REDIS_HOST: redis }
+    environment: { REDIS_SENTINELS: "sentinel1:26379,sentinel2:26379,sentinel3:26379" }
     volumes: ["./secrets/admin:/run/horkos:ro"]
     ports: ["127.0.0.1:${HORKOS_DASHBOARD_PORT:-8081}:8000"]
     networks: [internal, edge]
     depends_on:
-      redis: { condition: service_started }
+      sentinel1: { condition: service_started }
       migrate: { condition: service_completed_successfully }
 
   # Two copies: the one holding the PostgreSQL advisory lock writes; the other waits and takes over when it stops.
@@ -85,11 +128,11 @@ services:
     <<: *app
     build: { context: ., dockerfile: writer/Dockerfile }
     deploy: { replicas: 2 }
-    environment: { REDIS_HOST: redis }
+    environment: { REDIS_SENTINELS: "sentinel1:26379,sentinel2:26379,sentinel3:26379" }
     volumes: ["./secrets/record_writer:/run/horkos:ro", "writer_data:/data"]
     networks: [internal]
     depends_on:
-      redis: { condition: service_started }
+      sentinel1: { condition: service_started }
       migrate: { condition: service_completed_successfully }
 
 networks:
@@ -99,4 +142,5 @@ networks:
 volumes:
   postgres_data: {}
   redis_data: {}
+  redis_replica_data: {}
   writer_data: {}
