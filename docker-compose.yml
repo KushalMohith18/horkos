@@ -187,12 +187,14 @@ services:
     deploy: { replicas: 2 }
     environment: { REDIS_SENTINELS: "sentinel1:26379,sentinel2:26379,sentinel3:26379", PGHOST: "postgres,postgres_standby" }
     volumes: ["./secrets/record_writer:/run/horkos:ro", "writer_data:/data"]
-    networks: [internal]
+    # alerts is the only non-internal network, and only record_writer joins it, so the alert webhook can leave the stack.
+    networks: [internal, alerts]
     depends_on:
       sentinel1: { condition: service_started }
       migrate: { condition: service_completed_successfully }
 
 networks:
+  alerts: {}
   # ip_range keeps Docker's dynamic addresses out of the upper half, so the pinned edge address (.10) cannot be taken first.
   # Coordinator and PostgreSQL peer traffic only: etcd is reachable from the two PostgreSQL nodes alone.
   pgcluster: { internal: true }

@@ -14,6 +14,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from pydantic import BaseModel, Field
 
 from admin.auth import User, require_admin, require_company_user, require_step_up
+from admin.severity import severity
 from common import db, keys
 from common.reasons import MESSAGES
 
@@ -162,7 +163,8 @@ async def list_events(request: Request,
                       limit: int = Query(50, ge=1, le=200),
                       current: User = Depends(require_company_user)):
     rows = _storage_503(request.app.state.store.events, current.company, decision, user, _cursor(before), limit)
-    return {"items": rows, "next": f"{rows[-1]['ts']!r}:{rows[-1]['id']}" if len(rows) == limit else None}
+    items = [{**row, "severity": severity(row["decision"], row["reasons"])} for row in rows]
+    return {"items": items, "next": f"{rows[-1]['ts']!r}:{rows[-1]['id']}" if len(rows) == limit else None}
 
 
 @router.get("/events/{event_id}")
@@ -177,6 +179,7 @@ async def event_detail(event_id: str, request: Request, current: User = Depends(
                          snapshot.get("claim_reference"))
     return {
         **event,
+        "severity": severity(event["decision"], event["reasons"]),
         "claim": claim,
         "messages": [MESSAGE_BY_CODE[code] for code in event["reasons"] if code in MESSAGE_BY_CODE],
         "action": ACTIONS.get(event["decision"], ""),
