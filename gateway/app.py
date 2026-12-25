@@ -27,6 +27,7 @@ FORWARD_HEADERS = ("authorization", "content-type", "accept", "x-test-key",
                    signing.PAY_TS_HEADER, signing.PAY_SIG_HEADER)
 MAX_BACKLOG = 10_000
 REDIS_WARM_CONNECTIONS = 4
+BACKLOG = "event_backlog"      # ctx.state key
 # Idle seconds an API connection is kept: at low traffic an expired one costs a new mutual TLS handshake (#205).
 # shortcut: fixed value, make it a setting if a protected API closes idle connections sooner than this.
 UPSTREAM_KEEPALIVE_S = 60
@@ -132,7 +133,8 @@ def create_app(redis=None, upstream: httpx.AsyncClient | None = None,
                     identity.record_user(p, ctx.claims)
                 p.hgetall(keys.settings(ctx.company))
                 p.get(keys.rules(ctx.company))
-                *_, saved, raw_rules = await p.execute()
+                p.xlen(keys.EVENTS)         # for emit(), which then needs no round trip of its own (#205)
+                *_, saved, raw_rules, ctx.state[BACKLOG] = await p.execute()
             if saved.get("mode") not in ("alert", "block"):
                 log.error("mode missing or invalid for company %s", ctx.company)
                 return anonymous_login              # never fall back to alert
@@ -168,10 +170,12 @@ def create_app(redis=None, upstream: httpx.AsyncClient | None = None,
 
     warned = False
 
-    async def emit(e: Event) -> bool:
+    async def emit(e: Event, backlog: int | None = None) -> bool:
+        """backlog: the stream length read earlier in this request. A few ms old, the limit is a soft cap."""
         nonlocal warned
         try:
-            backlog = await redis.xlen(keys.EVENTS)
+            if backlog is None:
+                backlog = await redis.xlen(keys.EVENTS)
             # Early warning once per crossing, before the limit refuses sensitive requests.
             if backlog >= MAX_BACKLOG * 0.8 and not warned:
                 log.warning("event backlog %d reached the warning level of the limit %d", backlog, MAX_BACKLOG)
@@ -205,7 +209,8 @@ def create_app(redis=None, upstream: httpx.AsyncClient | None = None,
         async def deny(result: Result, ran=()):
             pipeline.apply(ctx, result)
             await pipeline.run_after(ctx, list(ran), Upstream("not_forwarded"), timeout)
-            await emit(event(ctx, status=result.status, latency_ms=(time.perf_counter() - started) * 1000))
+            await emit(event(ctx, status=result.status, latency_ms=(time.perf_counter() - started) * 1000),
+                       ctx.state.get(BACKLOG))
             return refuse(result.status, request_id)
 
         try:
@@ -246,7 +251,7 @@ def create_app(redis=None, upstream: httpx.AsyncClient | None = None,
             return await deny(blocked, ran)
 
         decision = event(ctx)
-        if not await emit(decision) and not pipeline.is_safe_public_read(ctx):
+        if not await emit(decision, ctx.state.get(BACKLOG)) and not pipeline.is_safe_public_read(ctx):
             return await deny(Result.block(Reason.CHECK_FAILED, 503, always=True), ran)
 
         out = {k: headers[k] for k in FORWARD_HEADERS if k in headers}
@@ -280,7 +285,7 @@ def create_app(redis=None, upstream: httpx.AsyncClient | None = None,
             reply = Response(response.content, status, media_type=response.headers.get("content-type"),
                              headers={"x-request-id": request_id})
         # Written after the response is sent: the client does not wait for it (#205). The decision is already stored.
-        reply.background = BackgroundTask(emit, outcome)
+        reply.background = BackgroundTask(emit, outcome, ctx.state.get(BACKLOG))
         return reply
 
     return app
