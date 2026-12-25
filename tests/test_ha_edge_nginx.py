@@ -46,6 +46,15 @@ def test_edge_address_is_inside_pinned_internal_subnet():
     assert ipaddress.ip_address(edge_ip()) in ipaddress.ip_network(subnet)
 
 
+def test_edge_address_is_outside_dynamic_pool():
+    # Without ip_range Docker can hand the edge's address to another container first.
+    ipam = COMPOSE["networks"]["internal"]["ipam"]["config"][0]
+    assert "ip_range" in ipam, "internal network must reserve the edge address with ip_range"
+    pool = ipaddress.ip_network(ipam["ip_range"])
+    assert pool.subnet_of(ipaddress.ip_network(ipam["subnet"]))
+    assert ipaddress.ip_address(edge_ip()) not in pool
+
+
 def test_hop_count_stays_one():
     env = SERVICES["gateway"]["environment"]
     assert env["HORKOS_TRUSTED_PROXY_HOPS"] == "1"

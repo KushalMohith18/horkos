@@ -146,7 +146,8 @@ services:
       migrate: { condition: service_completed_successfully }
 
 networks:
-  internal: { internal: true, ipam: { config: [{ subnet: 172.31.250.0/24 }] } }
+  # ip_range keeps Docker's dynamic addresses out of the upper half, so the pinned edge address (.10) cannot be taken first.
+  internal: { internal: true, ipam: { config: [{ subnet: 172.31.250.0/24, ip_range: 172.31.250.128/25 }] } }
   edge: {}
 
 volumes:
