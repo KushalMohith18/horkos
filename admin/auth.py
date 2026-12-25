@@ -76,7 +76,7 @@ async def new_hash(password: str) -> str:
 
 def profile(store, users: dict[str, dict], username: str) -> Optional[dict]:
     """Company and role of an account: the database once it owns the account, else the secret file. None if disabled."""
-    row = accounts.get(store, username)
+    row = accounts.read(store, users, username)
     if row["role"] is not None:
         return None if row["disabled"] else {"company": row["company"], "role": row["role"], "setup": row["setup_hash"]}
     return users.get(username)
@@ -85,7 +85,7 @@ def profile(store, users: dict[str, dict], username: str) -> Optional[dict]:
 async def check_password(users: dict[str, dict], store, username: str, password: str) -> Optional[dict]:
     """A password set by the user or a reset replaces the seeded one."""
     user = users.get(username)
-    stored = accounts.get(store, username)["password_hash"] or (user["hash"] if user else _DUMMY_HASH)
+    stored = accounts.read(store, users, username)["password_hash"] or (user["hash"] if user else _DUMMY_HASH)
     ok = await asyncio.get_running_loop().run_in_executor(_hashing, _verify, stored, password)
     return profile(store, users, username) if ok else None
 
@@ -121,16 +121,17 @@ async def delete_session(redis, token: str) -> None:
     await redis.delete(_key(token))
 
 
-def bump_session_version(store, username: str) -> None:
+def bump_session_version(store, users: dict[str, dict], username: str) -> None:
     """Voids every session of the account at its next request (password change, lost device)."""
-    accounts.bump_version(store, username)
+    with store.account_transaction(accounts.scope(store, users, username)):
+        accounts.bump_version(store, username)
 
 
 def _current(request: Request, record: dict) -> bool:
     """The account still exists with the same company and role, and nothing voided it since."""
     user = profile(request.app.state.store, request.app.state.users, record["username"])
     return bool(user) and (user["company"], user["role"]) == (record["company"], record["role"]) \
-        and accounts.get(request.app.state.store, record["username"])["version"] == record["acct_version"]
+        and accounts.read(request.app.state.store, request.app.state.users, record["username"])["version"] == record["acct_version"]
 
 
 async def _update_session(redis, token: str, **fields) -> Optional[dict]:

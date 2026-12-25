@@ -6,6 +6,9 @@
 -- protects against a bug or a mis-bound session in a service, not against a compromised service.
 -- The gateway holds every company's gateway login and the admin service every admin login, so the same applies to them:
 -- the per-company logins stop a switch inside one session (for example SQL injection), not a compromised process.
+-- Limit (accounts and admin_users, #238): row-level security keeps a company admin login to its own accounts, and only
+-- the API owner login sees or changes API owner accounts. A login can still change its own company's credentials, MFA
+-- and sessions. company_for_username() and account_company() return the company of any username to any admin login.
 -- Re-runnable: IF NOT EXISTS, OR REPLACE and DROP ... IF EXISTS everywhere.
 -- One transaction: a failure part-way leaves no tables, not a partial schema.
 BEGIN;
@@ -511,6 +514,26 @@ GRANT SELECT ON accounts TO horkos_admin;
 GRANT INSERT ON accounts TO horkos_admin;
 GRANT UPDATE (password_hash, setup_hash, must_change, mfa, version) ON accounts TO horkos_admin;
 GRANT UPDATE (company, role, disabled) ON accounts TO horkos_admin;
+-- #238: a company login sees and writes only its own accounts; the API owner login sees all of them (D6).
+ALTER TABLE accounts ENABLE ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS company_isolation ON accounts;
+CREATE POLICY company_isolation ON accounts
+  USING (company = horkos_login_company() OR horkos_login_api_owner())
+  WITH CHECK (company = horkos_login_company() OR horkos_login_api_owner());
+-- The company of an account before its login is chosen (sign-in). Returns only the company name.
+CREATE OR REPLACE FUNCTION account_company(p_username text) RETURNS text
+LANGUAGE sql STABLE SECURITY DEFINER SET search_path = public, pg_temp AS $$
+  SELECT company FROM accounts WHERE username = p_username
+$$;
+REVOKE ALL ON FUNCTION account_company(text) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION account_company(text) TO horkos_admin;
+-- True for an API owner account, so a sign-in name can get the API owner login only when it is one (migration 0008).
+CREATE OR REPLACE FUNCTION account_is_owner(p_username text) RETURNS boolean
+LANGUAGE sql STABLE SECURITY DEFINER SET search_path = public, pg_temp AS $$
+  SELECT coalesce((SELECT role = 'api_owner' FROM accounts WHERE username = p_username), false)
+$$;
+REVOKE ALL ON FUNCTION account_is_owner(text) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION account_is_owner(text) TO horkos_admin;
 GRANT SELECT ON feedback TO horkos_admin;
 GRANT INSERT ON feedback TO horkos_admin;
 GRANT USAGE ON SEQUENCE feedback_id_seq TO horkos_admin;

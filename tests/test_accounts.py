@@ -268,3 +268,17 @@ async def test_rate_limit_on_a_dashboard_created_account_is_audited_in_its_compa
 
     items = (await admin.get(P + "/audit?limit=50")).json()["items"]
     assert [i for i in items if i["action"] == "auth.rate_limited" and i["target"] == "user:rl-viewer"], items
+
+
+async def test_promoting_a_company_account_to_api_owner_is_stored_and_audited(app, clock):
+    # Ticket #238: a company login cannot write a row without a company, so the promotion runs on the API owner login.
+    owner, secret, csrf = await open_session(app, clock, "ops-owner")
+    await fresh(owner, secret, clock, csrf)
+
+    r = await owner.patch(ACCOUNTS + "/acme-viewer", json={"role": "api_owner"}, headers=_csrf(csrf))
+    assert r.status_code == 200, r.text
+    assert r.json() == {"username": "acme-viewer", "company": None, "role": "api_owner"}
+    assert pg.query("SELECT company, role FROM accounts WHERE username = 'acme-viewer'") == [(None, "api_owner")]
+    entries = pg.query("SELECT company, detail::text FROM audit_log WHERE target = 'user:acme-viewer' "
+                       "AND action = 'account.role_changed'")
+    assert len(entries) == 1 and entries[0][0] is None and "api_owner" in entries[0][1], entries
