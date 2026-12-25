@@ -21,7 +21,7 @@ import httpx
 from common import keys
 from common.events import Event
 from common.reasons import Reason
-from gateway.app import create_app
+from gateway.app import MAX_BACKLOG, create_app
 from gateway.checks import hygiene
 
 log = logging.getLogger("horkos.integrations")
@@ -31,8 +31,34 @@ class Gate:
     def __init__(self, app, *, redis, public_key: bytes, hmac_key: bytes):
         self.app = app
         self.redis = redis
-        upstream = httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://horkos-app")
+        upstream = httpx.AsyncClient(transport=httpx.ASGITransport(app=self._guard(app)), base_url="http://horkos-app")
         self.gateway = create_app(redis=redis, upstream=upstream, public_key=public_key, hmac_key=hmac_key)
+
+    @staticmethod
+    def _guard(app):
+        # An app raise becomes the upstream 500 with no detail. Starlette may already have sent its own complete 500;
+        # a half-sent response cannot be fixed, so the raise goes on and the gateway call fails closed (503).
+        async def guarded(scope, receive, send):
+            state = {"started": False, "complete": False}
+
+            async def tracked(message):
+                if message["type"] == "http.response.start":
+                    state["started"] = True
+                elif not message.get("more_body", False):
+                    state["complete"] = True
+                await send(message)
+
+            try:
+                await app(scope, receive, tracked)
+            except Exception as exc:
+                log.error("app raised: %s", type(exc).__name__)
+                if state["complete"]:
+                    return
+                if state["started"]:
+                    raise
+                await tracked({"type": "http.response.start", "status": 500, "headers": []})
+                await tracked({"type": "http.response.body", "body": b""})
+        return guarded
 
     async def __call__(self, scope, receive, send):
         if scope["type"] == "lifespan":
@@ -64,7 +90,7 @@ class Gate:
         headers = {k.decode("latin-1").lower(): v.decode("latin-1") for k, v in scope["headers"]}
         headers.pop("host", None)
         headers.pop("content-length", None)
-        url = quote(scope["path"], safe="/")        # the decoded path is what the app routes on: the gateway must judge the same one
+        url = quote(scope["path"], safe="/:@!$&'()*+,;=-._~")        # the decoded path is what the app routes on: the gateway must judge the same one
         if scope.get("query_string"):
             url += "?" + scope["query_string"].decode("latin-1")
         client = tuple(scope["client"]) if scope.get("client") else ("127.0.0.1", 0)
@@ -73,7 +99,8 @@ class Gate:
             async with httpx.AsyncClient(transport=httpx.ASGITransport(app=self.gateway, client=client),
                                          base_url="http://horkos-gateway") as gw:
                 verdict = await gw.request(scope["method"], url, content=body, headers=headers)
-        except Exception:                           # gateway unavailable, broken or app failed: fail closed, no details
+        except Exception as exc:                    # gateway unavailable, broken or app failed: fail closed, no details
+            log.error("gateway call failed: %s", type(exc).__name__)   # an app raise is not sent as a truncated 200
             return await self._refuse(send, 503, Reason.CHECK_FAILED, "unavailable")
 
         keep = [(k.encode(), v.encode()) for k, v in verdict.headers.items()
@@ -87,7 +114,8 @@ class Gate:
         event = Event(request_id=request_id, operation="UNKNOWN", status=status, decision="block",
                       reasons=[reason.value], mode="block")
         try:
-            await self.redis.xadd(keys.EVENTS, {"e": event.model_dump_json()})
+            if await self.redis.xlen(keys.EVENTS) < MAX_BACKLOG:   # same cap as the gateway: refusals cannot grow the stream unbounded
+                await self.redis.xadd(keys.EVENTS, {"e": event.model_dump_json()})
         except Exception as exc:                    # the refusal still goes out; the event is lost
             log.error("refusal event not stored: %s", type(exc).__name__)
         body = json.dumps({"error": error, "request_id": request_id}).encode()

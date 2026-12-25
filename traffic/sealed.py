@@ -25,7 +25,7 @@ end
 return 0
 """
 # The password is read inside the container, so it is never on the host or in a process list there.
-REDIS_CLI = 'REDISCLI_AUTH="$(cat /run/horkos/redis_password)" exec redis-cli -e EVAL "$0" 0 "$@"'
+REDIS_CLI = 'REDISCLI_AUTH="$(cat /run/horkos/redis_password)" exec redis-cli --tls --cacert /run/horkos/ca_cert.pem -p 6379 -e EVAL "$0" 0 "$@"'
 
 
 def clear(patterns) -> None:

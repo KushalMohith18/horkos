@@ -1,4 +1,5 @@
 """Checkout, payment through the fake provider, the payment webhook and order confirmation."""
+import ssl
 from typing import Literal
 
 import httpx
@@ -9,6 +10,11 @@ from common import config
 from demo_api.state import current_user, new_id, owned
 
 SIMULATE = Literal["wrong_amount", "wrong_order", "repeat", "bad_signature"]
+
+
+def _payment_verify(transport):
+    # Trusts only the local CA, so payment_fake's certificate must chain to it. Tests pass a transport and need no CA file.
+    return True if transport is not None else ssl.create_default_context(cafile=config.ca_file())
 
 public = APIRouter(tags=["payments"])
 router = APIRouter(tags=["payments"], dependencies=[Depends(current_user)])
@@ -82,8 +88,9 @@ async def pay(payment_id: str, body: PayRequest, request: Request, user: dict = 
         charge["simulate"] = body.simulate
     api_key = config.secret("payment_api_key").decode()
     try:
-        async with httpx.AsyncClient(base_url=config.env("PAYMENT_URL", "http://payment_fake:8000"), timeout=10,
-                                     transport=request.app.state.payment_transport) as client:
+        async with httpx.AsyncClient(base_url=config.env("PAYMENT_URL", "https://payment_fake:8000"), timeout=10,
+                                     transport=request.app.state.payment_transport,
+                                     verify=_payment_verify(request.app.state.payment_transport)) as client:
             resp = await client.post("/charges", json=charge, headers={"X-Api-Key": api_key})
         statuses = [int(s) for s in resp.json()["webhook_statuses"]] if resp.status_code == 200 else None
     except (httpx.HTTPError, ValueError, KeyError, TypeError):

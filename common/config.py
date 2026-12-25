@@ -20,6 +20,16 @@ def secret(name: str) -> bytes:
     return value
 
 
+def ca_file() -> str:
+    """Local CA that signs every internal TLS certificate. Each service has its own copy in its secrets directory."""
+    return f"{env('HORKOS_SECRETS_DIR', '/run/horkos')}/ca_cert.pem"
+
+
 def redis_url() -> str:
     password = quote(secret("redis_password").decode(), safe="")
-    return f"redis://:{password}@{env('REDIS_HOST', 'redis')}:{env('REDIS_PORT', '6379')}/0"
+    return f"rediss://:{password}@{env('REDIS_HOST', 'redis')}:{env('REDIS_PORT', '6379')}/0"
+
+
+def redis_tls() -> dict:
+    """Pass with redis_url(): the server certificate must chain to the local CA."""
+    return {"ssl_ca_certs": ca_file(), "ssl_cert_reqs": "required"}
