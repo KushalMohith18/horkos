@@ -4,13 +4,23 @@ API gateway that detects and blocks business-logic abuse and BOLA/IDOR. It sits 
 the access rules drafted from the API specification (a person approves them), and flags or blocks requests that
 reach objects a user does not own or that abuse a business step.
 
+## Horkos and the Demo Shop: two different things
+| Name | What it is | Where | Who signs in |
+|---|---|---|---|
+| **Horkos** | **The product**: the security gateway, admin service and dashboard | Gateway https://127.0.0.1:8080, dashboard https://127.0.0.1:8081 | Security staff, on the dashboard (`acme-admin`, `acme-viewer`, `globex-admin`, `globex-viewer`) |
+| **Demo Shop** | A sample online shop that is only the **target being protected**. It is not part of the product | Its API (`demo_api/`) is reachable only through the gateway; its optional web page is https://127.0.0.1:8090 | Shop customers (such as `c1@acme.test`), on the shop page |
+
+    customer or attacker  ->  Horkos gateway (checks, allows or refuses)  ->  Demo Shop API
+                                        |
+                                        +->  Horkos dashboard (what happened and why)
+
 ## Problem statement
 A web application firewall checks the shape of a request. It does not know who owns a record or which step must
 come first, so a well-formed request can still read another user's order, guess a one-time code, call an admin
 action, confirm an unpaid order or reuse a coupon.
 
 ## Technologies
-- Gateway, admin API, record writer, demo shop/bank API: Python, FastAPI, httpx, PyJWT (RS256), argon2
+- Gateway, admin API, record writer (Horkos) and the Demo Shop API: Python, FastAPI, httpx, PyJWT (RS256), argon2
 - Live state: Redis 7 with a replica and three Sentinels
 - Durable state: PostgreSQL 17 under Patroni with a standby and a three-member etcd cluster, row-level security
 - Entry and load balancing: nginx, TLS from a local CA, mutual TLS from gateway to the protected API
@@ -39,8 +49,8 @@ Network note: the internal network uses 198.18.250.0/24 (outside Docker's defaul
     .venv/Scripts/python -m pip install -r requirements-dev.txt    # .venv/bin/python on Linux and macOS
     .venv/Scripts/python -m pytest -q
 
-## Demo shop page
-A small web page for the shop that is being protected, with one-click attack attempts. With the stack set up
+## Demo Shop web page (the protected sample app)
+A small web page for the Demo Shop, with one-click attack attempts. With the stack set up
 (steps 1 and 2 of the walk-through below), start it from the repository root:
 
     docker compose run --rm --build init    # writes the shop's own certificate to secrets/shop, keeps existing secrets
@@ -49,19 +59,21 @@ A small web page for the shop that is being protected, with one-click attack att
 `--no-deps` leaves the running services as they are. Open
 https://127.0.0.1:8090 (set `HORKOS_SHOP_PORT` for another port; same local CA as the dashboard).
 
-- Demo account names (prints names only; customers are `c1` and `c2`):
+- Demo Shop account names (prints names only; customers are `c1` and `c2`). Use a `c1` customer if you also run the attack
+  scripts: they use `c2`, and the wrong-code button locks the account it was used on for 10 minutes.
   `.venv/Scripts/python -c "import json; print(*json.load(open('secrets/client/demo_users.json')), sep='\n')"`
 - Each account's password is in `secrets/client/demo_users.json`. Do not copy it into logs or chat.
 - The one-time code: the page shows a `tools/otp_code.py` command to run; it prints the code. With a non-default
   gateway port, set `HORKOS_GATEWAY_PORT` in that terminal too.
-- Attempts appear on the dashboard under the signed-in company. In alert mode (the default after setup) most are
+- After the ID sweep Horkos ends the session, so later requests get 401. Sign out and sign in again.
+- Attempts appear on the Horkos dashboard under the signed-in company. In alert mode (the default after setup) most are
   recorded and passed on to the shop; run `traffic/setup.py --mode block` to see the gateway refuse them.
   Coupon and one-time code limits refuse in both modes.
 - The gateway sees one client address for everyone using this page (the shop container), so per-address login and
   code limits are shared between them. The browser name is not passed on, so the optional device signal
   (off by default) sees these sign-ins as a different device.
 
-## Demo walk-through
+## Walk-through: Horkos protecting the Demo Shop
 Run these from the repository root, in this order. On Linux and macOS use `.venv/bin/python`.
 
 1. Start the stack for data generation. The override raises OTP and rate limits so many logins can run
@@ -73,7 +85,10 @@ Run these from the repository root, in this order. On Linux and macOS use `.venv
 
        .venv/Scripts/python traffic/setup.py
 
-3. Run normal customer, owner and admin traffic (default 2000 sessions, fixed seed):
+   If it stops with a connection error right after `up`, the services are still starting: wait a minute and run it again.
+
+3. Run normal customer, owner and admin traffic (default 2000 sessions, fixed seed). The script paces sign-ins, so this
+   takes about 40 minutes; `--sessions 200` is enough for a quick look at the dashboard:
 
        .venv/Scripts/python traffic/normal.py --sessions 2000 --seed 1
 
@@ -197,7 +212,7 @@ prints recall per attack type, model off and on, false-block rate and latency, a
 
     .venv/Scripts/python -m traffic.measure --compose-latency
 
-`--compose-latency` measures latency in a one-off container on the internal network, so the demo API is not published.
+`--compose-latency` measures latency in a one-off container on the internal network, so the Demo Shop API is not published.
 Without it latency is measured in process and never passes; `results.json` records which. The run also fails unless
 both companies are in block mode and the gateway judged at least 2000 normal sessions (dashboard sessions do not count; the default run is 2100). It exits 1 if any target is missed.
 The measure override stays in effect until the stack is restarted from `docker-compose.yml` alone (see step 4).
@@ -216,6 +231,10 @@ from one address. It needs `docker compose` on the same project. Never use it on
 Deletes Redis data and the dashboard database (needs `--yes`). Then start again at step 1.
 
     .venv/Scripts/python traffic/reset.py --yes
+
+To stop everything, including the Demo Shop page if you started it (data is kept):
+
+    docker compose -f docker-compose.yml -f docker-compose.shop.yml down
 
 ## Features
 - Access rules drafted from the API specification, with approval before enforcement
@@ -240,36 +259,48 @@ An online shop or bank has a working API but nobody to write abuse rules. It pla
 API specification, runs in alert mode on normal traffic, reviews the results, and then turns on block mode.
 
 ## Test results
-Sealed set, one run on commit 62c59a9, block mode, 500 normal sessions and 4338 requests (`traffic/holdout/RESULT.txt`):
+All runs are on one developer computer with synthetic data, in block mode.
 
-| Attack type | Stopped |
-|---|---|
-| BOLA/IDOR | 49 of 49 (1 more case was unavailable, 503) |
-| ID enumeration | 50 of 50 |
-| Privilege escalation | 50 of 50 |
-| One-time code guessing | 50 of 50 |
-| Coupon reuse | 50 of 50 |
-| Payment bypass | not measured (test script defect, 50 cases did not set up) |
-| Unusual sequence | not measured (same defect) |
+Sealed set, first run on commit 62c59a9: 500 normal sessions and 4338 requests (`traffic/holdout/RESULT.txt`).
+Second run on commit 50e42be, payment and sequence only, made after a fix to the test script, so it is not independent
+of the first (`traffic/holdout/RESULT-2.txt`; it prints `commit=unknown` because it ran from the source ZIP).
 
-Normal requests refused: 3 (false-block rate 0.07%), in 2 sessions.
+| Attack type | Stopped by Horkos | Run |
+|---|---|---|
+| BOLA/IDOR | 49 of 49 (1 more case was unavailable, 503) | first |
+| ID enumeration | 50 of 50 | first |
+| Privilege escalation | 50 of 50 | first |
+| One-time code guessing | 50 of 50 | first |
+| Coupon reuse | 50 of 50 | first |
+| Payment bypass | 50 of 50 | second |
+| Unusual sequence | 0 of 50 | second |
 
-Gateway delay: the target of at most 20 ms added at p99 is **not met** for signed-in requests; runs so far measured
-21.55 to 32.76 ms on `GET /me`. The public `GET /products` route met it (5.22 to 11.95 ms at 50 requests per second).
-These are runs on one developer computer.
+The 50 sequence cases change or delete an order that is already confirmed. The Demo Shop API refused all of them
+itself, so none succeeded, but Horkos did not stop them: its sequence model only flags, was not trained on that
+freshly set up stack, and the sealed set does not count flags.
+
+Normal requests refused in the first run: 3 (false-block rate 0.07%), in 2 sessions.
+
+Latest scripted run (`traffic.measure`, commit 50e42be): all seven attack scripts passed (the sequence one is flagged,
+not blocked), 0 of 2038 judged normal sessions blocked, log secret scan 0 hits.
+
+Gateway delay at p99: `GET /products` 5.35 ms added at 50 requests per second (target 20 ms met). Signed-in `GET /me`
+23.78 ms added at 1 request per second (**target not met**; earlier runs 21.55 to 32.76 ms). Per-stage timing shows the
+slowest requests wait about 10 ms on their first Redis write, which fell away when Redis's once-a-second log sync was
+switched off for one test run (16.91 ms). The sync stays on, because it protects queued audit events.
 
 Failover drill (one container stopped at a time, single host, read probes only, no load): all parts recovered;
 gateway copy 2.1 s, load balancer 0.25 s, Redis primary 6.4 to 8.0 s, PostgreSQL primary 1.3 to 6.7 s, record writer 2.5 s.
 
 ## Roadmap
-- Measure payment and sequence attacks on the sealed set; bring signed-in request delay under 20 ms
+- Stop (not only flag) more abuse of business steps; lower signed-in request delay without giving up Redis log sync
 - Screens for severity filtering, missing limits, weak endpoints, reports, the relationship graph and rule evidence
 - Cross-account attack patterns, anomaly scoring, device and location signals, evidence reports, retention and region
 - Several hosts, managed database, write-once audit storage, single sign-on, several APIs behind one console
 
 ## Stated limits
 - Runs on localhost with TLS from a local CA (`secrets/ca/ca_cert.pem`). Not for production use as is.
-- All traffic is synthetic. The demo API has deliberately flawed test routes under `/test/flawed` that skip owner,
+- All traffic is synthetic. The Demo Shop API has deliberately flawed test routes under `/test/flawed` that skip owner,
   company and role checks, so only the gateway can stop abuse there. These routes exist only with
   `DEMO_TEST_ENDPOINTS=1`.
 - Coupon and payment proof are enforced only by the gateway.
@@ -304,7 +335,7 @@ gateway copy 2.1 s, load balancer 0.25 s, Redis primary 6.4 to 8.0 s, PostgreSQL
 | gateway/ | proxy, decision logic, check types, route matching, identity, sequence model |
 | admin/ | admin API, event writer, spec drafting, trainer |
 | dashboard/ | UI; build output in `dist/` |
-| demo_api/, payment_fake/ | protected demo backend and fake payment provider |
+| demo_api/, shop/, payment_fake/ | Demo Shop (protected sample app: API and web page) and its fake payment provider; not part of Horkos |
 | specs/ | demo OpenAPI file (`python -m demo_api.export_spec`) |
 | traffic/ | setup, normal traffic, reset and latency scripts; attacks and measurement |
 | tests/ | pytest; fixtures in `conftest.py` |
