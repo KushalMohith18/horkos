@@ -63,11 +63,11 @@ async def test_missing_marker_refuses_and_starts_one_rebuild(fake_pg, monkeypatc
 
     monkeypatch.setattr(rebuild, "_rebuild", counting)
     redis = fakeredis.FakeAsyncRedis(decode_responses=True)
-    assert await rebuild.ready(redis, "acme") is False
-    assert rebuild._inflight == {"acme"}
-    assert await rebuild.ready(redis, "acme") is False           # a second request does not start another rebuild
+    assert await rebuild.ready(redis, "co-missing-246") is False
+    assert rebuild._inflight == {"co-missing-246"}
+    assert await rebuild.ready(redis, "co-missing-246") is False           # a second request does not start another rebuild
     gate.set()
-    await rebuild.wait_ready(redis, "acme")
+    await rebuild.wait_ready(redis, "co-missing-246")
     # Counted per client: a rebuild left running by an earlier test (shared module state) is not this test's.
     assert sum(r is redis for r in started) == 1
 
