@@ -2,8 +2,9 @@
 
 PostgreSQL decides coupon and payment claims (claims table, unique and final-state triggers) before a request is
 forwarded. Revocations, locks and owners are written to PostgreSQL as well as Redis, so a Redis loss can be rebuilt.
-A company's rebuild fills Redis, then sets its ready marker. Protected requests are refused (503) until the marker
-exists. The rebuild starts in the background on the first refused request; nothing is served from a half-filled Redis.
+A company's rebuild fills Redis, then sets its ready marker. A protected request waits up to REBUILD_WAIT seconds for
+the marker, then is refused (503) if it still does not exist. The rebuild starts in the background on the first such
+request; nothing is served from a half-filled Redis.
 
 shortcut: one shared synchronous connection, serialised by a lock; add a pool when request volume needs it.
 shortcut: a company is rebuilt only once it has sent a verified token here; a company that never does is not rebuilt.
@@ -154,10 +155,14 @@ async def ready(redis, company: str) -> bool:
     return False
 
 
-async def wait_ready(redis, company: str, budget: float = REBUILD_WAIT) -> None:
-    """Starts the company's rebuild if needed, then waits up to budget for it. The revocation check still decides
-    after this: a rebuild that is not done in time refuses (503) as before, so nothing is served from a half-filled Redis.
+async def wait_ready(redis, company: str, budget: float | None = None) -> None:
+    """Starts the company's rebuild if needed, then waits up to budget (default REBUILD_WAIT) for it. A budget of 0 or
+    less returns at once. The revocation check still decides after this: a rebuild not done in time refuses (503), so
+    nothing is served from a half-filled Redis.
     """
+    budget = REBUILD_WAIT if budget is None else budget
+    if budget <= 0:
+        return
     if await ready(redis, company):
         return
     loop = asyncio.get_running_loop()
