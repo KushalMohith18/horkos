@@ -2,6 +2,8 @@
 
 In process with fakeredis; PostgreSQL is the throwaway server of tests/conftest.py (the `pg` fixture).
 """
+import time
+
 import fakeredis
 import httpx
 import pytest
@@ -20,9 +22,9 @@ OWNER_USERS = [{"username": "owner", "company": None, "role": "api_owner", "pass
                 "setup_code": "setup-o"}]
 
 
-def _as(user: auth.User):
+def _as(user: auth.User, mfa_at: int = 0):
     async def override(request: Request) -> auth.User:
-        request.state.session = {"mfa_at": 0}
+        request.state.session = {"mfa_at": mfa_at}
         return user
     return override
 
@@ -107,7 +109,20 @@ COMPANY_WRITES = [
 ]
 
 
+@pytest.fixture
+async def fresh_owner_client(app):
+    app.dependency_overrides[auth.require_user] = _as(OWNER, mfa_at=int(time.time()))
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="https://admin.test") as c:
+        yield c
+
+
 @pytest.mark.parametrize("method, path, body", COMPANY_WRITES)
-async def test_api_owner_is_refused_on_company_writes(owner_client, method, path, body):
-    r = await owner_client.request(method, P + path, json=body)
-    assert r.status_code == 403, r.text
+async def test_api_owner_is_refused_on_company_writes(fresh_owner_client, method, path, body):
+    r = await fresh_owner_client.request(method, P + path, json=body)  # fresh code passes, so only the role check can refuse
+    assert r.status_code == 403 and "admin role required" in r.text, r.text
+
+
+async def test_lifespan_starts_with_an_api_owner_present(app):
+    # the in-process client never runs the lifespan; startup runs reconcile over every account's company
+    async with app.router.lifespan_context(app):
+        pass

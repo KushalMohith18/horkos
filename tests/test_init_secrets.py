@@ -79,3 +79,19 @@ def test_rerun_on_an_existing_stack_adds_the_api_owner_and_keeps_other_accounts(
     assert len(owners) == 1 and codes[init_secrets.API_OWNER]
     after = {u["username"]: u["password"] for u in json.loads(users_path.read_text())}
     assert all(after[name] == pw for name, pw in before.items())
+
+
+def test_api_owner_added_without_setup_codes_file_gives_company_accounts_codes_too(tmp_path):
+    import json
+    init_secrets.main(tmp_path)
+    users = [u for u in json.loads((tmp_path / "admin" / "dashboard_users.json").read_text()) if u["role"] != "api_owner"]
+    (tmp_path / "admin" / "dashboard_users.json").write_text(json.dumps(users))  # predates the API owner
+    (tmp_path / "admin" / "dashboard_setup_codes.json").unlink()  # and its codes file is missing in every copy
+    (tmp_path / "client" / "dashboard_setup_codes.json").unlink()
+
+    init_secrets.main(tmp_path)
+
+    _, codes = _owner_files(tmp_path)
+    company_accounts = [u["username"] for u in users]
+    assert all(codes.get(name) for name in company_accounts)
+    assert codes[init_secrets.API_OWNER]

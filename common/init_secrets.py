@@ -82,7 +82,8 @@ def _ensure_api_owner(values: dict[str, bytes]) -> None:
     users = json.loads(values["dashboard_users.json"])
     if any(u["role"] == "api_owner" for u in users):
         return
-    codes = json.loads(values.get("dashboard_setup_codes.json", b"{}"))
+    codes = json.loads(values["dashboard_setup_codes.json"] if "dashboard_setup_codes.json" in values
+                       else _new("dashboard_setup_codes.json"))  # missing file: company accounts need codes too
     users.append(_owner_entry())
     codes[API_OWNER] = secrets.token_urlsafe(12)
     values["dashboard_users.json"] = json.dumps(users, indent=2).encode()
