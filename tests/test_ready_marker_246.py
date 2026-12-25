@@ -53,10 +53,11 @@ async def test_unreadable_run_id_refuses_even_when_marker_read_fails(fake_pg):
 async def test_missing_marker_refuses_and_starts_one_rebuild(fake_pg):
     # Proves: no marker yet means 503 now and exactly one background rebuild for the company.
     redis = fakeredis.FakeAsyncRedis(decode_responses=True)
+    before = set(rebuild._tasks)                                  # tasks left by earlier tests are not counted
     assert await rebuild.ready(redis, "acme") is False
     assert rebuild._inflight == {"acme"}
     assert await rebuild.ready(redis, "acme") is False           # a second request does not start another rebuild
-    assert len(rebuild._tasks) == 1
+    assert len(rebuild._tasks - before) == 1
     await rebuild.wait_ready(redis, "acme")
 
 
