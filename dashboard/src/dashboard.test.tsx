@@ -499,11 +499,25 @@ test("a new table version unticks the rules", async () => {
 test("audit: Load older appends the next page and then goes away", async () => {
   const entry = (actor: string) => ({ ts: 1, actor, action: "auth.login", target: "t", detail: "" });
   handler = (_, path) =>
-    path.includes("before=7") ? { items: [entry("older")], next: null } : { items: [entry("newer")], next: 7 };
+    !path.startsWith("/audit") ? { items: [], next: null }
+      : path.includes("before=7") ? { items: [entry("older")], next: null } : { items: [entry("newer")], next: 7 };
   await show(<Audit me={admin} />);
+  await click(button("Administrator actions"));
   await click(button("Load older"));
   expect([...host.querySelectorAll("tbody td:nth-child(2)")].map((c) => c.textContent)).toEqual(["newer", "older"]);
   expect(host.textContent).not.toContain("Load older");
+});
+
+test("audit: refused requests show code, sentence, user, operation, object, status; revocations and locks too", async () => {
+  const refused = { id: "e1", ts: 1, user_id: "u-1", role: "customer", operation: "GET /orders/{order_id}", decision: "block",
+    reasons: ["NOT_OWNER"], messages: ["The object belongs to another user."], object_id: "order:o-9", status: 403, count: 1 };
+  const lock = { user_id: "u-2", reason: "automatic: repeated revocations", created_by: "gateway", since: 1, until: 2, lifted_at: null };
+  handler = (_, path) =>
+    path.startsWith("/events?decision=refused&group=false") ? { items: [refused], next: null }
+      : path.startsWith("/blocks?history=true") ? { revoked_sessions: [], locked_users: [lock] } : { items: [], next: null };
+  await show(<Audit me={{ ...admin, role: "viewer" }} />);
+  for (const text of ["NOT_OWNER", "The object belongs to another user.", "u-1", "GET /orders/{order_id}", "order:o-9",
+    "403", "User locked", "u-2", "automatic: repeated revocations"]) expect(host.textContent).toContain(text);
 });
 
 test.each([

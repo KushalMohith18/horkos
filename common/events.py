@@ -21,6 +21,7 @@ class Snapshot(BaseModel):
     grant_id: Optional[str] = None       # grant that satisfied the ownership check
     claim_kind: Optional[str] = None     # coupon or payment claim this request took (claims table key)
     claim_reference: Optional[str] = None
+    object_id: Optional[str] = None      # "type:id" of a refused object, only an ID the caller sent itself
 
 
 class Event(BaseModel):

@@ -110,6 +110,8 @@ async def _deny(ctx: Ctx, denied: list[tuple[str, str, Reason]]) -> Result:
     pipe.sadd(key, *(f"{t}:{i}" for t, i, _ in denied)).expire(key, MISS_TTL).scard(key)
     _, _, distinct = await pipe.execute()
     reasons = [denied[0][2]]
+    # The caller sent this ID. Never record one read from a response: it may name another company's object.
+    ctx.snapshot.object_id = f"{denied[0][0]}:{denied[0][1]}"
     if distinct >= ENUM_LIMIT:
         reasons.append(Reason.ID_ENUMERATION)
     return Result("block", reasons, 403, False, "high")

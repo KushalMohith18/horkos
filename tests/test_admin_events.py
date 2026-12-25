@@ -190,3 +190,33 @@ async def test_storage_read_failure_is_503_and_logs_only_the_class(store, app, c
     assert response.status_code == 503
     assert "secret-detail-do-not-log" not in caplog.text
     assert "RuntimeError" in caplog.text
+
+
+async def test_refused_events_carry_reason_message_and_object_and_group_can_be_off(store, app, client):
+    now = time.time() // 60 * 60 - 1
+    store.ingest([ev(id="a", ts=now, status=403, snapshot={"object_id": "order:o-9"}),
+                  ev(id="b", ts=now - 1, decision="would_block", status=200),
+                  ev(id="c", ts=now - 2), ev(id="ok", ts=now - 3, decision="allow", reasons=())], "9-0")
+    as_user(app, role="viewer")
+    items = (await client.get(f"{PREFIX}/events?decision=refused&group=false")).json()["items"]
+    assert [i["id"] for i in items] == ["a", "b", "c"]
+    assert items[0]["object_id"] == "order:o-9" and items[0]["status"] == 403
+    assert items[0]["messages"] == ["This role may not call this operation."]
+    assert (await client.get(f"{PREFIX}/events/a")).json()["object_id"] == "order:o-9"
+    as_user(app, company="globex", role="viewer")
+    assert (await client.get(f"{PREFIX}/events?decision=refused&group=false")).json()["items"] == []
+
+
+async def test_audit_can_leave_out_gateway_entries_and_block_history_keeps_lifted_rows(store, app, client, pg):
+    store.ingest([ev(id="a")], "9-0")
+    store.audit("acme", "a1", "settings.mode", "settings", "block")
+    pg.query("INSERT INTO locks (company, user_id, reason, created_by, expires_at, lifted_at) "
+             "VALUES ('acme', 'u-acme-c1', 'automatic: repeated revocations', 'gateway', now(), now())")
+    as_user(app, role="viewer")
+    assert [i["action"] for i in (await client.get(f"{PREFIX}/audit?gateway=false")).json()["items"]] == ["settings.mode"]
+    assert len((await client.get(f"{PREFIX}/audit")).json()["items"]) == 2
+    history = (await client.get(f"{PREFIX}/blocks?history=true")).json()["locked_users"]
+    assert history[0]["created_by"] == "gateway" and history[0]["lifted_at"]
+    assert (await client.get(f"{PREFIX}/blocks")).json()["locked_users"] == []
+    as_user(app, company="globex", role="viewer")
+    assert (await client.get(f"{PREFIX}/blocks?history=true")).json()["locked_users"] == []
