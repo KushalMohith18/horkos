@@ -34,14 +34,17 @@ def _pending(entry: str) -> bool:
     return "|pending|" in entry
 
 
-async def _push_and_read(redis, key: str, value: str, cap: int) -> list[str]:
-    """One MULTI, so no parallel request can fall between the write and the read. Newest first."""
+async def _push_and_read(redis, pushes: list[tuple[str, str, int]]) -> list[list[str]]:
+    """(key, value, cap) per list. One MULTI for all of them, so no parallel request can fall between a write and its
+    read. Returns each list newest first."""
     async with redis.pipeline(transaction=True) as p:
-        p.lpush(key, value)
-        p.ltrim(key, 0, cap - 1)
-        p.expire(key, TTL)
-        p.lrange(key, 0, -1)
-        return (await p.execute())[-1]
+        for key, value, cap in pushes:
+            p.lpush(key, value)
+            p.ltrim(key, 0, cap - 1)
+            p.expire(key, TTL)
+            p.lrange(key, 0, -1)
+        out = await p.execute()
+    return [out[i] for i in range(3, len(out), 4)]
 
 
 async def check(ctx: Ctx) -> Result:
@@ -55,8 +58,7 @@ async def check(ctx: Ctx) -> Result:
     pending = f"{op}|pending|{ctx.request_id}"
     # set before the write, so after() removes the entry even if this check fails or times out
     ctx.state[STATE] = {"op": op, "pending": pending, "hkey": hkey, "skey": skey}
-    recent = await _push_and_read(r, hkey, pending, HISTORY_LEN)
-    session = await _push_and_read(r, skey, pending, SESSION_LEN)
+    recent, session = await _push_and_read(r, [(hkey, pending, HISTORY_LEN), (skey, pending, SESSION_LEN)])
     prior = [e for e in reversed(recent) if not _pending(e)]
     ctx.snapshot.recent_ops = ([_op(e) for e in prior] + [op])[-HISTORY_LEN:]
     if model is None:
@@ -93,12 +95,12 @@ async def after(ctx: Ctx, up: Upstream) -> Result | None:
         final = seq_model.token(st["op"], f"{up.status // 100}xx")
     else:
         final = seq_model.token(st["op"], "unk")   # timeout or connection error: the call may have run
-    for key, cap in ((st["hkey"], HISTORY_LEN), (st["skey"], SESSION_LEN)):
-        async with ctx.redis.pipeline(transaction=True) as p:
+    async with ctx.redis.pipeline(transaction=True) as p:      # one MULTI for both lists
+        for key, cap in ((st["hkey"], HISTORY_LEN), (st["skey"], SESSION_LEN)):
             p.lrem(key, 1, st["pending"])
             if final is not None:
                 p.lpush(key, final)
                 p.ltrim(key, 0, cap - 1)
                 p.expire(key, TTL)
-            await p.execute()
+        await p.execute()
     return None

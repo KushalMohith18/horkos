@@ -39,13 +39,16 @@ async def check(ctx: Ctx) -> Result:
     try:
         settings_key = keys.settings(c.company)
         key = keys.signals(c.company, c.sub)
+        if (await ctx.redis.hget(settings_key, "device_signals")) != "1":   # off by default: two calls, no transaction
+            await ctx.redis.delete(key)                # consent withdrawn or never given: remove what was stored
+            return Result.ok()
         # WATCH the settings: a consent withdrawal that lands after our read aborts this write (WatchError, skipped)
         async with ctx.redis.pipeline(transaction=True) as p:
             await p.watch(settings_key)
             settings = await p.hgetall(settings_key)
-            if settings.get("device_signals") != "1":      # off by default; consent not recorded
+            if settings.get("device_signals") != "1":      # withdrawn since the read above
                 await p.unwatch()
-                await ctx.redis.delete(key)                # consent withdrawn: remove what was stored
+                await ctx.redis.delete(key)
                 return Result.ok()
             secret = config.secret("signals_hmac")         # read only with consent; missing secret -> advisory skipped
             current = {"device": _keyed_digest(secret, ctx.headers.get("user-agent", "")),
