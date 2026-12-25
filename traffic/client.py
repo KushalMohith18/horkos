@@ -21,7 +21,8 @@ from cryptography.fernet import Fernet, InvalidToken
 ROOT = Path(__file__).resolve().parents[1]
 CLIENT_SECRETS = Path(os.environ.get("HORKOS_CLIENT_SECRETS") or ROOT / "secrets" / "client")  # same switch as run.py
 TIMEOUT = 10.0
-SSL_CONTEXT = httpx.create_ssl_context()  # one shared context: every client verifies the same way (#114)
+CA_FILE = ROOT / "secrets" / "ca" / "ca_cert.pem"  # the stack's local CA; verification stays on (#213)
+SSL_CONTEXT = httpx.create_ssl_context(verify=str(CA_FILE)) if CA_FILE.is_file() else httpx.create_ssl_context()  # one shared context: every client verifies the same way (#114)
 
 
 class ApiError(RuntimeError):
@@ -41,7 +42,7 @@ def is_refusal(status: int, body) -> bool:
 
 def _scheme() -> str:
     """One switch for every script (e.g. https once TLS is on, #33). Anything else fails closed."""
-    scheme = os.environ.get("HORKOS_SCHEME", "http")
+    scheme = os.environ.get("HORKOS_SCHEME", "https")
     if scheme not in ("http", "https"):
         raise ValueError("HORKOS_SCHEME must be http or https")
     return scheme

@@ -10,6 +10,7 @@ rate and ID guessing counters too. Nothing in the services changes and traffic/h
 import os
 import subprocess
 import sys
+import urllib.request
 from pathlib import Path
 
 from traffic import client
@@ -45,6 +46,8 @@ def main() -> int:
     run.run_attack = isolated(run.run_attack, CASE_KEYS)
     # run.py is sealed and reads only HORKOS_GATEWAY_URL, so the shared HORKOS_SCHEME switch (#33) is applied here
     run.BASE = os.environ.get("HORKOS_GATEWAY_URL") or client.gateway_url()
+    # run.call uses urllib, which ignores client.SSL_CONTEXT; this makes it trust the same local CA (#213)
+    urllib.request.install_opener(urllib.request.build_opener(urllib.request.HTTPSHandler(context=client.SSL_CONTEXT)))
     print("harness: traffic.sealed (limits and locks cleared between cases)")
     return run.main()
 

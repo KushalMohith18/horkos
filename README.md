@@ -131,7 +131,7 @@ Envoy integration, live push updates, high availability, larger sequence models,
 TLS hardening, protecting several APIs at once.
 
 ## Stated limits
-- Runs on localhost without TLS. Not for production use as is.
+- Runs on localhost with TLS from a local CA (`secrets/ca/ca_cert.pem`). Not for production use as is.
 - All traffic is synthetic. The demo API has deliberately flawed test routes under `/test/flawed` that skip owner,
   company and role checks, so only the gateway can stop abuse there. These routes exist only with
   `DEMO_TEST_ENDPOINTS=1`.
