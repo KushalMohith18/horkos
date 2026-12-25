@@ -5,7 +5,7 @@ from typing import Literal
 from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, Field
 
-from admin.auth import User, require_admin, require_step_up, require_user
+from admin.auth import User, require_admin, require_company_user, require_step_up
 from admin.routes_rules import all_approved, save_mode
 from admin.routes_timeline import _change
 from common import keys
@@ -35,7 +35,7 @@ async def _all_approved(app, company: str) -> bool:
 
 
 @router.get("/settings")
-async def get_settings(request: Request, user: User = Depends(require_user)):
+async def get_settings(request: Request, user: User = Depends(require_company_user)):
     redis = request.app.state.redis
     return {"mode": await _mode(redis, user.company), "all_approved": await _all_approved(request.app, user.company)}
 

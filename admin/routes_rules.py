@@ -18,7 +18,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from starlette.datastructures import UploadFile  # what request.form() returns
 
 from admin import drafting
-from admin.auth import User, require_step_up, require_user
+from admin.auth import User, refuse, require_step_up, require_user
 from admin.routes_timeline import SESSION_TTL
 from common import keys, seed
 from common.rules import COMPANY_FIELDS, Rule
@@ -32,7 +32,7 @@ DEMO_SPEC = Path(__file__).resolve().parent.parent / "specs" / "demo-openapi.jso
 async def require_admin_step_up(request: Request, user: User = Depends(require_step_up)) -> User:
     """Every write here is a company admin action with a fresh second factor (D13)."""
     if user.role != "admin":
-        request.app.state.store.audit(user.company, user.username, "auth.role_refused", f"path:{request.url.path}", "")
+        refuse(request, user, "auth.role_refused")
         raise HTTPException(403, "admin role required")
     return user
 
