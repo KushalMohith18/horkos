@@ -26,6 +26,9 @@ FORWARD_HEADERS = ("authorization", "content-type", "accept", "x-test-key",
                    signing.PAY_TS_HEADER, signing.PAY_SIG_HEADER)
 MAX_BACKLOG = 10_000
 REDIS_WARM_CONNECTIONS = 4
+# Idle seconds an API connection is kept: at low traffic an expired one costs a new mutual TLS handshake (#205).
+# shortcut: fixed value, make it a setting if a protected API closes idle connections sooner than this.
+UPSTREAM_KEEPALIVE_S = 60
 
 
 def client_address(peer: str, forwarded_for: str | None, hops: int) -> str:
@@ -74,7 +77,9 @@ def create_app(redis=None, upstream: httpx.AsyncClient | None = None,
         tls = config.env("HORKOS_SECRETS_DIR", "/run/horkos")
         ctx = ssl.create_default_context(cafile=f"{tls}/ca_cert.pem")
         ctx.load_cert_chain(f"{tls}/client_cert.pem", f"{tls}/client_key.pem")
-        upstream = httpx.AsyncClient(base_url=config.env("UPSTREAM_URL", "https://demo_api:8000"), timeout=5.0, verify=ctx)
+        upstream = httpx.AsyncClient(base_url=config.env("UPSTREAM_URL", "https://demo_api:8000"), timeout=5.0, verify=ctx,
+                                     limits=httpx.Limits(max_connections=100, max_keepalive_connections=20,
+                                                         keepalive_expiry=UPSTREAM_KEEPALIVE_S))
     public_key = public_key or config.secret("jwt_public.pem")
     hmac_key = hmac_key or config.secret("gateway_hmac")
     timeout = float(config.env("HORKOS_CHECK_TIMEOUT_MS", "50")) / 1000
