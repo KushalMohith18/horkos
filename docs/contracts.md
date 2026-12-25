@@ -269,10 +269,17 @@ returned to the client with the gateway's JSON body.
 | Body over 64 KB, duplicate header, bad path, `#` in the query | 413 or 400 with the section 13 body | decision, mode block |
 | Gateway or adapter raises, or times out | 503 `{"error":"unavailable"}` | decision, CHECK_FAILED |
 | Websocket or other non-HTTP scope | close 1008 or RuntimeError (as section 13) | none |
+| POST, PUT or PATCH; any request with a nonzero `content-length` or a `transfer-encoding` header | 403 `{"error":"request body not allowed on this path"}` | decision, status 403, BAD_REQUEST, mode block; gateway not run |
+| Route with a response object ref (`location: response`), any caller including the owner | 403 (RESPONSE_LEAK) | gateway decision |
 
+This path serves body-less methods only. The refusal runs before the gateway, so a body can never be forwarded after a 200.
 Identity comes only from the verified bearer token. Client identity and tenant headers are never trusted.
 Envoy must set `failure_mode_allow: false` (the default), so an unreachable adapter denies.
-Envoy must not send request bodies (`with_request_body` unset): the checks see an empty body, so body-based checks
-(OTP, payment signature, coupon) cannot judge a body on this path. Those checks must stay on the Gate path (section 13).
+Envoy must not send request bodies (`with_request_body` unset). Body-based checks (OTP, payment signature, coupon, body
+object refs) cannot judge a body on this path, so they must stay on the Gate path (section 13).
+Response object refs fail closed here: the stub upstream answers an empty 200, which the response check cannot verify, so
+the owner is refused too. Routes with response object refs are not served by this adapter.
 Response checks cannot run on this path: there is no upstream response to judge, so after-checks see an empty 200.
+Truncated bodies: the Gate reads up to 64 KB (section 13). A larger body answers 413 before the gateway runs; the gateway
+never judges or forwards a truncated body.
 Only `content-type` and `x-request-id` are returned to Envoy. The adapter must not be reachable except from Envoy.

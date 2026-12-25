@@ -4,7 +4,29 @@ Envoy sends each client request's method, path and headers here and forwards the
 The checks run through integrations.asgi.Gate with a stub upstream, so the after-checks see an empty 200.
 Envoy must not send bodies and the adapter must not be reachable except from Envoy. Contract section 14.
 """
+from common.reasons import Reason
 from integrations.asgi import Gate
+
+BODY_METHODS = {"POST", "PUT", "PATCH"}
+
+
+def _carries_body(scope) -> bool:
+    if scope["method"] in BODY_METHODS:
+        return True
+    # Envoy sends headers only, so a body is visible only through its headers. Any copy of a nonzero length counts.
+    return any(k == b"transfer-encoding" or (k == b"content-length" and v != b"0") for k, v in scope["headers"])
+
+
+class _BodylessOnly:
+    """Refuses requests that carry a body before the gateway runs: Envoy would forward that body after a 200."""
+
+    def __init__(self, gate: Gate):
+        self.gate = gate
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] == "http" and _carries_body(scope):
+            return await self.gate._refuse(send, 403, Reason.BAD_REQUEST, "request body not allowed on this path")
+        return await self.gate(scope, receive, send)
 
 
 async def _stub(scope, receive, send):
@@ -19,5 +41,5 @@ async def _stub(scope, receive, send):
     await send({"type": "http.response.body", "body": b""})
 
 
-def create_app(*, redis, public_key: bytes, hmac_key: bytes) -> Gate:
-    return Gate(_stub, redis=redis, public_key=public_key, hmac_key=hmac_key)
+def create_app(*, redis, public_key: bytes, hmac_key: bytes) -> _BodylessOnly:
+    return _BodylessOnly(Gate(_stub, redis=redis, public_key=public_key, hmac_key=hmac_key))
