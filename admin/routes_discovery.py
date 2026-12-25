@@ -8,7 +8,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request
 from starlette.datastructures import UploadFile
 
 from admin import discovery
-from admin.auth import User, require_admin, require_company_user
+from admin.auth import User, require_admin, require_company_user, require_step_up
 from admin.routes_rules import MULTIPART_OVERHEAD, _rows
 
 router = APIRouter()
@@ -25,7 +25,8 @@ async def get_discovery(request: Request, user: User = Depends(require_company_u
 
 
 @router.post("/discovery/scan")
-async def upload_scan(request: Request, user: User = Depends(require_admin)):
+async def upload_scan(request: Request, user: User = Depends(require_admin),
+                      _: User = Depends(require_step_up)):
     declared = request.headers.get("content-length", "")
     if not declared.isdigit() or "transfer-encoding" in request.headers:  # a chunked body has no size to check
         raise HTTPException(411, "Content-Length is required")
