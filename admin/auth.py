@@ -74,12 +74,20 @@ async def new_hash(password: str) -> str:
     return await asyncio.get_running_loop().run_in_executor(_hashing, hash_password, password)
 
 
+def profile(store, users: dict[str, dict], username: str) -> Optional[dict]:
+    """Company and role of an account: the database once it owns the account, else the secret file. None if disabled."""
+    row = accounts.get(store, username)
+    if row["role"] is not None:
+        return None if row["disabled"] else {"company": row["company"], "role": row["role"], "setup": row["setup_hash"]}
+    return users.get(username)
+
+
 async def check_password(users: dict[str, dict], store, username: str, password: str) -> Optional[dict]:
     """A password set by the user or a reset replaces the seeded one."""
     user = users.get(username)
     stored = accounts.get(store, username)["password_hash"] or (user["hash"] if user else _DUMMY_HASH)
     ok = await asyncio.get_running_loop().run_in_executor(_hashing, _verify, stored, password)
-    return user if (user and ok) else None
+    return profile(store, users, username) if ok else None
 
 
 def _verify(stored: str, password: str) -> bool:
@@ -120,7 +128,7 @@ def bump_session_version(store, username: str) -> None:
 
 def _current(request: Request, record: dict) -> bool:
     """The account still exists with the same company and role, and nothing voided it since."""
-    user = request.app.state.users.get(record["username"])
+    user = profile(request.app.state.store, request.app.state.users, record["username"])
     return bool(user) and (user["company"], user["role"]) == (record["company"], record["role"]) \
         and accounts.get(request.app.state.store, record["username"])["version"] == record["acct_version"]
 
@@ -245,6 +253,14 @@ async def require_step_up(request: Request, user: User = Depends(require_user)) 
     if int(time.time()) - request.state.session.get("mfa_at", 0) > mfa.FRESH_SECONDS:
         refuse(request, user, "auth.step_up_required")
         raise HTTPException(403, "fresh code required")
+    return user
+
+
+async def require_owner_step_up(request: Request, user: User = Depends(require_step_up)) -> User:
+    """Account changes and publishing: API owner with a fresh second factor (D13)."""
+    if user.role != "api_owner":
+        refuse(request, user, "auth.role_refused")
+        raise HTTPException(403, "API owner role required")
     return user
 
 
