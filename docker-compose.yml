@@ -80,6 +80,18 @@ services:
       redis: { condition: service_started }
       migrate: { condition: service_completed_successfully }
 
+  # Two copies: the one holding the PostgreSQL advisory lock writes; the other waits and takes over when it stops.
+  record_writer:
+    <<: *app
+    build: { context: ., dockerfile: writer/Dockerfile }
+    deploy: { replicas: 2 }
+    environment: { REDIS_HOST: redis }
+    volumes: ["./secrets/record_writer:/run/horkos:ro", "writer_data:/data"]
+    networks: [internal]
+    depends_on:
+      redis: { condition: service_started }
+      migrate: { condition: service_completed_successfully }
+
 networks:
   internal: { internal: true }
   edge: {}
@@ -87,3 +99,4 @@ networks:
 volumes:
   postgres_data: {}
   redis_data: {}
+  writer_data: {}
