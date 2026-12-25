@@ -1,0 +1,15 @@
+# Opt-in web page for the demo shop: static files plus a same-origin proxy to the gateway's client entry point.
+# Use: docker compose -f docker-compose.yml -f docker-compose.shop.yml up -d --no-deps shop
+services:
+  shop:
+    image: nginx:1.27-alpine
+    restart: unless-stopped
+    security_opt: ["no-new-privileges:true"]
+    command: ["nginx", "-g", "daemon off;", "-c", "/deploy/nginx.conf"]
+    # secrets/shop holds only the shop's own server certificate and key, and the public CA certificate.
+    volumes: ["./shop/nginx.conf:/deploy/nginx.conf:ro", "./shop/web:/srv/shop:ro", "./secrets/shop:/run/horkos:ro"]
+    ports: ["127.0.0.1:${HORKOS_SHOP_PORT:-8090}:8443"]
+    networks: [edge]   # not the internal network: the shop reaches the stack only as any other client does
+    depends_on:
+      edge: { condition: service_started }
+      init: { condition: service_completed_successfully }

@@ -1,0 +1,84 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Demo shop behind Horkos</title>
+<link rel="stylesheet" href="/style.css">
+</head>
+<body>
+<header>
+  <h1>Demo shop</h1>
+  <p>Every request on this page goes through the Horkos gateway. What it answers is listed under Gateway answers, and each attempt appears on the Horkos dashboard.</p>
+</header>
+<main>
+  <div>
+    <section id="signin">
+      <h2>Sign in as a demo customer</h2>
+      <form id="login">
+        <label for="email">Email</label>
+        <input id="email" type="email" autocomplete="off" required>
+        <label for="password">Password</label>
+        <input id="password" type="password" autocomplete="off" required>
+        <button>Send one-time code</button>
+      </form>
+    </section>
+
+    <section id="codestep" hidden>
+      <h2>Enter the one-time code</h2>
+      <p>There is no text message in this demo. In a terminal at the repository root, run this and type the code it prints:</p>
+      <pre><code id="otpcmd"></code></pre>
+      <form id="otp">
+        <label for="code">6-digit code</label>
+        <input id="code" inputmode="numeric" pattern="[0-9]{6}" maxlength="6" autocomplete="off" required>
+        <button>Sign in</button>
+        <button type="button" id="restart" class="quiet">Start again</button>
+      </form>
+      <div class="attack">
+        <p>Guessing: an attacker who has the password tries codes until one works. This locks the account for 10 minutes.</p>
+        <button type="button" id="guess">Try wrong one-time codes</button>
+      </div>
+    </section>
+
+    <div id="shop" hidden>
+      <p class="who">Signed in as <strong id="whoami"></strong> <button type="button" id="signout" class="quiet">Sign out</button></p>
+      <section>
+        <h2>Products</h2>
+        <ul id="products" class="rows"></ul>
+      </section>
+      <section>
+        <h2>Your orders</h2>
+        <ul id="orders" class="rows"></ul>
+      </section>
+      <section>
+        <h2>Try an attack</h2>
+        <div class="attack">
+          <p>Reading someone else's order: you ask for an order by its ID, hoping the shop does not check who owns it.</p>
+          <label for="victim">Order ID that is not yours</label>
+          <input id="victim" autocomplete="off" pattern="[A-Za-z0-9_\-]+">
+          <button type="button" id="read">Read this order</button>
+        </div>
+        <div class="attack">
+          <p>Sweeping IDs: you walk through order numbers one after another to collect whatever answers (your own orders answer too).</p>
+          <button type="button" id="sweep">Try ord-1001 to ord-1008</button>
+        </div>
+        <div class="attack">
+          <p>Reusing a coupon: you place two orders and apply the same single-use coupon to both.</p>
+          <label for="coupon">Coupon code</label>
+          <input id="coupon" autocomplete="off" value="WELCOME10" maxlength="32">
+          <button type="button" id="reuse">Use it twice</button>
+        </div>
+        <p>To try wrong one-time codes, sign out and use the button on the code step.</p>
+      </section>
+    </div>
+  </div>
+
+  <aside aria-labelledby="answers-title">
+    <h2 id="answers-title">Gateway answers</h2>
+    <p id="noanswers">Nothing sent yet. Newest answers appear first.</p>
+    <ol id="answers" aria-live="polite"></ol>
+  </aside>
+</main>
+<script src="/app.js"></script>
+</body>
+</html>
