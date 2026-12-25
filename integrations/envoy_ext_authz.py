@@ -3,29 +3,29 @@
 Envoy sends each client request's method, path and headers here and forwards the request only on a 200.
 The checks run through integrations.asgi.Gate with a stub upstream, so the after-checks see an empty 200.
 Envoy must not send bodies and the adapter must not be reachable except from Envoy. Contract section 14.
+The header check is only a backstop: the adapter cannot see the client's body length, so routes with body object refs or
+body-based checks must not use this adapter.
 """
 from common.reasons import Reason
 from integrations.asgi import Gate
 
-BODY_METHODS = {"POST", "PUT", "PATCH"}
+SAFE_METHODS = {"GET", "HEAD", "OPTIONS"}
 
 
 def _carries_body(scope) -> bool:
-    if scope["method"] in BODY_METHODS:
-        return True
     # Envoy sends headers only, so a body is visible only through its headers. Any copy of a nonzero length counts.
     return any(k == b"transfer-encoding" or (k == b"content-length" and v != b"0") for k, v in scope["headers"])
 
 
 class _BodylessOnly:
-    """Refuses requests that carry a body before the gateway runs: Envoy would forward that body after a 200."""
+    """Refuses any method other than GET, HEAD, OPTIONS, and any visible body, before the gateway runs."""
 
     def __init__(self, gate: Gate):
         self.gate = gate
 
     async def __call__(self, scope, receive, send):
-        if scope["type"] == "http" and _carries_body(scope):
-            return await self.gate._refuse(send, 403, Reason.BAD_REQUEST, "request body not allowed on this path")
+        if scope["type"] == "http" and (scope["method"] not in SAFE_METHODS or _carries_body(scope)):
+            return await self.gate._refuse(send, 403, Reason.BAD_REQUEST, "request method or body not allowed on this path")
         return await self.gate(scope, receive, send)
 
 

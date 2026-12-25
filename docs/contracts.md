@@ -269,10 +269,12 @@ returned to the client with the gateway's JSON body.
 | Body over 64 KB, duplicate header, bad path, `#` in the query | 413 or 400 with the section 13 body | decision, mode block |
 | Gateway or adapter raises, or times out | 503 `{"error":"unavailable"}` | decision, CHECK_FAILED |
 | Websocket or other non-HTTP scope | close 1008 or RuntimeError (as section 13) | none |
-| POST, PUT or PATCH; any request with a nonzero `content-length` or a `transfer-encoding` header | 403 `{"error":"request body not allowed on this path"}` | decision, status 403, BAD_REQUEST, mode block; gateway not run |
+| Any method other than GET, HEAD or OPTIONS (POST, PUT, PATCH, DELETE, ...); any request with a nonzero `content-length` or a `transfer-encoding` header | 403 `{"error":"request method or body not allowed on this path"}` | decision, status 403, BAD_REQUEST, mode block; gateway not run |
 | Route with a response object ref (`location: response`), any caller including the owner | 403 (RESPONSE_LEAK) | gateway decision |
 
-This path serves body-less methods only. The refusal runs before the gateway, so a body can never be forwarded after a 200.
+This path serves GET, HEAD and OPTIONS only. The refusal runs before the gateway, so a body can never be forwarded after a 200.
+The body-header check is a backstop, not a guarantee: the adapter cannot see the client's body length, GET included.
+Routes with body object refs or body-based checks must not be exposed through this adapter.
 Identity comes only from the verified bearer token. Client identity and tenant headers are never trusted.
 Envoy must set `failure_mode_allow: false` (the default), so an unreachable adapter denies.
 Envoy must not send request bodies (`with_request_body` unset). Body-based checks (OTP, payment signature, coupon, body

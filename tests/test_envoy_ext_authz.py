@@ -76,7 +76,7 @@ async def test_oversize_body_refused(adapter):
     assert status == 413
 
 
-@pytest.mark.parametrize("method", ["POST", "PUT", "PATCH"])
+@pytest.mark.parametrize("method", ["POST", "PUT", "PATCH", "DELETE"])
 async def test_body_methods_refused_before_gateway(adapter, redis, token, method):
     status, data = await check(adapter, "/cart", method=method, headers=auth(token, role="customer"))
     assert status == 403
