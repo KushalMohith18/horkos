@@ -198,3 +198,44 @@ def test_not_a_git_repository_exits_two(tmp_path):
 def test_repository_itself_is_clean():
     result = subprocess.run([sys.executable, str(SCRIPT)], capture_output=True, text=True, timeout=300)
     assert result.returncode == 0, result.stdout
+
+
+# Redis and Sentinel print their node and replication IDs (40 hex) in the stack logs. They are not secrets, but only
+# these exact message shapes may pass; any other long hex, and any known secret on the same line, still fails.
+REDIS_ID = "9f2c4e7a" + "1b3d5f60718293a4" + "b5c6d7e8f9012345"  # split so this file itself holds no 40-hex run
+REPLID = "0a1b2c3d4e5f6071" + "8293a4b5c6d7e8f9" + "01234567"
+ID_MESSAGES = [
+    f"sentinel1-1  | 1:X 25 Dec 2026 07:30:00.000 * Sentinel ID is {REDIS_ID}",
+    f"sentinel1-1  | 1:X 25 Dec 2026 07:30:00.500 * +sentinel sentinel {REDIS_ID} 10.0.0.5 26379 @ mymaster 10.0.0.9 6379",
+    f"redis_replica-1  | 1:S 25 Dec 2026 07:30:01.000 * Full resync from master: {REPLID}:1024",
+    f"redis_replica-1  | 1:S 25 Dec 2026 07:30:01.500 * Trying a partial resynchronization (request {REPLID}:1024).",
+]
+MISMATCH = ("redis-1  | 1:M 25 Dec 2026 07:30:02.000 # Partial resynchronization not accepted: Replication ID mismatch "
+            f"(Replica asked for '{REDIS_ID}', my replication IDs are '{REPLID}' and '{'0' * 40}')")
+
+
+def test_redis_and_sentinel_id_messages_pass_logs(repo):
+    plant_secret(repo)  # --logs exits 2 without known values
+    result = scan(repo, "--logs", stdin="gateway ok\n" + "\n".join(ID_MESSAGES) + "\n")
+    assert result.returncode == 0, result.stdout
+
+
+def test_replication_id_mismatch_message_passes_logs(repo):
+    # Real Redis text carries three 40-hex IDs on one line (the asked-for ID and both of the master's IDs).
+    plant_secret(repo)
+    result = scan(repo, "--logs", stdin=f"gateway ok\n{MISMATCH}\n")
+    assert result.returncode == 0, result.stdout
+
+
+def test_other_long_hex_in_logs_still_fails(repo):
+    plant_secret(repo)
+    bad = scan(repo, "--logs", stdin=f"redis-1  | id {REDIS_ID}\nsentinel1-1  | Sentinel ID is {REDIS_ID}a\n")
+    assert bad.returncode == 1
+    assert "<stdin>:1: long-hex" in bad.stdout and "<stdin>:2: long-hex" in bad.stdout
+
+
+def test_known_secret_on_an_id_message_line_still_fails(repo):
+    plant_secret(repo)
+    bad = scan(repo, "--logs", stdin=f"sentinel1-1  | Sentinel ID is {REDIS_ID} {SECRET_VALUE}\n")
+    assert bad.returncode == 1 and "<stdin>:1: known-secret-value" in bad.stdout
+    assert SECRET_VALUE not in bad.stdout + bad.stderr
