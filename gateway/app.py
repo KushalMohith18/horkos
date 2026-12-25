@@ -1,4 +1,5 @@
 """Reverse proxy: hygiene, route, identity, checks, event, sign, forward. Run: uvicorn gateway.app:create_app --factory"""
+import asyncio
 import json
 import logging
 import ssl
@@ -24,6 +25,7 @@ log = logging.getLogger("horkos.gateway")
 FORWARD_HEADERS = ("authorization", "content-type", "accept", "x-test-key",
                    signing.PAY_TS_HEADER, signing.PAY_SIG_HEADER)
 MAX_BACKLOG = 10_000
+REDIS_WARM_CONNECTIONS = 4
 
 
 def client_address(peer: str, forwarded_for: str | None, hops: int) -> str:
@@ -80,6 +82,12 @@ def create_app(redis=None, upstream: httpx.AsyncClient | None = None,
 
     @asynccontextmanager
     async def lifespan(_):
+        # Opens connections before serving: a new Sentinel-managed connection (discovery + TLS) must not eat a check's 50 ms.
+        # shortcut: warms only the startup pool; reconnects after failover or idle close still run inside the check budget, upgrade if 503s persist under load
+        try:
+            await asyncio.gather(*(redis.ping() for _ in range(REDIS_WARM_CONNECTIONS)))
+        except Exception as exc:                    # Redis down at boot: requests still fail closed
+            log.warning("redis warm-up failed: %s", type(exc).__name__)
         yield
         await upstream.aclose()
         await redis.aclose()
