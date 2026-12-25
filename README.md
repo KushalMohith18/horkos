@@ -141,10 +141,10 @@ TLS hardening, protecting several APIs at once.
   balancers, is still a single point of failure. This is not high availability until the failover test passes.
 - Redis failover is asynchronous: writes acknowledged just before a primary loss may be missing after promotion.
 - Restarts after a failover can lose writes. Sentinel's config is copied from the template to `/tmp` on every start, and
-  `redis_replica` always starts with `--replicaof redis`. After a failover, a `docker compose down` / `up` or restart can
+  `redis_replica` always starts with `--replicaof 198.18.250.2` (fixed address). After a failover, a `docker compose down` / `up` or restart can
   make the old primary primary again and overwrite writes made on the promoted node. Before restarting after a failover,
   check `ROLE` on both Redis nodes. The fix is to keep the Sentinel config on a volume and not overwrite it.
-- Redis certificates from before the replica and Sentinel names were added do not match those hostnames. Reissue them:
+- Redis certificates from before the fixed Redis and Sentinel addresses were added do not cover those addresses. Reissue them:
   stop the stack, delete `secrets/redis/tls_cert.pem` and `secrets/redis/tls_key.pem`, run
   `python -m common.init_secrets secrets` and start the stack again. Other secrets are kept.
 - Protected requests are refused until the rebuilt state's ready marker is valid after a Redis failover.
