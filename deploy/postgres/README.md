@@ -17,7 +17,7 @@ start it and prints this file's path. Migrate by dump and restore, with the old 
 
 1. Stop the writers: `docker compose stop gateway record_writer admin demo_api`.
 2. Dump the database with the old image, to a file outside the repository:
-   `docker compose exec -T postgres su-exec postgres pg_dump -Fc -d horkos > <backup-outside-repo>.dump`
+   `docker compose exec -T postgres pg_dump -U postgres -Fc -d horkos > <backup-outside-repo>.dump`
 3. Check the dump is non-empty and readable, then stop the stack: `docker compose down`.
 4. Remove the old volume only after step 3 succeeds: `docker volume rm horkos_postgres_data`.
 5. Start the cluster: `docker compose up -d postgres postgres_standby etcd1 etcd2 etcd3`, and wait until both nodes are healthy.

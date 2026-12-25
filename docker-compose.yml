@@ -24,7 +24,7 @@ services:
       - ./secrets/postgres:/run/horkos:ro
       - postgres_data:/var/lib/postgresql/data
     # Healthy only when this node answers and all three service logins exist (a failed login setup must not look healthy).
-    healthcheck: { test: ["CMD-SHELL", "su-exec postgres sh -c 'pg_isready -q -d horkos && [ \"$$(psql -tA -d horkos -c \"SELECT count(*) FROM pg_roles WHERE rolcanlogin AND rolname IN ('horkos_gateway','horkos_record_writer','horkos_admin')\")\" = 3 ]'"], interval: 5s, timeout: 3s, retries: 20 }
+    healthcheck: { test: ["CMD-SHELL", "su-exec postgres sh /deploy/postgres/healthcheck.sh"], interval: 5s, timeout: 3s, retries: 20 }
     networks: [internal, pgcluster]
     depends_on:
       init: { condition: service_completed_successfully }
