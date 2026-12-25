@@ -1,6 +1,7 @@
 import { useEffect, useId, useState, type ChangeEvent } from 'react';
 import { api, ApiError } from '../api';
 import { UNKNOWN_OUTCOME, isAdminRefusal, unknownOutcome, writeError, type Me } from './ui';
+import PathIds from './PathIds';
 
 // docs/contracts.md section 11 (/specs, /specs/publish). API owner only, with a fresh code.
 // The server names the lines that need a tick only in the 422 answer to a publish: "confirm: a, b".
@@ -108,6 +109,8 @@ export default function Publish({ me }: { me: Me }) {
       {actionError && <p className="banner error" role="alert">{actionError}</p>}
 
       {!owner && <p className="muted">API owner role required</p>}
+
+      {owner && <PathIds />}
 
       {owner && (
         <section className="card edit-form" aria-labelledby={`${fileId}-title`}>

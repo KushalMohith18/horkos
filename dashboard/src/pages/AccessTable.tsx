@@ -6,6 +6,9 @@ import { Icon } from './Icon';
 
 // Role names follow docs/contracts.md section 10.
 const ROLES: string[] = ['customer', 'admin'];
+interface Resolution {
+  path_ids: { operation: string; name: string }[];
+}
 const SENSITIVITY_LABEL: Record<Sensitivity, string> = { public_read: 'Public read', normal: 'Normal', sensitive: 'Sensitive' };
 const CONFLICT = 'Someone else changed this table. Check the latest version, then save again.';
 const ROW_CHANGED = 'Someone else changed this rule. The form now shows the latest values: make your change again.';
@@ -59,10 +62,10 @@ export default function AccessTable({ me }: { me: Me }) {
   const { data, error, loading, reload, updatedAt } = useLoad<AccessList>(() =>
     api<AccessList>('GET', '/access-rules'),
   );
-  // Unmapped path IDs block approval of selected non-public rules (docs/design.md section 7). The API owner has no company to read them for.
-  const ids = useLoad<{ path_ids: { operation: string; name: string }[] } | null>(() =>
-    me.role === 'api_owner' ? Promise.resolve(null) : api<{ path_ids: { operation: string; name: string }[] }>('GET', '/identifiers'),
-  );
+  // Unmapped path IDs block approval of selected non-public rules (docs/design.md section 7).
+  // The API owner has no access table; it maps path IDs on the Specification page (PathIds).
+  const ids = useLoad<Resolution>(() => api<Resolution>('GET', '/identifiers'));
+  const pathIds = ids.data?.path_ids ?? [];
   const [selected, setSelected] = useState<Set<number>>(new Set());
   const [notice, setNotice] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
@@ -79,7 +82,7 @@ export default function AccessTable({ me }: { me: Me }) {
   const unapproved = items.filter((r) => !r.approved).length;
   // The server refuses only selected non-public rules that use an unmapped path ID (same check, by operation).
   const selectedOps = new Set(items.filter((r) => selected.has(r.id) && !r.public).map((r) => r.operation));
-  const blockedIds = [...new Set((ids.data?.path_ids ?? []).filter((p) => selectedOps.has(p.operation)).map((p) => p.name))];
+  const blockedIds = [...new Set(pathIds.filter((p) => selectedOps.has(p.operation)).map((p) => p.name))];
 
   // A new table version may have changed a ticked rule: it must be looked at and ticked again.
   useEffect(() => setSelected(new Set()), [data?.version]);
