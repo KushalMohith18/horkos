@@ -11,6 +11,7 @@ from pathlib import Path
 import httpx
 import yaml
 
+from common import init_secrets
 from traffic import latency, measure
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -23,8 +24,12 @@ def _files(tmp_path):
     users.write_text(json.dumps({"c1@acme.test": "seeded-password"}))
     test_key = tmp_path / "test_key"
     test_key.write_text("test-key\n")
-    return ["--url", "http://gateway", "--direct-url", "http://direct", "--hmac-file", str(hmac_file),
-            "--demo-users-file", str(users), "--test-key-file", str(test_key), "--n", "3", "--rate", "1000",
+    init_secrets.main(tmp_path / "secrets")               # real CA and gateway client certificate files
+    s = tmp_path / "secrets"
+    return ["--url", "https://gateway", "--direct-url", "https://direct", "--hmac-file", str(hmac_file),
+            "--demo-users-file", str(users), "--test-key-file", str(test_key),
+            "--ca-file", str(s / "ca" / "ca_cert.pem"), "--client-cert", str(s / "gateway" / "client_cert.pem"),
+            "--client-key", str(s / "gateway" / "client_key.pem"), "--n", "3", "--rate", "1000",
             "--me-n", "3", "--me-rate", "2"]
 
 
@@ -44,7 +49,7 @@ def test_failed_sign_in_stops_the_stack_run_before_any_request(tmp_path, monkeyp
     real = httpx.AsyncClient
 
     def client(*args, base_url, **kwargs):
-        handler = gateway if base_url == "http://gateway" else direct
+        handler = gateway if base_url == "https://gateway" else direct
         return real(transport=httpx.MockTransport(handler), base_url=base_url, **kwargs)
 
     monkeypatch.setattr(latency.httpx, "AsyncClient", client)
