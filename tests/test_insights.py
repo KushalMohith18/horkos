@@ -2,7 +2,7 @@
 false-positive count from feedback, and an alert-vs-block before/after view. Stored events and feedback only.
 In process with fakeredis and the throwaway Postgres from conftest; the session identity is overridden.
 
-Assumed endpoint (not in contracts.md yet): GET /admin/v1/insights, served by admin/routes_insights.py.
+Endpoint: GET /admin/v1/insights (docs/contracts.md section 11), served by admin/routes_insights.py.
 """
 import asyncio
 import time
@@ -72,6 +72,28 @@ async def test_operations_ranked_by_refused_requests_for_own_company_only(store,
     assert "GET /cards" not in counts and "GET /nobody" not in counts
     names = [i["operation"] for i in items]
     assert names.index("POST /orders") < names.index("GET /invoices/{invoice_id}")
+
+
+async def test_revoke_in_block_mode_counts_as_refused(store, app, client):
+    # risk.py turns a block into revoke at the revoke threshold in block mode: still a refusal.
+    store.ingest([ev("rv1", operation="POST /orders", decision="revoke", mode="block"),
+                  ev("rv2", operation="POST /orders", decision="block", mode="block"),
+                  ev("rv3", operation="POST /orders", decision="allow", mode="block")], "9-0")
+    as_user(app)
+    body = (await client.get(URL)).json()
+    assert {i["operation"]: i["refused"] for i in body["operations"]} == {"POST /orders": 2}
+    assert body["before_after"]["after"]["refused"] == 2
+
+
+async def test_false_positive_counts_latest_verdict_per_event(store, app, client):
+    store.ingest([ev("lv1"), ev("lv2"), ev("lv3")], "9-0")
+    store.feedback("acme", "lv1", "false_positive", "a1")
+    store.feedback("acme", "lv1", "confirmed", "a1")          # later verdict wins: not a false positive
+    store.feedback("acme", "lv2", "confirmed", "a1")
+    store.feedback("acme", "lv2", "false_positive", "a1")     # later verdict wins: counted
+    store.feedback("acme", "lv3", "false_positive", "a1")
+    as_user(app)
+    assert (await client.get(URL)).json()["false_positives"] == 2
 
 
 async def test_latency_percentiles_come_from_outcomes_of_own_company(store, app, client):

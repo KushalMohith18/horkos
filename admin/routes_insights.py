@@ -19,7 +19,7 @@ CTE = f"WITH ev AS ({EVENTS.format(where='')}) "
 def _read(store, company: str, since: float):
     with store.transaction(company) as c:
         ops = c.execute(CTE +
-                        "SELECT operation, count(*) FROM ev WHERE ts >= %s AND decision = 'block' "
+                        "SELECT operation, count(*) FROM ev WHERE ts >= %s AND decision IN ('block', 'revoke') "
                         "GROUP BY operation ORDER BY count(*) DESC, operation", (company, since)).fetchall()
         # Outcome rows directly: EVENTS only joins outcomes that share a decision's id.
         lat = c.execute("SELECT count(latency_ms), percentile_cont(0.5) WITHIN GROUP (ORDER BY latency_ms), "
@@ -28,11 +28,12 @@ def _read(store, company: str, since: float):
                         "AND extract(epoch FROM ts) >= %s", (company, since)).fetchone()
         ba = c.execute(CTE +
                        "SELECT count(*) FILTER (WHERE decision = 'would_block' AND mode = 'alert'), "
-                       "count(*) FILTER (WHERE decision = 'block' AND mode = 'block') FROM ev WHERE ts >= %s",
+                       "count(*) FILTER (WHERE decision IN ('block', 'revoke') AND mode = 'block') FROM ev WHERE ts >= %s",
                        (company, since)).fetchone()
         fp = c.execute(CTE +
-                       "SELECT count(DISTINCT f.event_id) FROM feedback f WHERE f.company = %s "
-                       "AND f.verdict = 'false_positive' AND f.event_id IN (SELECT id FROM ev WHERE ts >= %s)",
+                       "SELECT count(*) FROM (SELECT DISTINCT ON (f.event_id) f.verdict FROM feedback f "
+                       "WHERE f.company = %s AND f.event_id IN (SELECT id FROM ev WHERE ts >= %s) "
+                       "ORDER BY f.event_id, f.id DESC) latest WHERE latest.verdict = 'false_positive'",
                        (company, company, since)).fetchone()[0]
     return ops, lat, ba, fp
 
