@@ -3,7 +3,7 @@ import { api } from '../api';
 import { UNKNOWN_OUTCOME, isAdminRefusal, unknownOutcome, writeError, type Me } from './ui';
 
 // docs/contracts.md section 11 (/ownership/import). API owner only, with a fresh code. A preview writes nothing.
-// File format (assumed, the contract does not name it): CSV with a header row.
+// File format: docs/contracts.md section 11. CSV, header row, no quoted fields.
 export interface AccountRow {
   email: string;
   user_id: string;
@@ -30,12 +30,17 @@ async function readRows<T extends object>(file: File | undefined, fields: string
   if (file.size > MAX_BYTES) return `${label}: the file is larger than 1 MB.`;
   const lines = (await file.text()).split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
   if (lines.length < 2) return `${label}: needs a header row and at least one row.`;
+  // No quoting in this format, so a quote character means a value we would split wrongly: refuse the file.
+  if (lines.some((l) => l.includes('"'))) return `${label}: quoted fields are not supported. Remove the quote characters.`;
   const header = lines[0].split(',').map((h) => h.trim());
   if (fields.some((f) => !header.includes(f))) return `${label}: the header must contain ${fields.join(', ')}.`;
-  return lines.slice(1).map((line) => {
-    const cells = line.split(',');
-    return Object.fromEntries(fields.map((f) => [f, (cells[header.indexOf(f)] ?? '').trim()])) as unknown as T;
-  });
+  const rows: T[] = [];
+  for (let i = 1; i < lines.length; i++) {
+    const cells = lines[i].split(',').map((c) => c.trim());
+    if (cells.length !== header.length) return `${label}: line ${i + 1} has ${cells.length} values, expected ${header.length}.`;
+    rows.push(Object.fromEntries(fields.map((f) => [f, cells[header.indexOf(f)]])) as unknown as T);
+  }
+  return rows;
 }
 
 function describeRow(row: Record<string, unknown>): string {
@@ -73,7 +78,9 @@ export default function Import({ me }: { me: Me }) {
   const [objects, setObjects] = useState<ObjectRow[] | null>(null);
   const [usersName, setUsersName] = useState('');
   const [ownersName, setOwnersName] = useState('');
-  const [fileError, setFileError] = useState<string | null>(null);
+  // One error per file, so choosing a valid file does not hide the other file's refusal.
+  const [usersError, setUsersError] = useState<string | null>(null);
+  const [ownersError, setOwnersError] = useState<string | null>(null);
   // The body the last preview ran on. Import is allowed only while the files still give this exact body.
   const [previewed, setPreviewed] = useState<string | null>(null);
   const [preview, setPreview] = useState<ImportResult | null>(null);
@@ -100,20 +107,20 @@ export default function Import({ me }: { me: Me }) {
       const rows = await readRows<AccountRow>(file, USER_FIELDS, 'Users file');
       if (typeof rows === 'string') {
         setAccounts(null);
-        setFileError(rows);
+        setUsersError(rows);
       } else {
         setAccounts(rows);
-        setFileError(null);
+        setUsersError(null);
       }
     } else {
       setOwnersName(file?.name ?? '');
       const rows = await readRows<ObjectRow>(file, OWNER_FIELDS, 'Owners file');
       if (typeof rows === 'string') {
         setObjects(null);
-        setFileError(rows);
+        setOwnersError(rows);
       } else {
         setObjects(rows);
-        setFileError(null);
+        setOwnersError(null);
       }
     }
   }
@@ -182,7 +189,8 @@ export default function Import({ me }: { me: Me }) {
           <span>Owners file (type, id, owner, company)</span>
           <input id={ownersId} type="file" accept=".csv,text/csv" onChange={(ev) => void pick(ev, 'owners')} disabled={!owner || busy} />
         </label>
-        {fileError && <p className="error" role="alert">{fileError}</p>}
+        {usersError && <p className="error" role="alert">{usersError}</p>}
+        {ownersError && <p className="error" role="alert">{ownersError}</p>}
         {(usersName || ownersName) && (
           <p className="muted">
             {usersName && <>Users: {accounts?.length ?? 0} rows. </>}
