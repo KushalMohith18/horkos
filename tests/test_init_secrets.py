@@ -39,10 +39,12 @@ def test_root_init_hands_each_tls_key_to_service_uid_on_first_run_and_rerun(tmp_
     monkeypatch.setattr(init_secrets.os, "geteuid", lambda: 0, raising=False)
     monkeypatch.setattr(init_secrets.os, "chown", lambda p, uid, gid: chowned.append((Path(p).parent.name, Path(p).name, uid)), raising=False)
     expected = {("gateway", "tls_key.pem", 10001), ("demo_api", "tls_key.pem", 10001),
-                ("admin", "tls_key.pem", 10001), ("gateway", "client_key.pem", 10001)}
+                ("admin", "tls_key.pem", 10001), ("payment_fake", "tls_key.pem", 10001),
+                ("redis", "tls_key.pem", 10001), ("postgres", "tls_key.pem", 70),
+                ("gateway", "client_key.pem", 10001)}
     init_secrets.main(tmp_path)
-    assert set(chowned) == expected and len(chowned) == 4
+    assert set(chowned) == expected and len(chowned) == 7
     chowned.clear()
     init_secrets.main(tmp_path)  # keys that already exist are handed over too
-    assert set(chowned) == expected and len(chowned) == 4
+    assert set(chowned) == expected and len(chowned) == 7
     assert not any(name == "ca_key.pem" for _, name, _ in chowned)

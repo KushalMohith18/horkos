@@ -13,6 +13,7 @@ services:
   postgres:
     <<: *app
     image: postgres:17-alpine
+    command: ["postgres", "-c", "ssl=on", "-c", "ssl_cert_file=/run/horkos/tls_cert.pem", "-c", "ssl_key_file=/run/horkos/tls_key.pem"]
     environment: { POSTGRES_DB: horkos, POSTGRES_USER: postgres, POSTGRES_PASSWORD_FILE: /run/horkos/postgres_password }
     volumes:
       - ./secrets/postgres:/run/horkos:ro
@@ -37,7 +38,7 @@ services:
   redis:
     <<: *app
     image: redis:7-alpine
-    command: ["sh", "-c", 'exec redis-server --requirepass "$$(cat /run/horkos/redis_password)" --appendonly yes --appendfsync everysec --maxmemory-policy noeviction']
+    command: ["sh", "-c", 'exec redis-server --requirepass "$$(cat /run/horkos/redis_password)" --port 0 --tls-port 6379 --tls-cert-file /run/horkos/tls_cert.pem --tls-key-file /run/horkos/tls_key.pem --tls-ca-cert-file /run/horkos/ca_cert.pem --tls-auth-clients no --appendonly yes --appendfsync everysec --maxmemory-policy noeviction']
     volumes: ["./secrets/redis:/run/horkos:ro", "redis_data:/data"]
     networks: [internal]
     depends_on: { init: { condition: service_completed_successfully } }
@@ -45,7 +46,7 @@ services:
   demo_api:
     <<: *app
     build: { context: ., dockerfile: demo_api/Dockerfile }
-    environment: { PAYMENT_URL: "http://payment_fake:8000", DEMO_TEST_ENDPOINTS: "1" }
+    environment: { PAYMENT_URL: "https://payment_fake:8000", DEMO_TEST_ENDPOINTS: "1" }
     volumes: ["./secrets/demo_api:/run/horkos:ro"]
     networks: [internal]
     depends_on: { init: { condition: service_completed_successfully } }
