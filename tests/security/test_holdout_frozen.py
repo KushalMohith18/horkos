@@ -16,7 +16,7 @@ def manifest():
 
 def test_every_frozen_file_matches_its_sha256():
     listed = manifest()
-    on_disk = {p.name for p in HOLDOUT.iterdir() if p.is_file() and p.name != "SHA256"}
+    on_disk = {p.name for p in HOLDOUT.iterdir() if p.is_file() and p.name not in ("SHA256", "RESULT.txt")}  # RESULT.txt is the run output (#10), not part of the set
     assert set(listed) == on_disk, "files added or removed since the set was frozen"
     for name, digest in listed.items():
         assert hashlib.sha256((HOLDOUT / name).read_bytes()).hexdigest() == digest, name

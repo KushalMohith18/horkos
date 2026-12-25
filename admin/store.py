@@ -1,7 +1,7 @@
 """PostgreSQL store for events, audit and feedback (schema: common/schema.sql). Parameterised SQL only.
 
-Every read and write of company data names the company: it is in the query and it scopes the transaction for
-row-level security. The event writer uses its own connection as horkos_record_writer; everything else is horkos_admin.
+Every read and write of company data names the company: it is in the query and it picks the login the transaction runs
+on, which is what row-level security reads. The event writer is horkos_record_writer; the API owner has its own login.
 No `await` happens inside a transaction, so requests never interleave on a connection.
 shortcut: blocking calls on the event loop, move to psycopg's async pool if database latency shows in the dashboard.
 """
@@ -13,7 +13,7 @@ from fastapi import HTTPException
 from psycopg.rows import dict_row
 from psycopg.types.json import Jsonb
 
-from common import db, keys
+from common import db, keys, seed
 from common.events import Event
 
 log = logging.getLogger("admin.store")
@@ -30,9 +30,11 @@ EVENTS = """
 SELECT DISTINCT ON (d.event_id) d.event_id AS id, l.kind, extract(epoch FROM d.ts)::float8 AS ts, d.request_id,
        d.user_id, d.role, d.session_ref, d.operation, l.status, l.decision, l.reasons, l.score, d.mode,
        l.latency_ms, l.snapshot
-FROM events d JOIN events l ON l.company = d.company AND l.event_id = d.event_id AND (l.id = d.id OR l.kind = 'outcome')
+FROM events d CROSS JOIN LATERAL (SELECT * FROM events n
+    WHERE n.company = d.company AND n.event_id = d.event_id AND (n.id = d.id OR n.kind = 'outcome')
+    ORDER BY n.id DESC LIMIT 1) l
 WHERE d.company = %s AND d.kind = 'decision'{where}
-ORDER BY d.event_id, d.id, l.id DESC
+ORDER BY d.event_id, d.id
 """
 
 
@@ -44,19 +46,23 @@ class Unavailable(HTTPException):
 
 
 class Store:
-    def __init__(self, dsn: str | None = None, writer_dsn: str | None = None):
-        """Without a DSN each role connects with its secret file. Connections are opened on first use."""
-        self._dsns = {db.ADMIN_ROLE: dsn, db.WRITER_ROLE: writer_dsn}
+    def __init__(self, dsn=None, writer_dsn: str | None = None):
+        """Without a DSN each login connects with its secret file. `dsn` may be a function of the login name.
+        Connections are opened on first use, one per login."""
+        self._dsn, self._writer_dsn = dsn, writer_dsn
         self._conns: dict = {}
+        self._open: list[str] = []  # logins of the open admin transactions, outermost first
         self._led = None  # writer connection that holds the leader lock
 
-    def _connection(self, role: str):
-        conn = self._conns.get(role)
+    def _connection(self, login: str):
+        conn = self._conns.get(login)
         if conn is None or conn.closed:
-            dsn = self._dsns[role]
-            conn = psycopg.connect(dsn) if dsn else db.connect(role)
+            dsn = self._writer_dsn if login == db.WRITER_ROLE else self._dsn
+            if callable(dsn):
+                dsn = dsn(login)
+            conn = psycopg.connect(dsn) if dsn else db.connect(login)
             conn.autocommit = True  # transactions are explicit
-            self._conns[role] = conn
+            self._conns[login] = conn
         return conn
 
     def close(self) -> None:
@@ -65,17 +71,31 @@ class Store:
         self._conns.clear()
 
     @contextmanager
-    def transaction(self, company: str | None = None, role: str = db.ADMIN_ROLE):
-        """Yields a cursor. Nested calls join the outer transaction. Without a company no company row is visible."""
+    def transaction(self, company: str | None = None, role: str = db.ADMIN_ROLE, owner: bool = False):
+        """Yields a cursor on the company's login, or the API owner login. Nested calls on one login join the outer
+        transaction, and so does an admin call that names no company. Outside one, no company row is visible."""
+        # A name that is no provisioned company gets the unscoped login, which sees no company rows.
+        login = db.API_OWNER_LOGIN if owner else db.login_name(role, company if company in seed.COMPANIES else None)
+        if login == db.ADMIN_ROLE and company is None and self._open:
+            login = self._open[-1]
+        admin = login != db.WRITER_ROLE
         try:
-            conn = self._connection(role)
+            conn = self._connection(login)
             with conn.transaction(), conn.cursor() as c:
-                if company:  # an empty company sets nothing, so row-level security returns no rows
-                    db.set_company(c, company)
-                yield c
+                if admin:
+                    self._open.append(login)
+                try:
+                    yield c
+                finally:
+                    if admin:
+                        self._open.pop()
         except (psycopg.OperationalError, psycopg.InterfaceError) as exc:
             log.error("database unavailable: %s", type(exc).__name__)
             raise Unavailable() from exc
+
+    def account_transaction(self, company: str | None):
+        """For an account change and its audit entry: both on the login that may write the entry, so they commit together."""
+        return self.transaction(company, owner=company is None)
 
     def _rows(self, company: str, sql: str, args) -> list[dict]:
         with self.transaction(company) as c:
@@ -258,9 +278,7 @@ class Store:
         c.execute("SELECT append_audit(%s, %s, %s, %s, to_jsonb(%s::text))", (company, actor, action, target, detail))
 
     def audit(self, company: str | None, actor: str, action: str, target: str, detail: str) -> None:
-        with self.transaction(company) as c:
-            if company is None:  # API owner entries have no company; the database accepts them only in this declared session
-                db.set_api_owner(c)
+        with self.transaction(company, owner=company is None) as c:  # no company: the API owner's entry
             self._append(c, company, actor, action, target, detail)
 
     def feedback(self, company: str, event_id: str, verdict: str, actor: str) -> None:

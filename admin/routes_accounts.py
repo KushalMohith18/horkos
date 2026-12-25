@@ -76,7 +76,7 @@ async def create_account(body: NewAccount, request: Request, user: User = Depend
         raise HTTPException(409, "username is taken")
     setup_code = secrets.token_urlsafe(12)
     password_hash = await new_hash(setup_code)  # the setup code is the first password; it must be changed at once
-    with request.app.state.store.transaction(body.company):
+    with request.app.state.store.account_transaction(body.company):
         if not accounts.create(request.app.state.store, body.username, body.company, body.role, password_hash,
                                accounts.hash_code(setup_code)):
             raise HTTPException(409, "username is taken")
@@ -94,7 +94,7 @@ async def change_role(username: str, body: RoleChange, request: Request, user: U
     company = None if body.role == "api_owner" else target["company"]
     if company is None and body.role != "api_owner":
         raise HTTPException(422, "this account has no company for its role")
-    with request.app.state.store.transaction(target["company"]):
+    with request.app.state.store.account_transaction(target["company"]):
         _claim(request, username, target)
         accounts.set_role(request.app.state.store, username, company, body.role)
         _audit(request, target["company"], user.username, "account.role_changed", username,
@@ -109,7 +109,7 @@ async def disable_account(username: str, request: Request, user: User = Depends(
     target = _target(request, username)
     if target is None:
         raise HTTPException(404, "no such account")
-    with request.app.state.store.transaction(target["company"]):
+    with request.app.state.store.account_transaction(target["company"]):
         _claim(request, username, target)
         accounts.disable(request.app.state.store, username)
         _audit(request, target["company"], user.username, "account.disabled", username, "")
@@ -123,7 +123,7 @@ async def reset_account(username: str, request: Request, user: User = Depends(re
         raise HTTPException(404, "no such account")
     setup_code = secrets.token_urlsafe(12)  # shown once, to the API owner; it is also the temporary password
     password_hash = await new_hash(setup_code)  # the old password stops working at once
-    with request.app.state.store.transaction(target["company"]):
+    with request.app.state.store.account_transaction(target["company"]):
         _claim(request, username, target)
         accounts.reset(request.app.state.store, username, password_hash, accounts.hash_code(setup_code))
         _audit(request, target["company"], user.username, "account.reset", username, "")

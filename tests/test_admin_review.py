@@ -103,7 +103,7 @@ async def test_failed_commit_changes_nothing_and_leaves_no_open_transaction(app,
         fail_next_commit(store, monkeypatch)
         r = await c.post(f"{API}/sessions/{REF}/revoke", json={"reason": "r"})
         assert r.status_code == 503 and not await redis.exists(keys.revoked("acme", REF))
-        assert store._conns[db.ADMIN_ROLE].info.transaction_status == psycopg.pq.TransactionStatus.IDLE
+        assert store._conns[db.login_name(db.ADMIN_ROLE, "acme")].info.transaction_status == psycopg.pq.TransactionStatus.IDLE
         assert "session.revoke" not in actions(store)
         assert (await c.post(f"{API}/sessions/{REF}/revoke", json={"reason": "r"})).status_code == 204
         store.ingest([ev(id="e2")], "2-0")

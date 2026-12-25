@@ -48,7 +48,13 @@ LAYOUT = {
     "pg_gateway_password": ["postgres", "postgres_standby", "gateway"],
     "pg_writer_password": ["postgres", "postgres_standby", "record_writer", "admin"],  # the record writer service (writer/)
     "pg_admin_password": ["postgres", "postgres_standby", "admin"],
+    "pg_horkos_admin_owner_password": ["postgres", "postgres_standby", "admin"],  # API owner login, no company
 }
+# One login per company for gateway and admin (common/pg_init.sh), so each session is bound to its company in the database.
+# The record writer has no per-company login: it is one trusted component (see common/schema.sql).
+for _company in COMPANIES:
+    LAYOUT[f"pg_horkos_gateway_{_company}_password"] = ["postgres", "postgres_standby", "gateway"]
+    LAYOUT[f"pg_horkos_admin_{_company}_password"] = ["postgres", "postgres_standby", "admin"]
 
 
 def _keypair() -> tuple[bytes, bytes]:

@@ -16,7 +16,7 @@ def reset(store, users: dict, username: str) -> tuple[str, str]:
     if user is None:
         raise ValueError("no dashboard account with this username")
     password, setup_code = secrets.token_urlsafe(12), secrets.token_urlsafe(12)
-    with store.transaction():  # no reset without its audit row
+    with store.account_transaction(user["company"]):  # no reset without its audit row
         accounts.reset(store, username, auth.hash_password(password), accounts.hash_code(setup_code))
         store.audit(user["company"], "operator", "account.reset", f"user:{username}", "")
     return password, setup_code
