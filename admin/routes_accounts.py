@@ -118,9 +118,10 @@ async def reset_account(username: str, request: Request, user: User = Depends(re
     target = _target(request, username)
     if target is None:
         raise HTTPException(404, "no such account")
-    setup_code = secrets.token_urlsafe(12)  # shown once, to the API owner; the account sets a new password with it
+    setup_code = secrets.token_urlsafe(12)  # shown once, to the API owner; it is also the temporary password
+    password_hash = await new_hash(setup_code)  # the old password stops working at once
     with request.app.state.store.transaction(target["company"]):
         _claim(request, username, target)
-        accounts.force_new_setup(request.app.state.store, username, accounts.hash_code(setup_code))
+        accounts.reset(request.app.state.store, username, password_hash, accounts.hash_code(setup_code))
         _audit(request, target["company"], user.username, "account.reset", username, "")
     return {"username": username, "setup_code": setup_code}

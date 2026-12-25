@@ -149,13 +149,20 @@ async def test_reset_ends_the_target_sessions_at_once_and_forces_password_again(
 
     r = await owner.post(ACCOUNTS + "/acme-admin/reset", headers=_csrf(csrf))
     assert r.status_code == 200, r.text  # docs/contracts.md: one-time setup code is returned
-    assert r.json()["setup_code"]
+    setup_code = r.json()["setup_code"]
+    assert setup_code
 
     assert (await admin.get(P + "/auth/me")).status_code == 401
     assert (await admin.get(P + "/events")).status_code == 401
-    again = await _client(app).post(P + "/auth/login",
-                                    json={"username": "acme-admin", "password": NEW["acme-admin"]})
-    assert again.json() == {"next": "password"}
+    # The old password is revoked at once: it gets 401, and the setup code is the password that signs in.
+    old = await _client(app).post(P + "/auth/login", json={"username": "acme-admin", "password": NEW["acme-admin"]})
+    assert old.status_code == 401, old.text
+    again = _client(app)
+    r = await again.post(P + "/auth/login", json={"username": "acme-admin", "password": setup_code})
+    assert r.json() == {"next": "password"}, r.text
+    r = await again.post(P + "/auth/password", json={"new_password": "admin-password-reset-1",
+                                                     "setup_code": setup_code})
+    assert r.json() == {"next": "enroll"}, r.text
 
 
 async def test_disable_ends_the_target_session_and_blocks_sign_in(app, clock):

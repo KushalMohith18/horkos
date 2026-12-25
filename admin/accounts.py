@@ -72,11 +72,5 @@ def set_role(store, username: str, company: str | None, role: str) -> None:
 
 
 def disable(store, username: str) -> None:
-    """Voids every session and blocks sign-in until the account is created again."""
+    """Voids every session and blocks sign-in. The name stays taken: create refuses it with 409."""
     _update(store, username, "disabled = 1, version = version + 1", "", (username,))
-
-
-def force_new_setup(store, username: str, setup_hash: str) -> None:
-    """Forces a new password and a new second factor with a new setup code. The old password stays valid until changed."""
-    _update(store, username, "setup_hash = %s, must_change = 1, mfa = NULL, version = version + 1", "",
-            (setup_hash, username))
