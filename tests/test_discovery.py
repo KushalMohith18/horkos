@@ -168,3 +168,14 @@ async def test_scan_upload_by_a_non_admin_is_refused_403(store):
 async def test_malformed_scan_upload_is_refused(client):
     r = await client.post(f"{PREFIX}/discovery/scan", files={"file": ("scan.json", b'{"tables": 1}', "application/json")})
     assert r.status_code == 422
+
+
+async def test_discovery_route_returns_only_the_callers_company(store, app, client):
+    _seed_rule(store, "acme", "GET /orders/{order_id}")
+    _seed_rule(store, "globex", "GET /invoices/{invoice_id}")
+    r = await client.get(f"{PREFIX}/discovery")
+    assert r.status_code == 200
+    body = r.text
+    assert "GET /orders/{order_id}" in body
+    assert "globex" not in body
+    assert "GET /invoices/{invoice_id}" not in body

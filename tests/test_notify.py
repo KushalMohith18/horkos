@@ -159,6 +159,16 @@ async def test_burst_is_rate_limited_per_company(secrets, posts):
     assert len(posts) == notify.PER_MINUTE
 
 
+async def test_rate_limited_alert_is_logged_without_payload(secrets, posts, caplog):
+    secrets({"acme": DEST})
+    for _ in range(notify.PER_MINUTE):
+        await notify.send("acme", make_event())
+    caplog.clear()
+    assert await notify.send("acme", make_event()) is False
+    assert "rate limited" in caplog.text
+    assert DEST not in caplog.text
+
+
 async def test_unreachable_target_does_not_delay_the_caller(secrets, monkeypatch):
     # A real POST to a port that refuses connections: the caller must not wait for it.
     s = socket.socket()

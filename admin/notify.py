@@ -60,7 +60,10 @@ async def send(company: str, event) -> bool:
     if severity(event.decision, event.reasons) != "high":
         return False
     url = _destination(company)
-    if url is None or not _allowed(company):
+    if url is None:
+        return False
+    if not _allowed(company):
+        log.warning("alert rate limited; not sent")
         return False
     try:
         key = config.secret("alert_hmac")

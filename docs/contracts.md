@@ -29,7 +29,7 @@ Host ports can be overridden with `HORKOS_GATEWAY_PORT` and `HORKOS_DASHBOARD_PO
 
 Secret files are generated once into `./secrets/<service>/` (gitignored). Host scripts read `secrets/client/`:
 `demo_users.json` ({email: password}), `test_key`, `dashboard_users.json` ([{username, company, role, password}]).
-`alert_hmac` (generated, record_writer only) signs alert webhooks: `X-Horkos-Alert-Timestamp` and `X-Horkos-Alert-Signature` = hex HMAC-SHA256(alert_hmac, ts + "." + body). `alert_destinations` is written by the operator, never generated: JSON {company: https URL}; a missing or bad file turns alerts off. Alert body: event_id, ts, severity, decision, reasons, operation, status only.
+`alert_hmac` (generated, record_writer only) signs alert webhooks: `X-Horkos-Alert-Timestamp` and `X-Horkos-Alert-Signature` = hex HMAC-SHA256(alert_hmac, ts + "." + body). `secrets/record_writer/alert_destinations` is written by the operator, never generated: JSON {company: https URL}; a missing or bad file turns alerts off. Only `record_writer` joins the non-internal `alerts` network, so it is the only service that can reach these URLs; `edge` and the internal services stay off it. Alert body: event_id, ts, severity, decision, reasons, operation, status only.
 
 ## 3. Seed data (`common/seed.py`)
 - Companies: `acme`, `globex`. Per company: customers `c1`, `c2`; admins `a1`, `a2`.
@@ -196,6 +196,8 @@ no session is 401. Times are unix seconds. Errors: {error}.
 | GET /events?decision=&user=&before=&limit=50 | {items:[{id,ts,user_id,role,operation,decision,reasons,status,count,severity}], next}; `next` is an opaque string, pass it back as `before`; severity is high, medium or low, derived from decision and reasons (admin/severity.py) |
 | GET /events/{id} | event record + {severity, messages:[text], action, call_chain:[op], session_revoked} |
 | POST /events/{id}/feedback | {verdict:"false_positive"/"confirmed"} -> 204 (admin) |
+| GET /discovery | {suggestions:[{operation,evidence:[{source,...}]}], graph}: drafted rules and the relationship graph of the caller's company only (any signed-in company user); reads only, nothing changes |
+| POST /discovery/scan | multipart `file` (JSON scan, max 1 MB, Content-Length required) -> same shape as GET /discovery; company admin with step-up; the scan is not stored, no rule changes, audited as discovery.scan |
 | GET /blocks | {revoked_sessions:[{session_ref,user_id,reason,since,until}], locked_users:[{user_id,reason,since,until}]}: the company's unlifted, unexpired revocations and locks (viewer and admin; API owner denied) |
 | POST /claims/{id}/release | {reason} -> 204: company admin with step-up, audited as claim.release in the same commit as the change; claimed -> released only. Unknown or foreign id is 404; settled (final) or already released is 409. Limit: release only a stuck attempt (backend outcome unknown or 5xx), and only after checking the backend. An early release lets a second request take the claim; the first request's settle then matches nothing, so a successful use can stay reusable |
 | POST /sessions/{session_ref}/revoke, /unblock; POST /users/{user_id}/unblock | {reason} -> 204 (admin) |
