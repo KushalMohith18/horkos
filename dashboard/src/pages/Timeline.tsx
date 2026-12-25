@@ -3,20 +3,22 @@ import { api } from "../api";
 import { usePoll } from "../usePoll";
 import {
   DECISION_INFO,
+  REASON_INFO,
   formatTime,
   isoTime,
   type Decision,
   type EventItem,
   type EventList,
+  type Insights,
   type Me,
   type Summary,
   type Timeline as TimelineData,
   type TimelineBucket,
 } from "../types";
-import Drawer, { DecisionTag, Reasons } from "./Drawer";
+import Drawer, { DecisionTag, SeverityTag } from "./Drawer";
 import { ConnectionLost, LoadError, Skeleton } from "./ui";
 import { Icon } from "./Icon";
-import { BlurText, CountUp, SpotlightCard } from "../components/ReactBits";
+import { CountUp } from "../components/ReactBits";
 
 const ORDER: Decision[] = ["allow", "flag", "would_block", "block", "revoke"];
 const POLL_MS = 1000; // worst case shows an event 1 s after it is stored, plus the request
@@ -27,10 +29,6 @@ function filterQuery(decision: string, user: string): string {
   if (user.trim()) params.set("user", user.trim());
   const text = params.toString();
   return text ? `&${text}` : "";
-}
-
-function bucketTotal(bucket: TimelineBucket): number {
-  return ORDER.reduce((sum, key) => sum + bucket[key], 0);
 }
 
 // A second cue besides colour (NFR-10). Allowed stays solid.
@@ -45,18 +43,25 @@ function patternFill(key: Decision) {
   return PATTERNS[key] ? `url(#pattern-${key})` : "none";
 }
 
+// Two panels on one time axis, each with its own scale: allowed traffic would otherwise flatten the refusals.
+const REFUSED: Decision[] = ["flag", "would_block", "block", "revoke"];
+const TOP = { base: 132, max: 96 };
+const BOTTOM = { base: 200, max: 40 };
+
 function StackedChart({ buckets }: { buckets: TimelineBucket[] }) {
   const [hovered, setHovered] = useState<number | null>(null);
-  const width = 600;
-  const height = 200;
-  const max = Math.max(1, ...buckets.map(bucketTotal));
-  const slot = buckets.length ? width / buckets.length : width;
+  const refusedOf = (b: TimelineBucket) => REFUSED.reduce((sum, key) => sum + b[key], 0);
+  const refusedMax = Math.max(0, ...buckets.map(refusedOf));
+  const allowMax = Math.max(0, ...buckets.map((b) => b.allow));
+  const slot = buckets.length ? 100 / buckets.length : 100;
   const totals = ORDER.map((key) => `${DECISION_INFO[key].label} ${buckets.reduce((s, b) => s + b[key], 0)}`);
   const activeBucket = hovered !== null ? buckets[hovered] : null;
+  const leave = (i: number) => setHovered((prev) => (prev === i ? null : prev));
 
   return (
     <figure className="chart">
-      <svg viewBox={`0 0 ${width} ${height}`} role="img" aria-label={`Last hour, all buckets: ${totals.join(", ")}.`} preserveAspectRatio="none">
+      {/* No viewBox: x in percent and y in pixels, so the text is not stretched. */}
+      <svg role="group" aria-label={`Last hour, all buckets: ${totals.join(", ")}.`}>
         <defs>
           {ORDER.map((key) =>
             PATTERNS[key] ? (
@@ -66,25 +71,45 @@ function StackedChart({ buckets }: { buckets: TimelineBucket[] }) {
             ) : null,
           )}
         </defs>
+        <text className="chart-label" x="0" y="12">Refused and flagged, max {refusedMax}</text>
+        <text className="chart-label" x="0" y="152">Allowed, max {allowMax}</text>
         {buckets.map((bucket, i) => {
-          let y = height;
+          let y = TOP.base;
+          const x = `${i * slot + slot * 0.2}%`;
+          const w = `${slot * 0.6}%`;
+          const refused = refusedOf(bucket);
+          const segments = ORDER.map((key) => {
+            const allow = key === "allow";
+            if (bucket[key] <= 0) return null;
+            const h = allow
+              ? Math.max(4, (bucket[key] / allowMax) * BOTTOM.max)
+              : Math.max(4, (bucket[key] / refusedMax) * TOP.max);
+            const top = allow ? BOTTOM.base - h : (y -= h);
+            return (
+              <g key={key}>
+                <rect className={`seg seg-${key}`} x={x} y={top} width={w} height={h} />
+                <rect fill={patternFill(key)} x={x} y={top} width={w} height={h} />
+              </g>
+            );
+          });
           return (
             <g
               key={bucket.ts}
+              role="img"
+              tabIndex={0}
+              aria-label={`${formatTime(bucket.ts)}: ${ORDER.map((k) => `${DECISION_INFO[k].label} ${bucket[k]}`).join(", ")}`}
               onPointerEnter={() => setHovered(i)}
-              onPointerLeave={() => setHovered((prev) => (prev === i ? null : prev))}
+              onPointerLeave={() => leave(i)}
+              onFocus={() => setHovered(i)}
+              onBlur={() => leave(i)}
             >
-              {ORDER.map((key) => {
-                const h = (bucket[key] / max) * height;
-                y -= h;
-                return h > 0 ? (
-                  <g key={`${i}-${key}`}>
-                    <rect className={`seg seg-${key}`} x={i * slot + 8} y={y} width={slot - 16} height={h} />
-                    <rect fill={patternFill(key)} x={i * slot + 8} y={y} width={slot - 16} height={h} />
-                  </g>
-                ) : null;
-              })}
-              <rect x={i * slot} y={0} width={slot} height={height} fill="transparent" />
+              {segments}
+              {refused > 0 && (
+                <text className="chart-total" x={`${i * slot + slot / 2}%`} y={y - 4} textAnchor="middle">
+                  {refused}
+                </text>
+              )}
+              <rect x={`${i * slot}%`} y="0" width={`${slot}%`} height="100%" fill="transparent" />
             </g>
           );
         })}
@@ -107,7 +132,6 @@ function StackedChart({ buckets }: { buckets: TimelineBucket[] }) {
             <time dateTime={isoTime(buckets[buckets.length - 1].ts)}>{formatTime(buckets[buckets.length - 1].ts)}</time>
           </>
         ) : null}
-        <span className="chart-max">Max {Math.max(0, ...buckets.map(bucketTotal))} per 10 minutes</span>
       </p>
       <ul className="legend">
         {ORDER.map((key) => (
@@ -154,34 +178,94 @@ function BucketTable({ buckets }: { buckets: TimelineBucket[] }) {
   );
 }
 
-function CountCards({ summary, loading }: { summary: Summary | null; loading: boolean }) {
+function Why({ codes, messages }: { codes: string[]; messages?: string[] }) {
+  if (codes.length === 0) return <>{"\u2014"}</>;
+  return (
+    <>
+      {messages?.[0] ?? REASON_INFO[codes[0]]?.label ?? codes[0]} <span className="mono muted">{codes[0]}</span>
+      {codes.length > 1 && <span className="muted"> +{codes.length - 1}</span>}
+    </>
+  );
+}
+
+const LEADING: Decision[] = ["block", "revoke", "would_block", "flag"];
+
+function CountCards({
+  summary,
+  loading,
+  decision,
+  onPick,
+}: {
+  summary: Summary | null;
+  loading: boolean;
+  decision: string;
+  onPick: (decision: string) => void;
+}) {
   const value = (n: number | undefined) =>
     loading ? <span className="skeleton" aria-hidden="true" /> : n === undefined ? "\u2014" : <CountUp value={n} />;
   return (
     <section className="cards" aria-label="Counts in the last 60 minutes">
-      {ORDER.map((key) => (
-        <SpotlightCard key={key} accent={key} className="count">
+      {LEADING.map((key) => (
+        <button
+          key={key}
+          type="button"
+          className="card count"
+          aria-pressed={decision === key}
+          onClick={() => onPick(decision === key ? "" : key)}
+        >
           <DecisionTag decision={key} />
-          <p className="count-value">{value(summary?.totals[key])}</p>
-        </SpotlightCard>
+          <span className="count-value">{value(summary?.totals[key])}</span>
+        </button>
       ))}
-      <SpotlightCard accent="incidents" className="count">
+      <div className="card count count-small">
+        <DecisionTag decision="allow" />
+        <span className="count-value">{value(summary?.totals.allow)}</span>
+      </div>
+      <div className="card count count-small">
         <span className="tag d-neutral">
           <Icon name="warning" /> Open incidents
         </span>
-        <p className="count-value">{value(summary?.open_incidents)}</p>
-      </SpotlightCard>
+        <span className="count-value">{value(summary?.open_incidents)}</span>
+      </div>
+      <p className="cards-caption muted">Last 60 minutes</p>
     </section>
   );
 }
 
-function countCell(count: number) {
-  if (count <= 1) return count;
+function TopRefused({ ms }: { ms: number }) {
+  const insights = usePoll(() => api<Insights>("GET", "/insights?minutes=60"), ms);
+  const data = insights.data;
+  const rows = (data?.operations ?? []).slice(0, 5);
+  const max = Math.max(1, ...rows.map((r) => r.refused));
+  const p95 = data?.latency?.p95_ms;
+  const marked = data?.false_positives;
   return (
-    <>
-      <span className="count-chip" aria-hidden="true">x{count}</span>
-      <span className="sr-only">{count} similar events</span>
-    </>
+    <div className="card">
+      <h2 className="section-title">Most refused operations</h2>
+      {!data ? (
+        <p className="muted">{insights.error != null ? "Could not load refused operations." : "Loading..."}</p>
+      ) : rows.length === 0 ? (
+        <p className="muted">No operation was refused in the last 60 minutes.</p>
+      ) : (
+        <ul className="top-ops">
+          {rows.map((r) => (
+            <li key={r.operation}>
+              <span className="mono">{r.operation}</span>
+              <span className="top-count">{r.refused}</span>
+              <span className="top-bar" aria-hidden="true">
+                <span style={{ width: `${(r.refused / max) * 100}%` }} />
+              </span>
+            </li>
+          ))}
+        </ul>
+      )}
+      {data && (
+        <p className="muted">
+          Gateway p95 latency: {p95 == null ? "Not measured" : `${Math.round(p95)} ms`} · False positives marked:{" "}
+          {marked ?? "Not measured"}
+        </p>
+      )}
+    </div>
   );
 }
 
@@ -211,6 +295,7 @@ export default function Timeline({ me }: { me: Me }) {
   );
   // Bumped on every filter change so a late "Load older" answer is dropped.
   const filterGen = useRef(0);
+  const userInput = useRef<HTMLInputElement>(null);
 
   // Rows fetched under a previous filter are never shown (or frozen) under the new one.
   const current = events.data?.filters === filters ? events.data : null;
@@ -240,6 +325,9 @@ export default function Timeline({ me }: { me: Me }) {
     setOlderCursor(undefined);
     setOlderError(null);
     setFrozen(null);
+    // The table is replaced by a skeleton: no blur or leave event releases the hold.
+    setFocusHold(false);
+    setPointerHold(false);
     void events.reload();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [decision, user]);
@@ -307,8 +395,9 @@ export default function Timeline({ me }: { me: Me }) {
   return (
     <section aria-labelledby="timeline-title" className="page">
       <h1 id="timeline-title" className="page-title">
-        <BlurText text="Timeline" />
+        Timeline
       </h1>
+      <p className="page-sub">API calls the gateway checked, and why any were refused</p>
 
       {summary.error != null && summary.data == null ? (
         <LoadError message="Could not load events." onRetry={() => void summary.reload()} />
@@ -316,7 +405,12 @@ export default function Timeline({ me }: { me: Me }) {
 
       <ConnectionLost since={staleSince.length > 0 ? formatTime(Math.floor(Math.min(...staleSince) / 1000)) : null} />
 
-      <CountCards summary={summary.data} loading={!summary.data && !summary.error} />
+      <CountCards
+        summary={summary.data}
+        loading={!summary.data && !summary.error}
+        decision={decision}
+        onPick={setDecision}
+      />
 
       <div className="card">
         <div className="row-between">
@@ -343,7 +437,10 @@ export default function Timeline({ me }: { me: Me }) {
         )}
       </div>
 
+      <TopRefused ms={paused ? 0 : 10_000} />
+
       <div className="card">
+        <h2 className="section-title">Events</h2>
         <form className="filters" onSubmit={(e) => e.preventDefault()} aria-label="Filter events">
           <label className="field">
             <span>Decision</span>
@@ -358,7 +455,7 @@ export default function Timeline({ me }: { me: Me }) {
           </label>
           <label className="field">
             <span>User ID</span>
-            <input value={user} maxLength={64} onChange={(e) => setUser(e.target.value)} autoComplete="off" />
+            <input ref={userInput} value={user} maxLength={64} onChange={(e) => setUser(e.target.value)} autoComplete="off" />
           </label>
           <button
             type="button"
@@ -416,10 +513,11 @@ export default function Timeline({ me }: { me: Me }) {
               <thead>
                 <tr>
                   <th scope="col">Time</th>
+                  <th scope="col">Severity</th>
                   <th scope="col">Decision</th>
-                  <th scope="col">User</th>
+                  <th scope="col">User and role</th>
                   <th scope="col">Operation</th>
-                  <th scope="col">Reason</th>
+                  <th scope="col">Why</th>
                   <th scope="col">Status</th>
                   <th scope="col">Count</th>
                 </tr>
@@ -441,16 +539,39 @@ export default function Timeline({ me }: { me: Me }) {
                       </button>
                     </td>
                     <td>
+                      <SeverityTag severity={e.severity} />
+                    </td>
+                    <td>
                       <DecisionTag decision={e.decision} />
                     </td>
-                    <td className="mono">{e.user_id ?? "\u2014"}</td>
+                    <td className="mono">
+                      {e.user_id ? (
+                        <button
+                          type="button"
+                          className="user-btn"
+                          title="Show only this user"
+                          onClick={(ev) => {
+                            ev.stopPropagation();
+                            userInput.current?.focus();
+                            setUser(e.user_id ?? "");
+                          }}
+                        >
+                          {e.user_id}
+                        </button>
+                      ) : (
+                        "\u2014"
+                      )}
+                      {e.role && <div className="muted">{e.role}</div>}
+                    </td>
                     <td className="mono">
                       {e.operation}
                       {e.object_id && <div className="muted">{e.object_id}</div>}
                     </td>
-                    <td><Reasons codes={e.reasons} messages={e.messages} /></td>
+                    <td>
+                      <Why codes={e.reasons} messages={e.messages} />
+                    </td>
                     <td>{e.status ?? "\u2014"}</td>
-                    <td>{countCell(e.count)}</td>
+                    <td>{e.count > 1 ? `${e.count} similar in one minute` : e.count}</td>
                   </tr>
                 ))}
               </tbody>

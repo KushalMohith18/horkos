@@ -16,6 +16,7 @@ const events: EventItem[] = Array.from({ length: 60 }, (_, i) => ({
   reasons: i % 4 === 0 ? [] : ["NOT_OWNER"],
   status: i % 5 === 0 ? 403 : 200,
   count: i % 9 === 0 ? 50 : 1,
+  severity: (["low", "low", "low", "medium", "medium", "high", "high"] as const)[i % 7],
 }));
 
 function detail(id: string): EventDetail {
@@ -92,6 +93,10 @@ export async function mockApi<T>(method: string, path: string, body?: unknown): 
   if (method === "POST" && route === "/auth/mfa/verify") return { username: "mock.admin", company: "demo", role: "admin", csrf_token: "mock" } as T;
   if (method === "POST" && route === "/auth/logout") return undefined as T;
   if (method === "GET" && route === "/summary") return summary() as T;
+  if (method === "GET" && route === "/insights") {
+    return { operations: [{ operation: "GET /orders/{order_id}", refused: 7 }], latency: { p95_ms: 6 }, false_positives: 0 } as T;
+  }
+  if (method === "GET" && route === "/guidance/reasons") return { items: [] } as T;
   if (method === "GET" && route === "/timeline") return timeline() as T;
   if (method === "GET" && route === "/events") {
     const decision = url.searchParams.get("decision");

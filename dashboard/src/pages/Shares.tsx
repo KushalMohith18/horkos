@@ -1,7 +1,7 @@
 import { useEffect, useId, useState, type FormEvent } from 'react';
 import { api, ApiError } from '../api';
 import { ADMIN_REQUIRED, ConfirmDialog, ConnectionLost, LoadError, Skeleton, Time, UNKNOWN_OUTCOME, isAdminRefusal, messageOf, unknownOutcome, useLoad, type Me } from './ui';
-import { BlurText, CountBadge } from '../components/ReactBits';
+import { CountBadge } from '../components/ReactBits';
 
 // Shapes of docs/contracts.md section 11 (/shares). Defined here: types.ts is not owned by this ticket.
 export type ShareLevel = 'read' | 'update';
@@ -125,9 +125,10 @@ export default function Shares({ me }: { me: Me }) {
   return (
     <section aria-labelledby="shares-title" className="page">
       <div className="page-head">
-        <h1 id="shares-title" tabIndex={-1}><BlurText text="Sharing" /></h1>
+        <h1 id="shares-title" tabIndex={-1}>Sharing</h1>
         {items.length > 0 && <CountBadge count={items.length} label={`${items.length} shares`} />}
       </div>
+      <p className="page-sub">Records one user has shared with another</p>
 
       {notice && <p className="banner" role="status">{notice}</p>}
       {actionError && <p className="banner error" role="alert">{actionError}</p>}

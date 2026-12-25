@@ -3,7 +3,7 @@ import { api, ApiError } from '../api';
 import type { AccessItem, AccessList, IconName, Sensitivity } from '../types';
 import { ADMIN_REQUIRED, ConfirmDialog, ConnectionLost, LoadError, Skeleton, isAdminRefusal, unknownOutcome, useLoad, writeError, type Me } from './ui';
 import { Icon } from './Icon';
-import { BlurText, CountBadge } from '../components/ReactBits';
+import { CountBadge } from '../components/ReactBits';
 
 // Role names follow docs/contracts.md section 10.
 const ROLES: string[] = ['customer', 'admin'];
@@ -233,13 +233,14 @@ export default function AccessTable({ me }: { me: Me }) {
   return (
     <section aria-labelledby="access-title" className="page">
       <div className="page-head">
-        <h1 id="access-title" ref={titleRef} tabIndex={-1}><BlurText text="Access table" /></h1>
+        <h1 id="access-title" ref={titleRef} tabIndex={-1}>Access table</h1>
         {data && (
           <span className="muted">
             Version {data.version} · <CountBadge count={unapproved} /> need approval
           </span>
         )}
       </div>
+      <p className="page-sub">Who may call each operation, and on which records</p>
 
       {notice && <p className="banner" role="status">{notice}</p>}
       {actionError && <p className="banner error" role="alert">{actionError}</p>}

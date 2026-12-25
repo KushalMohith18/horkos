@@ -1,7 +1,7 @@
 import { useId, useState, type FormEvent } from 'react';
 import { api } from '../api';
 import { ConfirmDialog, ConnectionLost, LoadError, Skeleton, UNKNOWN_OUTCOME, isAdminRefusal, unknownOutcome, useLoad, writeError, type Me } from './ui';
-import { BlurText, CountBadge } from '../components/ReactBits';
+import { CountBadge } from '../components/ReactBits';
 import { Icon } from './Icon';
 
 // Shapes of docs/contracts.md section 11 (/accounts). API owner only; every call needs a fresh code.
@@ -113,9 +113,10 @@ export default function Accounts({ me }: { me: Me }) {
   return (
     <section aria-labelledby="accounts-title" className="page">
       <div className="page-head">
-        <h1 id="accounts-title" tabIndex={-1}><BlurText text="Accounts" /></h1>
+        <h1 id="accounts-title" tabIndex={-1}>Accounts</h1>
         {items.length > 0 && <CountBadge count={items.length} label={`${items.length} accounts`} />}
       </div>
+      <p className="page-sub">Who can sign in to this dashboard</p>
 
       {notice && <p className="banner" role="status">{notice}</p>}
       {actionError && <p className="banner error" role="alert">{actionError}</p>}

@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { api, ApiError } from '../api';
 import { ADMIN_REQUIRED, ConfirmDialog, ConnectionLost, LoadError, Skeleton, Time, UNKNOWN_OUTCOME, isAdminRefusal, messageOf, unknownOutcome, useLoad, type Me } from './ui';
-import { BlurText, CountBadge } from '../components/ReactBits';
+import { CountBadge } from '../components/ReactBits';
 
 // Shapes of docs/contracts.md section 11 (GET /blocks). Defined here: types.ts is not owned by this ticket.
 interface RevokedSession {
@@ -25,6 +25,13 @@ interface BlockList {
 type Target = { kind: 'session'; ref: string; user_id: string } | { kind: 'user'; user_id: string };
 
 const MAX_REASON = 500;
+
+function Until({ ts }: { ts: number }) {
+  const left = Math.ceil(ts - Date.now() / 1000);
+  if (!Number.isFinite(left)) return <Time ts={ts} />;
+  const text = left <= 0 ? 'Expired' : left < 3600 ? `${Math.ceil(left / 60)} min left` : `${Math.floor(left / 3600)} h ${Math.ceil((left % 3600) / 60)} min left`;
+  return <time dateTime={new Date(ts * 1000).toISOString()} title={new Date(ts * 1000).toLocaleString()}>{text}</time>;
+}
 
 export default function Blocks({ me }: { me: Me }) {
   const admin = me.role === 'admin';
@@ -82,8 +89,9 @@ export default function Blocks({ me }: { me: Me }) {
   return (
     <section aria-labelledby="blocks-title" className="page">
       <div className="page-head">
-        <h1 id="blocks-title" tabIndex={-1} ref={titleRef}><BlurText text="Blocks" /></h1>
+        <h1 id="blocks-title" tabIndex={-1} ref={titleRef}>Blocks</h1>
       </div>
+      <p className="page-sub">Sessions and users that are shut out right now</p>
 
       {notice && <p className="banner" role="status">{notice}</p>}
       {actionError && <p className="banner error" role="alert">{actionError}</p>}
@@ -92,7 +100,11 @@ export default function Blocks({ me }: { me: Me }) {
       {loading && !data && <Skeleton label="Loading blocks..." />}
       {error && !data && <LoadError message="Could not load blocks." onRetry={reload} />}
       <ConnectionLost since={error && data ? (updatedAt ? new Date(updatedAt * 1000).toLocaleTimeString() : 'earlier') : null} />
-      {empty && <div className="card empty-state"><p>Nothing is blocked.</p></div>}
+      {empty && (
+        <div className="card empty-state">
+          <p>No session or user is shut out. Single refused requests are on the <a href="#/timeline">Timeline</a>.</p>
+        </div>
+      )}
 
       {sessions.length > 0 && (
         <div className="card card-table">
@@ -116,7 +128,7 @@ export default function Blocks({ me }: { me: Me }) {
                     <td className="mono">{s.user_id}</td>
                     <td>{s.reason}</td>
                     <td><Time ts={s.since} /></td>
-                    <td><Time ts={s.until} /></td>
+                    <td><Until ts={s.until} /></td>
                     <td>
                       <button
                         type="button"
@@ -158,7 +170,7 @@ export default function Blocks({ me }: { me: Me }) {
                     <td className="mono">{u.user_id}</td>
                     <td>{u.reason}</td>
                     <td><Time ts={u.since} /></td>
-                    <td><Time ts={u.until} /></td>
+                    <td><Until ts={u.until} /></td>
                     <td>
                       <button
                         type="button"

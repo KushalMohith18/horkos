@@ -1,9 +1,9 @@
 import { useState } from 'react';
 import { api } from '../api';
 import type { AuditList, EventList } from '../types';
-import { DecisionTag, Reasons } from './Drawer';
+import Drawer, { DecisionTag, Reasons } from './Drawer';
 import { ConnectionLost, LoadError, Skeleton, Time, messageOf, useLoad, type Me } from './ui';
-import { BlurText, CountBadge } from '../components/ReactBits';
+import { CountBadge } from '../components/ReactBits';
 
 interface Revocation {
   session_ref?: string;
@@ -19,13 +19,56 @@ interface History {
   locked_users: Revocation[];
 }
 
-export default function Audit(_: { me: Me }) {
+// Plain labels for known actions; an unknown name shows as it is.
+const ACTION_LABELS: Record<string, string> = {
+  'request.block': 'Request blocked',
+  'session.auto_revoke': 'Session revoked by the gateway',
+  'session.revoke': 'Session revoked by an admin',
+  'session.unblock': 'Session unblocked',
+  'user.unblock': 'User unblocked',
+  'claim.release': 'Claim released',
+  'event.feedback': 'Event feedback recorded',
+  'access_rule.approve': 'Access rules approved',
+  'access_rule.approve.refused': 'Access rule approval refused',
+  'access_rule.edit': 'Access rule edited',
+  'access_rule.edit.refused': 'Access rule edit refused',
+  'access_rule.simulate': 'Access rule simulated',
+  'account.created': 'Account created',
+  'account.role_changed': 'Account role changed',
+  'auth.login': 'Signed in',
+  'auth.login_failed': 'Sign-in failed',
+  'auth.logout': 'Signed out',
+  'auth.password_changed': 'Password changed',
+  'auth.password_change_failed': 'Password change failed',
+  'auth.recovery_code_used': 'Recovery code used',
+  'auth.step_up': 'Fresh code accepted',
+  'auth.step_up_failed': 'Fresh code refused',
+  'compliance.export': 'Compliance export',
+  'discovery.scan': 'Discovery scan',
+  'identifier.map': 'Path ID mapped',
+  'identifier.read': 'Path IDs read',
+  'ownership.import': 'Ownership imported',
+  'share.create': 'Record shared',
+  'share.create.refused': 'Share refused',
+  'share.create.aborted': 'Share not completed',
+  'share.withdraw': 'Share withdrawn',
+  'share.withdraw.refused': 'Share withdrawal refused',
+  'share.withdraw.aborted': 'Share withdrawal not completed',
+  'spec.upload': 'Specification uploaded',
+  'spec.publish': 'Specification published',
+  'spec.publish.refused': 'Specification publish refused',
+  'spec.publish.failed': 'Specification publish failed',
+};
+
+export default function Audit({ me }: { me: Me }) {
   const [view, setView] = useState<'refused' | 'admin'>('refused');
+  const [selected, setSelected] = useState<string | null>(null);
   return (
     <section aria-labelledby="audit-title" className="page">
       <div className="page-head">
-        <h1 id="audit-title"><BlurText text="Audit" /></h1>
+        <h1 id="audit-title">Audit</h1>
       </div>
+      <p className="page-sub">Refused requests and administrator actions</p>
       <div className="toolbar" role="group" aria-label="Audit view">
         <button type="button" className="btn" aria-pressed={view === 'refused'} onClick={() => setView('refused')}>
           Refused requests
@@ -34,7 +77,8 @@ export default function Audit(_: { me: Me }) {
           Administrator actions
         </button>
       </div>
-      {view === 'refused' ? <Refusals /> : <AdminActions />}
+      {view === 'refused' ? <Refusals onView={setSelected} /> : <AdminActions onView={setSelected} />}
+      {selected && <Drawer key={selected} id={selected} me={me} onClose={() => setSelected(null)} />}
     </section>
   );
 }
@@ -83,7 +127,7 @@ function RevocationHistory() {
 }
 
 // Read from the stored security events, not the hash chain: one row per refused request.
-function Refusals() {
+function Refusals({ onView }: { onView: (id: string) => void }) {
   const path = '/events?decision=refused&group=false&limit=50';
   const { data, setData, error, reload, updatedAt } = useLoad<EventList>(() => api<EventList>('GET', path));
   const [busy, setBusy] = useState(false);
@@ -121,7 +165,7 @@ function Refusals() {
               <table className="table">
                 <thead>
                   <tr>
-                    {['Time', 'Decision', 'User', 'Operation', 'Object ID', 'Reason', 'Status'].map((h) => (
+                    {['Time', 'Decision', 'User', 'Operation', 'Object ID', 'Reason', 'Status', 'Event'].map((h) => (
                       <th key={h} scope="col">{h}</th>
                     ))}
                   </tr>
@@ -136,6 +180,11 @@ function Refusals() {
                       <td className="mono">{e.object_id ?? '\u2014'}</td>
                       <td><Reasons codes={e.reasons} messages={e.messages} /></td>
                       <td>{e.status ?? '\u2014'}</td>
+                      <td>
+                        <button type="button" className="btn" onClick={() => onView(e.id)} aria-label={`View event ${e.operation} by ${e.user_id ?? 'unknown user'}`}>
+                          View event
+                        </button>
+                      </td>
                     </tr>
                   ))}
                 </tbody>
@@ -156,7 +205,7 @@ function Refusals() {
   );
 }
 
-function AdminActions() {
+function AdminActions({ onView }: { onView: (id: string) => void }) {
   const { data, setData, error, loading, reload, updatedAt } = useLoad<AuditList>(() =>
     api<AuditList>('GET', '/audit?limit=50&gateway=false'),
   );
@@ -198,7 +247,7 @@ function AdminActions() {
               <tr>
                 <th scope="col">Time</th>
                 <th scope="col">Actor</th>
-                <th scope="col">Action</th>
+                <th scope="col">What happened</th>
                 <th scope="col">Target</th>
                 <th scope="col">Detail</th>
               </tr>
@@ -210,8 +259,26 @@ function AdminActions() {
                     <Time ts={it.ts} />
                   </td>
                   <td>{it.actor}</td>
-                  <td>{it.action}</td>
-                  <td className="mono">{it.target}</td>
+                  <td>
+                    {ACTION_LABELS[it.action] ? (
+                      <>
+                        {ACTION_LABELS[it.action]} <span className="mono muted">{it.action}</span>
+                      </>
+                    ) : (
+                      it.action
+                    )}
+                  </td>
+                  <td className="mono">
+                    {it.target}
+                    {it.target.startsWith('event:') && (
+                      <>
+                        {' '}
+                        <button type="button" className="btn" onClick={() => onView(it.target.slice('event:'.length))}>
+                          View event
+                        </button>
+                      </>
+                    )}
+                  </td>
                   <td>{it.detail}</td>
                 </tr>
               ))}
