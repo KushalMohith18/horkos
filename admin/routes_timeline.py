@@ -63,7 +63,7 @@ async def _change(request: Request, user: User, action: str, target: str, detail
 
 
 def _lift(company: str, statements: list[tuple[str, tuple]]) -> None:
-    """Sets lifted_at on the durable rows in one company-scoped transaction. The gateway rebuild skips lifted rows."""
+    """Runs the durable-row statements in one company-scoped transaction (lifts and revocation inserts)."""
     conn = db.connect(db.ADMIN_ROLE)
     try:
         with conn.cursor() as cur:
@@ -187,13 +187,22 @@ async def event_feedback(event_id: str, body: FeedbackBody, request: Request,
     return Response(status_code=204)
 
 
+async def _revoke(company: str, statements: list[tuple[str, tuple]], redis, key: str) -> None:
+    """PostgreSQL first, so a rebuild restores the revocation; a PostgreSQL error leaves Redis untouched (503)."""
+    await asyncio.to_thread(_lift, company, statements)
+    await redis.set(key, "1", ex=SESSION_TTL)
+
+
 @router.post("/sessions/{ref}/revoke", status_code=204)
 async def revoke_session(ref: str, body: ReasonBody, request: Request, admin: User = Depends(require_admin)):
     if not _session_known(request.app.state.store, admin.company, ref):
         raise HTTPException(404, "not found")
     redis, key = request.app.state.redis, keys.revoked(admin.company, ref)
+    statements = [("INSERT INTO revocations (company, session_ref, reason, created_by, expires_at) "
+                   "VALUES (%s, %s, %s, %s, now() + make_interval(secs => %s))",
+                   (admin.company, ref, body.reason, admin.username, SESSION_TTL))]
     await _change(request, admin, "session.revoke", f"session:{ref}", body.reason,
-                  redis_op=lambda: redis.set(key, "1", ex=SESSION_TTL))
+                  redis_op=lambda: _revoke(admin.company, statements, redis, key))
     return Response(status_code=204)
 
 
