@@ -51,7 +51,8 @@ REDIS_ID_MESSAGE = re.compile(
     r"|[0-9a-f]{40} voted for [0-9a-f]{40} \d+"
     r"|\+config-update-from sentinel [0-9a-f]{40} [\d.]+ \d+ @ horkos-primary [\d.]+ \d+"
     r"|Setting secondary replication ID to [0-9a-f]{40}, valid up to offset: \d+\. New replication ID is [0-9a-f]{40}"
-    r"|Replication ID mismatch \(Replica asked for '[0-9a-f]{40}', my replication IDs are '[0-9a-f]{40}' and '[0-9a-f]{40}'\)")
+    r"|Replication ID mismatch \(Replica asked for '[0-9a-f]{40}', my replication IDs are '[0-9a-f]{40}' and '[0-9a-f]{40}'\)"
+    r"|Replication backlog created, my new replication IDs are '[0-9a-f]{40}' and '[0-9a-f]{40}'")
 
 
 def decode(data: bytes) -> str:

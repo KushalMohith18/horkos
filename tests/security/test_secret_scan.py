@@ -271,3 +271,27 @@ def test_known_secret_on_failover_id_line_still_fails(repo):
     bad = scan(repo, "--logs", stdin=FAILOVER_MESSAGES[0] + f" {SECRET_VALUE}\n")
     assert bad.returncode == 1 and "<stdin>:1: known-secret-value" in bad.stdout
     assert SECRET_VALUE not in bad.stdout + bad.stderr
+
+
+# A replica that starts a fresh backlog logs its two new replication IDs. Only this exact shape may pass --logs.
+BACKLOG_MESSAGE = (f"redis_replica-1  | 1:S 25 Dec 2026 07:32:00.000 * Replication backlog created, "
+                   f"my new replication IDs are '{REPLID}' and '{REDIS_ID}'")
+
+
+def test_replication_backlog_message_passes_logs(repo):
+    plant_secret(repo)
+    result = scan(repo, "--logs", stdin=f"gateway ok\n{BACKLOG_MESSAGE}\n")
+    assert result.returncode == 0, result.stdout
+
+
+def test_replication_backlog_message_with_extra_hex_still_fails(repo):
+    plant_secret(repo)
+    bad = scan(repo, "--logs", stdin=BACKLOG_MESSAGE + " " + "ab" * 20 + "\n")
+    assert bad.returncode == 1 and "<stdin>:1: long-hex" in bad.stdout
+
+
+def test_known_secret_on_replication_backlog_line_still_fails(repo):
+    plant_secret(repo)
+    bad = scan(repo, "--logs", stdin=BACKLOG_MESSAGE + f" {SECRET_VALUE}\n")
+    assert bad.returncode == 1 and "<stdin>:1: known-secret-value" in bad.stdout
+    assert SECRET_VALUE not in bad.stdout + bad.stderr
