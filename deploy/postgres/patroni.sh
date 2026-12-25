@@ -70,6 +70,8 @@ bootstrap:
 postgresql:
   listen: 0.0.0.0:5432
   connect_address: $node:5432
+  # Fast checkpoint: a spread checkpoint made the replica's initial copy outlast the health check window.
+  basebackup: [{checkpoint: fast}]
   data_dir: /var/lib/postgresql/data
   bin_dir: /usr/local/bin
   pgpass: /run/pgtls/pgpass
