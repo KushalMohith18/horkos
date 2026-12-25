@@ -400,7 +400,10 @@ CREATE TABLE IF NOT EXISTS accounts (
   setup_hash text,
   must_change integer NOT NULL DEFAULT 1,
   mfa text,
-  version integer NOT NULL DEFAULT 0
+  version integer NOT NULL DEFAULT 0,
+  disabled integer NOT NULL DEFAULT 0,
+  role text CHECK (role IN ('admin', 'viewer', 'api_owner')),
+  company text CHECK (company <> '')
 );
 CREATE TABLE IF NOT EXISTS feedback (
   id bigserial PRIMARY KEY,
@@ -469,6 +472,7 @@ GRANT UPDATE (last_id) ON consumer TO horkos_record_writer;
 GRANT SELECT ON accounts TO horkos_admin;
 GRANT INSERT ON accounts TO horkos_admin;
 GRANT UPDATE (password_hash, setup_hash, must_change, mfa, version) ON accounts TO horkos_admin;
+GRANT UPDATE (company, role, disabled) ON accounts TO horkos_admin;
 GRANT SELECT ON feedback TO horkos_admin;
 GRANT INSERT ON feedback TO horkos_admin;
 GRANT USAGE ON SEQUENCE feedback_id_seq TO horkos_admin;

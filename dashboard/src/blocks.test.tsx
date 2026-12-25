@@ -7,12 +7,11 @@ import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import Blocks from "./pages/Blocks";
 import type { Me } from "./types";
 
-type Handler = (method: string, path: string, body?: unknown) => Response;
+type Handler = (method: string, path: string, body?: unknown) => Response | Promise<Response>;
 let handler: Handler;
 const calls: { method: string; path: string; body?: unknown }[] = [];
 
 const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status });
-const refused = () => json({ error: "admin role required" }, 403);
 const now = 1798000000;
 const blocks = (extra = {}) => ({
   revoked_sessions: [{ session_ref: "sess-ref-1", user_id: "user-2", reason: "NOT_OWNER", since: now - 600, until: now + 3000 }],
@@ -117,7 +116,7 @@ test("viewer sees the admin role message and every Unblock control is disabled",
   handler = () => json(blocks());
   await render(viewer);
   expect(host.textContent).toContain("Admin role required");
-  const unblocks = [...host.querySelectorAll("table button")].filter((b) => b.textContent === "Unblock");
+  const unblocks = [...host.querySelectorAll<HTMLButtonElement>("table button")].filter((b) => b.textContent === "Unblock");
   expect(unblocks.length).toBe(2);
   expect(unblocks.every((b) => b.disabled)).toBe(true);
 });
