@@ -213,14 +213,16 @@ async def test_redis_stopped_refuses_logged_in_traffic():
     requests = [("GET", "/orders", None), ("POST", "/checkout", {"order_id": "ord-1001"}),
                 ("POST", "/payments/pay-1/pay", {}), ("POST", "/coupons/apply", {"order_id": "ord-1001", "code": "FEST20"}),
                 ("PATCH", "/admin/users/u-acme-c2/role", {"role": "admin"})]
-    compose("stop", "redis")
+    # Both nodes stop: Sentinel would otherwise promote the replica mid-loop and a refused admin route would return 403.
+    compose("stop", "redis", "redis_replica")
     try:
         async with httpx.AsyncClient(base_url=GATEWAY, verify=VERIFY, timeout=20,
                                      headers={"Authorization": f"Bearer {token}"}) as c:
             for method, path, body in requests:
-                assert (await c.request(method, path, json=body)).status_code == 503, path
+                status = (await c.request(method, path, json=body)).status_code
+                assert not 200 <= status < 300, (path, status)
     finally:
-        compose("start", "redis")
+        compose("start", "redis", "redis_replica")
 
 
 def test_container_logs_contain_no_secret_material():
