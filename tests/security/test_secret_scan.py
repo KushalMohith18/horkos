@@ -295,3 +295,41 @@ def test_known_secret_on_replication_backlog_line_still_fails(repo):
     bad = scan(repo, "--logs", stdin=BACKLOG_MESSAGE + f" {SECRET_VALUE}\n")
     assert bad.returncode == 1 and "<stdin>:1: known-secret-value" in bad.stdout
     assert SECRET_VALUE not in bad.stdout + bad.stderr
+
+
+# PostgreSQL logs its mock authentication nonce (64 hex) once at each start of an existing data volume, for the
+# primary and the standby. The nonce is not a credential, but only this exact message may pass --logs.
+NONCE = "3c9e1a7b5d2f4086" + "a1b2c3d4e5f60718" + "293a4b5c6d7e8f90" + "1a2b3c4d5e6f7081"
+NONCE_MESSAGES = [
+    f"postgres-1  | 2026-12-25 09:30:00.000 UTC [1] LOG:  Mock authentication nonce: {NONCE}",
+    f"postgres_standby-1  | 2026-12-25 09:30:00.500 UTC [1] LOG:  Mock authentication nonce: {NONCE}",
+]
+
+
+@pytest.mark.parametrize("message", NONCE_MESSAGES)
+def test_postgres_mock_nonce_message_passes_logs(repo, message):
+    plant_secret(repo)  # --logs exits 2 without known values
+    result = scan(repo, "--logs", stdin=f"gateway ok\n{message}\n")
+    assert result.returncode == 0, result.stdout
+
+
+@pytest.mark.parametrize("message", NONCE_MESSAGES)
+def test_postgres_mock_nonce_message_with_extra_hex_still_fails(repo, message):
+    plant_secret(repo)
+    bad = scan(repo, "--logs", stdin=f"{message} {'ab' * 20}\n")
+    assert bad.returncode == 1 and "<stdin>:1: long-hex" in bad.stdout
+
+
+def test_same_nonce_under_another_label_still_fails(repo):
+    # No broader rule: only the exact "Mock authentication nonce:" message is exempt.
+    plant_secret(repo)
+    bad = scan(repo, "--logs", stdin=f"postgres-1  | LOG:  session nonce: {NONCE}\n")
+    assert bad.returncode == 1 and "<stdin>:1: long-hex" in bad.stdout
+    assert NONCE not in bad.stdout
+
+
+def test_known_secret_on_nonce_line_still_fails(repo):
+    plant_secret(repo)
+    bad = scan(repo, "--logs", stdin=f"{NONCE_MESSAGES[0]} {SECRET_VALUE}\n")
+    assert bad.returncode == 1 and "<stdin>:1: known-secret-value" in bad.stdout
+    assert SECRET_VALUE not in bad.stdout + bad.stderr
