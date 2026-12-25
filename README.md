@@ -14,27 +14,6 @@ reach objects a user does not own or that abuse a business step.
                                         |
                                         +->  Horkos dashboard (what happened and why)
 
-## Test accounts and passwords (for judges)
-No password is stored in this repository. Each install generates its own into `secrets/client/` on first start, so you
-read them on your own machine. Do this after steps 1 to 3 of the walk-through below, from the repository root
-(Linux and macOS: `.venv/bin/python`). The output is for test accounts only; do not paste it into logs or messages.
-
-**Horkos dashboard** (https://127.0.0.1:8081). Username `acme-admin` (or `globex-admin` for the second company).
-The setup script has already set its password and authenticator, so print the password and the current 6-digit code:
-
-    .venv/Scripts/python -c "import time; from traffic import client as c; a=c._state()['acme-admin']; print('password:', a['password']); print('code:', c.totp(a['secret'], int(time.time())//30))"
-
-Type both into the sign-in page. No authenticator app is needed. A code lasts 30 seconds and works once: if it is
-refused, wait for the next 30 seconds and run the command again. Use the same command when the dashboard asks for a
-fresh code.
-
-**Demo Shop web page** (https://127.0.0.1:8090, optional, see below). Print every shop account with its password:
-
-    .venv/Scripts/python -c "import json; [print(k, v) for k, v in json.load(open('secrets/client/demo_users.json')).items()]"
-
-Sign in as `c1@acme.test`. The page then shows the command that prints its one-time code. The attack scripts use the
-`c2` customers, so leave those to the scripts.
-
 ## Problem statement
 A web application firewall checks the shape of a request. It does not know who owns a record or which step must
 come first, so a well-formed request can still read another user's order, guess a one-time code, call an admin
@@ -83,7 +62,8 @@ https://127.0.0.1:8090 (set `HORKOS_SHOP_PORT` for another port; same local CA a
 - Demo Shop account names (prints names only; customers are `c1` and `c2`). Use a `c1` customer if you also run the attack
   scripts: they use `c2`, and the wrong-code button locks the account it was used on for 10 minutes.
   `.venv/Scripts/python -c "import json; print(*json.load(open('secrets/client/demo_users.json')), sep='\n')"`
-- Each account's password is in `secrets/client/demo_users.json`. Do not copy it into logs or chat.
+- Print every account with its password (test accounts; do not copy the output into logs or chat):
+  `.venv/Scripts/python -c "import json; [print(k, v) for k, v in json.load(open('secrets/client/demo_users.json')).items()]"`
 - The one-time code: the page shows a `tools/otp_code.py` command to run; it prints the code. With a non-default
   gateway port, set `HORKOS_GATEWAY_PORT` in that terminal too.
 - After the ID sweep Horkos ends the session, so later requests get 401. Sign out and sign in again.
@@ -125,14 +105,25 @@ Open the dashboard at https://127.0.0.1:8081. Accounts are `acme-admin`, `acme-v
 `globex-viewer`; sessions and events appear there.
 
 ### Dashboard sign-in
-- First sign-in: the password from `secrets/client/dashboard_users.json`, then a new password (at least 12 characters)
-  with that account's code from `secrets/client/dashboard_setup_codes.json`, then an authenticator app (TOTP) and
-  ten single-use recovery codes. Later: password and code.
-- The scripts above do this themselves for the accounts they use and keep the new password and TOTP secret in
-  `secrets/client/dashboard_state.json`, encrypted with `dashboard_state.key` beside it. To use one of those accounts
-  in the browser, read its password and secret (test accounts only; this prints them, so do not copy the output into
-  logs or chat), sign in with that password and add the secret to your authenticator:
-  `.venv/Scripts/python -c "from traffic import client; print(client._state()['acme-admin'])"`
+No password is stored in this repository. Each install generates its own into `secrets/client/` on first start, so you
+read them on your own machine. Do this after step 2 above, from the repository root (Linux and macOS:
+`.venv/bin/python`). These are test accounts; do not paste the output into logs or messages.
+
+Open https://127.0.0.1:8081 (trust the local CA at `secrets/ca/ca_cert.pem`). Username `acme-admin` (or `globex-admin`
+for the second company). The setup script has already set the password and authenticator, so print the password and
+the current 6-digit code:
+
+    .venv/Scripts/python -c "import time; from traffic import client as c; a=c._state()['acme-admin']; print('password:', a['password']); print('code:', c.totp(a['secret'], int(time.time())//30))"
+
+Type both into the sign-in page. No authenticator app is needed. A code lasts 30 seconds and works once: if it is
+refused, wait for the next 30 seconds and run the command again. Use the same command when the dashboard asks for a
+fresh code.
+
+- An account the scripts have not used (for example `acme-viewer`): sign in with its password from
+  `secrets/client/dashboard_users.json`, set a new password (at least 12 characters) with that account's code from
+  `secrets/client/dashboard_setup_codes.json`, then add an authenticator app (TOTP).
+- The scripts keep the passwords and TOTP secrets they set in `secrets/client/dashboard_state.json`, encrypted with
+  `dashboard_state.key` beside it.
 - Lost device or exposed password: `docker compose exec admin python -m admin.reset_account <username>` prints a
   temporary password and setup code. Hand them over separately.
 - After such a reset the scripts cannot sign in with the seeded or saved values. Pass the printed values for one run:
