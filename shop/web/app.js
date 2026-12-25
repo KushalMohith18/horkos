@@ -48,6 +48,7 @@ function report(request, status, ok, data) {
   if (ok && data && data.id && data.total !== undefined) message = "order " + data.id + ", total " + data.total;
 
   const item = el("li", "", ok ? "ok" : "refused");
+  if (gateway && token && status === 401) message = "session ended by Horkos; sign out and sign in again";
   item.append(el("b", String(status || "-")), el("code", request), el("span", who + (message ? ": " + message : "")));
   if (gateway) item.append(el("small", "Request " + data.request_id));
   $("answers").prepend(item);

@@ -1,4 +1,4 @@
-# Opt-in web page for the demo shop: static files plus a same-origin proxy to the gateway's client entry point.
+# Opt-in web page for the Demo Shop (the protected sample app, not part of Horkos): static files plus a same-origin proxy to the gateway's client entry point.
 # Use: docker compose -f docker-compose.yml -f docker-compose.shop.yml up -d --no-deps shop
 services:
   shop:
