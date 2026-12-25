@@ -242,6 +242,18 @@ async def test_create_account_refuses_a_taken_name_and_a_wrong_role_company_pair
         assert (await owner.post(ACCOUNTS, json=wrong, headers=_csrf(csrf))).status_code == 422
 
 
+async def test_create_account_refuses_an_unknown_company_with_422(app, clock):
+    owner, secret, csrf = await open_session(app, clock, "ops-owner")
+    await fresh(owner, secret, clock, csrf)
+
+    r = await owner.post(ACCOUNTS, json={"username": "ghost-viewer", "company": "no-such-co", "role": "viewer"},
+                         headers=_csrf(csrf))
+
+    assert r.status_code == 422, r.text
+    items = (await owner.get(ACCOUNTS, headers=_csrf(csrf))).json()["items"]
+    assert not [i for i in items if i["username"] == "ghost-viewer"]
+
+
 async def test_rate_limit_on_a_dashboard_created_account_is_audited_in_its_company(app, clock):
     owner, secret, csrf = await open_session(app, clock, "ops-owner")
     await fresh(owner, secret, clock, csrf)

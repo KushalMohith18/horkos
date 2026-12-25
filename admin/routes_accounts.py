@@ -12,6 +12,7 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from admin import accounts
 from admin.auth import User, new_hash, require_owner_step_up
+from common import seed
 
 router = APIRouter()
 ROLES = Literal["admin", "viewer", "api_owner"]
@@ -69,6 +70,8 @@ async def list_accounts(request: Request, user: User = Depends(require_owner_ste
 
 @router.post("/accounts", status_code=201)
 async def create_account(body: NewAccount, request: Request, user: User = Depends(require_owner_step_up)):
+    if body.company is not None and body.company not in seed.COMPANIES:
+        raise HTTPException(422, "unknown company")
     if _target(request, body.username) is not None:
         raise HTTPException(409, "username is taken")
     setup_code = secrets.token_urlsafe(12)
