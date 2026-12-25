@@ -133,7 +133,7 @@ services:
     volumes: ["./deploy/edge:/deploy:ro"]
     ports: ["127.0.0.1:${HORKOS_GATEWAY_PORT:-8080}:8443"]
     networks:
-      internal: { ipv4_address: 172.31.250.10 }  # fixed: the load balancers trust this address for the client IP
+      internal: { ipv4_address: 198.18.250.10 }  # fixed: the load balancers trust this address for the client IP
       edge: {}
     depends_on: [lb_a, lb_b]
 
@@ -189,7 +189,7 @@ networks:
   # ip_range keeps Docker's dynamic addresses out of the upper half, so the pinned edge address (.10) cannot be taken first.
   # Coordinator and PostgreSQL peer traffic only: etcd is reachable from the two PostgreSQL nodes alone.
   pgcluster: { internal: true }
-  internal: { internal: true, ipam: { config: [{ subnet: 172.31.250.0/24, ip_range: 172.31.250.128/25 }] } }
+  internal: { internal: true, ipam: { config: [{ subnet: 198.18.250.0/24, ip_range: 198.18.250.128/25 }] } }
   edge: {}
 
 volumes:

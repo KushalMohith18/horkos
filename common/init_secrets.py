@@ -110,7 +110,8 @@ def _sign(subject: x509.Name, pub, issuer: x509.Name, issuer_key, days: int, *, 
             key_agreement=False, key_cert_sign=True, crl_sign=True, encipher_only=False, decipher_only=False),
             critical=True)
     if eku:
-        builder = builder.add_extension(x509.ExtendedKeyUsage(eku), critical=False)
+        # Accepts one usage or a list; the etcd members need serverAuth and clientAuth together.
+        builder = builder.add_extension(x509.ExtendedKeyUsage(eku if isinstance(eku, (list, tuple)) else [eku]), critical=False)
     if sans:
         builder = builder.add_extension(x509.SubjectAlternativeName(sans), critical=False)
     return builder.sign(issuer_key, hashes.SHA256())
@@ -130,6 +131,19 @@ def _pem_key(key) -> bytes:
     return key.private_bytes(serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8, serialization.NoEncryption())
 
 
+def _covers(cert_path: Path, sans: list) -> bool:
+    """False when the existing certificate does not parse or lacks an expected name, so it is reissued under the same CA."""
+    try:
+        cert = x509.load_pem_x509_certificate(cert_path.read_bytes())
+    except ValueError:
+        return False
+    try:
+        names = set(cert.extensions.get_extension_for_class(x509.SubjectAlternativeName).value)
+    except x509.ExtensionNotFound:
+        names = set()
+    return set(sans) <= names
+
+
 def _tls(base: Path) -> None:
     """Local CA, one server certificate per HTTPS service, and the gateway client certificate for mutual TLS.
     The CA key stays in ca/ and is never copied. Existing material is kept; a new CA re-issues every leaf."""
@@ -147,7 +161,7 @@ def _tls(base: Path) -> None:
 
     def leaf(dir_: str, cn: str, eku, sans, name: str) -> None:
         cert_path, key_path = base / dir_ / f"{name}_cert.pem", base / dir_ / f"{name}_key.pem"
-        if fresh or not (cert_path.exists() and key_path.exists()):
+        if fresh or not (cert_path.exists() and key_path.exists()) or not _covers(cert_path, sans or []):
             key = ec.generate_private_key(ec.SECP256R1())
             cert = _sign(_name(cn), key.public_key(), ca_cert.subject, ca_key, days=365, eku=eku, sans=sans)
             _write(cert_path, cert.public_bytes(serialization.Encoding.PEM))

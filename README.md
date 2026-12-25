@@ -22,6 +22,8 @@ Port note: if a port is taken (Steam uses 8080 on some machines), set it before 
 
     HORKOS_GATEWAY_PORT=18080 HORKOS_DASHBOARD_PORT=18081 docker compose up --build
 
+Network note: the internal network uses 198.18.250.0/24 (outside Docker's default pools). If that range clashes with your network, change the `subnet` and `ip_range` in `docker-compose.yml` and the edge address `.10` there, and `set_real_ip_from` in `deploy/lb/nginx.conf`. Keep all three in step.
+
 ## Test (no Docker needed)
     python -m venv .venv
     .venv/Scripts/python -m pip install -r requirements-dev.txt    # .venv/bin/python on Linux and macOS
