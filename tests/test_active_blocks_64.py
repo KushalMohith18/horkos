@@ -12,6 +12,8 @@ import pytest
 
 from admin import auth
 from admin.app import create_app
+from common import keys
+from gateway.checks import payment
 from tests import pg as pgdb
 
 USERS = [
@@ -204,3 +206,64 @@ async def test_failed_commit_releases_nothing_and_writes_no_audit(client, app, a
     assert response.status_code == 503
     assert claim_state(claim_id) == "claimed"
     assert audit_rows(f"claim:{claim_id}") == []
+
+
+# Payment claims: the Redis payment hash follows the release (#64 review)
+
+
+PAY = "pay-held-1"
+
+
+async def seed_payment(redis, state: str) -> None:
+    await redis.hset(keys.payment("acme", PAY), mapping={"state": state, "order_id": "ord-pay-1", "user": "u-acme-c1",
+                                                   "amount": "500"})
+
+
+async def test_released_payment_is_paid_again_in_redis_so_confirm_succeeds(client, app, admin, redis):
+    # a 5xx confirm leaves the Redis hash used and the PostgreSQL claim claimed
+    await seed_payment(redis, "used")
+    claim_id = seed_claim("acme", "claimed", reference=PAY)
+    response = await client.post(f"{CLAIMS}/{claim_id}/release", json=release_body(), headers=admin)
+    assert response.status_code == 204
+    assert claim_state(claim_id) == "released"
+    assert await redis.hget(keys.payment("acme", PAY), "state") == "paid"
+    # the gate the gateway runs on confirm (payment.CONFIRM_LUA) accepts the payment again
+    assert await redis.eval(payment.CONFIRM_LUA, 1, keys.payment("acme", PAY), "ord-pay-1", "u-acme-c1") == "OK"
+
+
+async def test_redis_failure_after_release_is_not_204_and_a_retry_finishes_it(client, app, admin, redis, monkeypatch):
+    await seed_payment(redis, "used")
+    claim_id = seed_claim("acme", "claimed", reference=PAY)
+    real_eval, failing = redis.eval, [True]
+
+    async def eval_once_down(*args, **kwargs):
+        if failing:
+            failing.clear()
+            raise ConnectionError("redis down")
+        return await real_eval(*args, **kwargs)
+    monkeypatch.setattr(redis, "eval", eval_once_down)
+
+    response = await client.post(f"{CLAIMS}/{claim_id}/release", json=release_body(), headers=admin)
+    assert response.status_code == 503
+    assert claim_state(claim_id) == "released"
+    assert await redis.hget(keys.payment("acme", PAY), "state") == "used"
+
+    response = await client.post(f"{CLAIMS}/{claim_id}/release", json=release_body(), headers=admin)
+    assert response.status_code == 204
+    assert await redis.hget(keys.payment("acme", PAY), "state") == "paid"
+    assert audit_rows(f"claim:{claim_id}") == [("acme", "claim.release")]  # the retry adds no second audit row
+
+
+async def test_release_never_creates_a_missing_payment_key(client, admin, redis):
+    claim_id = seed_claim("acme", "claimed", reference="pay-gone")
+    response = await client.post(f"{CLAIMS}/{claim_id}/release", json=release_body(), headers=admin)
+    assert response.status_code == 204
+    assert await redis.exists(keys.payment("acme", "pay-gone")) == 0
+
+
+async def test_settled_payment_stays_refused_and_redis_is_untouched(client, admin, redis):
+    await seed_payment(redis, "used")
+    claim_id = seed_claim("acme", "settled", reference=PAY)
+    response = await client.post(f"{CLAIMS}/{claim_id}/release", json=release_body(), headers=admin)
+    assert response.status_code == 409
+    assert await redis.hget(keys.payment("acme", PAY), "state") == "used"

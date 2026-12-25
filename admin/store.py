@@ -268,15 +268,21 @@ class Store:
                                      "AND lifted_at IS NULL AND expires_at > now() ORDER BY id DESC", (company,))
         return sessions, locked
 
-    def release_claim(self, company: str, claim_id: int, actor: str, reason: str) -> str:
-        """'released', 'missing' or 'not_claimed'. The audit row and the state change commit together, so neither exists alone."""
+    def release_claim(self, company: str, claim_id: int, actor: str, reason: str) -> tuple[str, str | None, str | None]:
+        """('released' | 'missing' | 'not_claimed', kind, reference). The audit row and the state change commit together.
+
+        A claim already released is returned as 'released' with no second audit row, so a retry can redo the Redis step.
+        """
         with self.transaction(company) as c:
-            row = c.execute("SELECT state FROM claims WHERE company = %s AND id = %s FOR UPDATE",
+            row = c.execute("SELECT state, kind, reference FROM claims WHERE company = %s AND id = %s FOR UPDATE",
                             (company, claim_id)).fetchone()
             if row is None:
-                return "missing"
-            if row[0] != "claimed":  # settled is final (trigger); a released claim is already free
-                return "not_claimed"
+                return "missing", None, None
+            state, kind, reference = row
+            if state == "released":
+                return "released", kind, reference
+            if state != "claimed":  # settled is final (trigger)
+                return "not_claimed", None, None
             self._append(c, company, actor, "claim.release", f"claim:{claim_id}", reason)
             c.execute("UPDATE claims SET state = 'released' WHERE company = %s AND id = %s", (company, claim_id))
-            return "released"
+            return "released", kind, reference

@@ -244,11 +244,19 @@ async def blocks(request: Request, user: User = Depends(require_company_user)):
     return {"revoked_sessions": sessions, "locked_users": locked}
 
 
+# KEYS[1] payment hash. A payment held as used goes back to paid; a missing key is never created.
+RESTORE_PAYMENT_LUA = """
+if redis.call('HGET', KEYS[1], 'state') == 'used' then redis.call('HSET', KEYS[1], 'state', 'paid') end
+return 1
+"""
+
+
 @router.post("/claims/{claim_id}/release", status_code=204)
 async def release_claim(claim_id: int, body: ReasonBody, request: Request, admin: User = Depends(require_admin),
                         _: User = Depends(require_step_up)):
     try:
-        outcome = request.app.state.store.release_claim(admin.company, claim_id, admin.username, body.reason)
+        outcome, kind, reference = request.app.state.store.release_claim(admin.company, claim_id, admin.username,
+                                                                         body.reason)
     except HTTPException:
         raise
     except Exception:
@@ -257,6 +265,11 @@ async def release_claim(claim_id: int, body: ReasonBody, request: Request, admin
         raise HTTPException(404, "not found")
     if outcome == "not_claimed":
         raise HTTPException(409, "claim is not in use")
+    if kind == "payment":
+        try:
+            await request.app.state.redis.eval(RESTORE_PAYMENT_LUA, 1, keys.payment(admin.company, reference))
+        except Exception:
+            raise HTTPException(503, "claim released in the database; payment not restored, retry the request")
     return Response(status_code=204)
 
 
