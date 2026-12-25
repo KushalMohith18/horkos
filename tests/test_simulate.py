@@ -92,6 +92,26 @@ async def test_dry_run_writes_nothing_to_rules_counters_or_revocations(client, a
     assert all(i["approved"] is False for i in (await rows(client, admin))["items"])
 
 
+async def test_dry_run_refused_without_fresh_code(client, admin, owners, redis):
+    # Guarded by require_admin_step_up (fails closed). Set up the draft while fresh, then make the second factor stale.
+    op = await draft_only_for_admins(client, admin)
+    token = admin["Cookie"].split("=", 1)[1]
+    record = json.loads(await redis.get(auth._key(token)))
+    await redis.set(auth._key(token), json.dumps({**record, "mfa_at": 0}), ex=3600)
+    r = await simulate(client, admin, {"user_id": "u-acme-c1", "role": "customer", "operation": op,
+                                        "record": {"type": "order", "id": "o-acme-1"}})
+    assert r.status_code == 403
+    assert "fresh code required" in r.text
+
+
+async def test_dry_run_allowed_with_fresh_code(client, admin, owners):
+    op = await draft_only_for_admins(client, admin)  # the admin fixture's session has a fresh code
+    r = await simulate(client, admin, {"user_id": "u-acme-c1", "role": "customer", "operation": op,
+                                        "record": {"type": "order", "id": "o-acme-1"}})
+    assert r.status_code == 200, r.text
+    assert r.json()["decision"] == "deny"
+
+
 async def test_another_companys_user_or_record_is_404(client, admin, owners):
     op = await draft_only_for_admins(client, admin)
     ok = await simulate(client, admin, {"user_id": "u-acme-c1", "role": "customer", "operation": op,
