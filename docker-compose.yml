@@ -13,7 +13,8 @@ services:
   postgres:
     <<: *app
     image: postgres:17-alpine
-    command: ["postgres", "-c", "ssl=on", "-c", "ssl_cert_file=/run/horkos/tls_cert.pem", "-c", "ssl_key_file=/run/horkos/tls_key.pem"]
+    # Copies the key to a postgres-owned 0600 file: PostgreSQL refuses keys with wrong owner or mode, and bind mounts may not keep them.
+    command: ["sh", "-c", "install -d -o postgres -g postgres -m 700 /run/pgtls && install -o postgres -g postgres -m 600 /run/horkos/tls_key.pem /run/pgtls/tls_key.pem && exec docker-entrypoint.sh postgres -c ssl=on -c ssl_cert_file=/run/horkos/tls_cert.pem -c ssl_key_file=/run/pgtls/tls_key.pem"]
     environment: { POSTGRES_DB: horkos, POSTGRES_USER: postgres, POSTGRES_PASSWORD_FILE: /run/horkos/postgres_password }
     volumes:
       - ./secrets/postgres:/run/horkos:ro
