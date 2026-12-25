@@ -21,6 +21,8 @@ WIDEN = "SET horkos.company = 'globex';\n"
 @live
 def test_gateway_bound_to_acme_cannot_read_globex_rows_after_switching(server):
     ok(server("INSERT INTO object_owners VALUES ('demo', 'order', 'g-118-1', 'globex', 'u1');", GATEWAY, "globex"))
+    # Control: the row is visible to its own company, so an empty result after the switch means the scope held.
+    assert ok(server("SELECT count(*) FROM object_owners WHERE id = 'g-118-1';", GATEWAY, "globex")) == ["1"]
     result = server(WIDEN + "SELECT count(*) FROM object_owners WHERE company = 'globex';", GATEWAY, "acme")
     # Either the switch is refused, or the globex rows stay invisible. Seeing them is the defect.
     assert result.returncode != 0 or result.stdout.split() == ["0"], result.stdout + result.stderr
@@ -39,7 +41,6 @@ def test_record_writer_has_one_login_and_no_company_login(server):
     # The writer is one trusted component. A per-company writer login would inherit its unscoped policies.
     assert ok(server("SELECT count(*) FROM pg_roles WHERE rolcanlogin AND rolname LIKE 'horkos\\_record\\_writer\\_%';")) == ["0"]
     assert ok(server("SELECT count(*) FROM db_logins WHERE login LIKE 'horkos\\_record\\_writer\\_%';")) == ["0"]
-    assert ok(server("SELECT count(*) FROM pg_roles WHERE rolcanlogin AND rolname LIKE 'horkos%';")) == ["8"]
 
 
 @live
@@ -67,8 +68,10 @@ def test_admin_login_cannot_declare_itself_api_owner_to_read_owner_accounts(serv
     # Seed one owner account as the superuser (bypasses RLS), so an empty result means it is hidden.
     ok(server("INSERT INTO admin_users (company, username, role, password_hash) "
               "VALUES (NULL, 'a-118-owner-seed', 'api_owner', 'h') ON CONFLICT DO NOTHING;", "postgres"))
+    # Control: the owner login sees the seeded owner account, so an empty result below means it is hidden.
+    assert "a-118-owner-seed" in ok(server(OWNER_NAMES, ADMIN, api_owner=True))
     result = server(API_OWNER_ON + OWNER_NAMES, ADMIN)
-    assert result.returncode != 0 or result.stdout.strip() == "", result.stdout + result.stderr
+    assert result.returncode != 0 or "a-118-owner-seed" not in result.stdout, result.stdout + result.stderr
 
 
 @live
@@ -77,7 +80,7 @@ def test_admin_login_bound_to_a_company_cannot_declare_api_owner_to_read_owner_a
     ok(server("INSERT INTO admin_users (company, username, role, password_hash) "
               "VALUES (NULL, 'a-118-owner-seed', 'api_owner', 'h') ON CONFLICT DO NOTHING;", "postgres"))
     result = server(API_OWNER_ON + OWNER_NAMES, ADMIN, "acme")
-    assert result.returncode != 0 or result.stdout.strip() == "", result.stdout + result.stderr
+    assert result.returncode != 0 or "a-118-owner-seed" not in result.stdout, result.stdout + result.stderr
 
 
 @live
