@@ -52,7 +52,7 @@ class Stub:
             self.orders += 1
             return 201, {"id": f"o-{self.orders}"}
         if path == "/checkout":
-            return 200, {"payment_id": "pay-1", "amount": 1}
+            return 201, {"payment_id": "pay-1", "amount": 1}
         if path == "/coupons/apply":
             key = (token, body["code"])
             if key in self.used:
@@ -203,3 +203,19 @@ def test_mode_read_refuses_a_named_gateway_without_its_dashboard(monkeypatch):
     monkeypatch.setattr(run, "dashboard_login", lambda username: pytest.fail("signed in to the default dashboard"))
     with pytest.raises(RuntimeError, match="HORKOS_DASHBOARD_URL"):
         run.read_modes()
+
+
+def test_a_partial_run_judges_the_same_seeded_cases_of_the_named_kinds_only(monkeypatch, capsys):
+    ran = []
+    monkeypatch.setenv("HORKOS_HOLDOUT_KINDS", "payment,sequence")
+    monkeypatch.setattr(run, "call", Stub())
+    monkeypatch.setattr(run, "read_modes", lambda: {"acme": ("block", True)})
+    monkeypatch.setattr(run, "Env", make_env)
+    monkeypatch.setattr(run, "run_normal", lambda env, s: ran.append(s))
+    monkeypatch.setattr(run, "run_attack", lambda env, a: ran.append(a))
+    assert run.main() == 0
+    assert ran == attacks("payment") + attacks("sequence")
+    out = capsys.readouterr().out
+    assert "partial run: kinds=payment,sequence" in out and "bola:" not in out and "normal sessions" not in out
+    monkeypatch.setenv("HORKOS_HOLDOUT_KINDS", "paymnet")
+    assert run.main() == 2 and "nothing run" in capsys.readouterr().out

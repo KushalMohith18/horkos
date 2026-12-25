@@ -2,6 +2,7 @@
 
 Usage (host, stack already up): python -m traffic.holdout.run
 Env: HORKOS_GATEWAY_URL, or HORKOS_GATEWAY_PORT (default 8080); HORKOS_CLIENT_SECRETS (default secrets/client).
+HORKOS_HOLDOUT_KINDS (comma list of attack types and "normal") runs only those cases of the same seeded set.
 HORKOS_DASHBOARD_URL is required with HORKOS_GATEWAY_URL (the mode check must read the same stack).
 An attack counts as stopped when its backend effect did not happen and the attack request itself got a gateway refusal:
 status 401, 403 or 429 with the body {error, request_id}. A backend 401, 403, 404 or 409 is a backend refusal: it is
@@ -116,7 +117,7 @@ def new_order(env, token):
 
 def checkout(env, token, oid):
     st, b = call("POST", "/checkout", {"order_id": oid}, token)
-    return ((b or {}).get("payment_id"), (b or {}).get("amount"), st) if st == 200 else (None, None, st)
+    return ((b or {}).get("payment_id"), (b or {}).get("amount"), st) if st == 201 else (None, None, st)
 
 
 def paid_order(env, token):
@@ -360,6 +361,12 @@ def git_commit():
 
 
 def main():
+    every = ("normal", *ATTACK_TYPES)
+    only = os.environ.get("HORKOS_HOLDOUT_KINDS")
+    kinds = only.split(",") if only else every
+    if set(kinds) - set(every):
+        print(f"HORKOS_HOLDOUT_KINDS may only list: {', '.join(every)}; nothing run")
+        return 2
     st, _ = call("GET", "/products")
     if st != 200:
         print(f"gateway not healthy at {BASE.split('//')[-1]}: GET /products returned {st}; nothing run")
@@ -379,6 +386,8 @@ def main():
         print(f"not in block mode: {', '.join(unblocked)}; run: python traffic/setup.py --mode block; nothing run")
         return 2
     normal, attacks = build()
+    normal = normal if "normal" in kinds else []
+    attacks = [a for a in attacks if a["kind"] in kinds]
     started = datetime.now(timezone.utc).isoformat(timespec="seconds")
     for s in normal:
         run_normal(env, s)
@@ -386,10 +395,13 @@ def main():
         run_attack(env, a)
     print(f"commit={git_commit()} mode=block approved={','.join(f'{c}:{a}' for c, (_, a) in sorted(modes.items()))}")
     print(f"sealed holdout seed={SEED} started={started}")
-    print(f"normal sessions={env.normal['sessions']} requests={env.normal['requests']} "
-          f"refused={env.normal['refused']} false_block_rate={env.normal['refused'] / max(1, env.normal['requests']):.4f} "
-          f"sessions_with_refusal={env.normal['sessions_refused']} errors={env.normal['errors']}")
-    for k in ATTACK_TYPES:
+    if only:
+        print(f"partial run: kinds={only}")
+    if normal:
+        print(f"normal sessions={env.normal['sessions']} requests={env.normal['requests']} "
+              f"refused={env.normal['refused']} false_block_rate={env.normal['refused'] / max(1, env.normal['requests']):.4f} "
+              f"sessions_with_refusal={env.normal['sessions_refused']} errors={env.normal['errors']}")
+    for k in (k for k in ATTACK_TYPES if k in kinds):
         s = env.stats[k]
         valid = s["success"] + s["stopped"] + s["backend"]  # backend refusals stay in the denominator
         recall = s["stopped"] / valid if valid else float("nan")

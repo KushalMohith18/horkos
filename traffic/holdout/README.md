@@ -14,6 +14,17 @@ password and enrols its authenticator (kept in `secrets/client/dashboard_state.j
 set, set `HORKOS_DASHBOARD_URL` to the same stack, or nothing runs. Its first line records the commit and mode; keep it with the rest of the output.
 Record the output unchanged in RESULT.txt. Any later fix means the number is no longer independent.
 
+## Script fix and second run (2026-12-25, issue #236)
+
+The first run (`RESULT.txt`, unchanged) did not measure payment or sequence attacks: `run.py` expected 200 from
+`POST /checkout`, which answers 201, so all 100 cases were `setup_failed`. Normal purchases stopped at checkout too.
+Changed, with the project owner's approval: the expected checkout status in `run.py`, and `HORKOS_HOLDOUT_KINDS` to
+run a subset. Cases, seed, payloads and judging are unchanged. Payment and sequence results come from this second
+run, made after a script fix, and must be reported that way. It goes to `RESULT-2.txt`, on a freshly reset and set up
+stack as above (add `,normal` to also measure false blocks through checkout):
+
+    HORKOS_HOLDOUT_KINDS=payment,sequence .venv/Scripts/python -m traffic.sealed > traffic/holdout/RESULT-2.txt
+
 Judging: every attack first needs the attacker's own `GET /orders` to return 200. 503 or no answer is reported as
 `unavailable`, not as stopped. Coupon attacks use a fresh code per attack (`POST /admin/coupons`).
 
