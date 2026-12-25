@@ -254,3 +254,25 @@ Every JSON body carries `request_id`, which is also returned in `x-request-id`. 
 from the gateway: `content-type`, `x-request-id`. The app receives only the gateway's forward allow-list
 (`gateway/app.py` FORWARD_HEADERS), so it does not see other request headers.
 Limits: request body buffered up to 64 KB; the app must not be reachable except through this middleware.
+
+## 14. Envoy ext_authz adapter (`integrations/envoy_ext_authz.py`, issue #60)
+Second gateway: Envoy with `ext_authz` over HTTP (`http_service`). Import: `from integrations.envoy_ext_authz import create_app`;
+`create_app(redis=..., public_key=..., hmac_key=...)` returns an ASGI app. It wraps `integrations.asgi.Gate` (section 13), so the
+same gateway checks run in process. The stub upstream answers 200 with an empty body.
+Envoy sends the method, path and headers of each client request. Envoy allows the request only on a 200; any other status is
+returned to the client with the gateway's JSON body.
+
+| Case | Result to Envoy | Event |
+|---|---|---|
+| Gateway allows | 200, empty body | gateway decision and outcome |
+| Gateway verdict (401, 403, 429, 503, 400) | gateway's status and JSON body | gateway decision |
+| Body over 64 KB, duplicate header, bad path, `#` in the query | 413 or 400 with the section 13 body | decision, mode block |
+| Gateway or adapter raises, or times out | 503 `{"error":"unavailable"}` | decision, CHECK_FAILED |
+| Websocket or other non-HTTP scope | close 1008 or RuntimeError (as section 13) | none |
+
+Identity comes only from the verified bearer token. Client identity and tenant headers are never trusted.
+Envoy must set `failure_mode_allow: false` (the default), so an unreachable adapter denies.
+Envoy must not send request bodies (`with_request_body` unset): the checks see an empty body, so body-based checks
+(OTP, payment signature, coupon) cannot judge a body on this path. Those checks must stay on the Gate path (section 13).
+Response checks cannot run on this path: there is no upstream response to judge, so after-checks see an empty 200.
+Only `content-type` and `x-request-id` are returned to Envoy. The adapter must not be reachable except from Envoy.
