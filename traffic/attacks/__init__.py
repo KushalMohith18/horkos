@@ -2,6 +2,7 @@
 import importlib
 
 NAMES = ("bola", "enumeration", "privilege", "otp", "coupon", "payment", "abuse_sequence")
+FLAG_ONLY = frozenset({"abuse_sequence"})  # judged on flagging only; its harm is reported, not failed (#29, D18)
 
 
 def run_all() -> dict[str, dict]:
