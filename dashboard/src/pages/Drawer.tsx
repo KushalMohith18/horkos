@@ -169,14 +169,16 @@ export default function Drawer({ id, me, onClose }: Props) {
 
           <section aria-labelledby="chain-h">
             <h3 id="chain-h">Call chain</h3>
-            <ol>
+            <ol className="chain-rail">
               {d.call_chain.map((op, i) => {
                 const current = i === d.call_chain.lastIndexOf(d.operation);
+                const unusual = i === d.snapshot.unusual_index;
+                const cls = unusual ? "chain-unusual" : current ? "chain-current" : undefined;
                 return (
-                  <li key={i} aria-current={current ? "step" : undefined}>
+                  <li key={i} className={cls} aria-current={current ? "step" : undefined}>
                     {op}
                     {current ? " (current step)" : ""}
-                    {i === d.snapshot.unusual_index ? " (unusual step)" : ""}
+                    {unusual ? " (unusual step)" : ""}
                   </li>
                 );
               })}

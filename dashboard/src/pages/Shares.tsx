@@ -1,6 +1,7 @@
 import { useEffect, useId, useState, type FormEvent } from 'react';
 import { api, ApiError } from '../api';
 import { ADMIN_REQUIRED, ConfirmDialog, ConnectionLost, LoadError, Skeleton, Time, UNKNOWN_OUTCOME, isAdminRefusal, messageOf, unknownOutcome, useLoad, type Me } from './ui';
+import { BlurText, CountBadge } from '../components/ReactBits';
 
 // Shapes of docs/contracts.md section 11 (/shares). Defined here: types.ts is not owned by this ticket.
 export type ShareLevel = 'read' | 'update';
@@ -122,9 +123,10 @@ export default function Shares({ me }: { me: Me }) {
   }
 
   return (
-    <section aria-labelledby="shares-title">
+    <section aria-labelledby="shares-title" className="page">
       <div className="page-head">
-        <h1 id="shares-title" tabIndex={-1}>Sharing</h1>
+        <h1 id="shares-title" tabIndex={-1}><BlurText text="Sharing" /></h1>
+        {items.length > 0 && <CountBadge count={items.length} label={`${items.length} shares`} />}
       </div>
 
       {notice && <p className="banner" role="status">{notice}</p>}
@@ -135,45 +137,47 @@ export default function Shares({ me }: { me: Me }) {
       <ConnectionLost since={error && data ? (updatedAt ? new Date(updatedAt * 1000).toLocaleTimeString() : 'earlier') : null} />
 
       {forbidden && admin && <p className="muted">{ADMIN_REQUIRED}</p>}
-      {data && !forbidden && items.length === 0 && <p>Nothing is shared.</p>}
+      {data && !forbidden && items.length === 0 && <div className="card empty-state"><p>Nothing is shared.</p></div>}
 
       {items.length > 0 && (
-        <div className="table-wrap">
-          <table className="table">
-            <thead>
-              <tr>
-                <th scope="col">Record</th>
-                <th scope="col">User ID</th>
-                <th scope="col">Level</th>
-                <th scope="col">Expires</th>
-                <th scope="col">Withdraw</th>
-              </tr>
-            </thead>
-            <tbody>
-              {items.map((s) => (
-                <tr key={s.id}>
-                  <td className="mono">{s.type} {s.record_id}</td>
-                  <td className="mono">{s.user_id}</td>
-                  <td>{LEVEL_LABEL[s.level]}</td>
-                  <td>
-                    <Time ts={s.expires_at} />
-                    {s.expires_at <= now && ' (expired)'}
-                  </td>
-                  <td>
-                    <button
-                      type="button"
-                      className="btn"
-                      onClick={() => setTarget(s)}
-                      disabled={!admin || busy}
-                      aria-label={`Withdraw ${s.type} ${s.record_id} from ${s.user_id}`}
-                    >
-                      Withdraw
-                    </button>
-                  </td>
+        <div className="card card-table">
+          <div className="table-wrap">
+            <table className="table">
+              <thead>
+                <tr>
+                  <th scope="col">Record</th>
+                  <th scope="col">User ID</th>
+                  <th scope="col">Level</th>
+                  <th scope="col">Expires</th>
+                  <th scope="col">Withdraw</th>
                 </tr>
-              ))}
-            </tbody>
-          </table>
+              </thead>
+              <tbody>
+                {items.map((s) => (
+                  <tr key={s.id}>
+                    <td className="mono">{s.type} {s.record_id}</td>
+                    <td className="mono">{s.user_id}</td>
+                    <td>{LEVEL_LABEL[s.level]}</td>
+                    <td>
+                      <Time ts={s.expires_at} />
+                      {s.expires_at <= now && ' (expired)'}
+                    </td>
+                    <td>
+                      <button
+                        type="button"
+                        className="btn"
+                        onClick={() => setTarget(s)}
+                        disabled={!admin || busy}
+                        aria-label={`Withdraw ${s.type} ${s.record_id} from ${s.user_id}`}
+                      >
+                        Withdraw
+                      </button>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
         </div>
       )}
 
@@ -193,45 +197,49 @@ export default function Shares({ me }: { me: Me }) {
         )}
       </ConfirmDialog>
 
-      <section className="card edit-form" aria-labelledby={`${formId}-title`}>
-        <h2 id={`${formId}-title`}>New share</h2>
+      <section className="card" aria-labelledby={`${formId}-title`}>
+        <h2 id={`${formId}-title`} className="card-section-title">New share</h2>
         {!admin && <p className="muted">{ADMIN_REQUIRED}</p>}
         <form onSubmit={(ev) => void create(ev)} noValidate>
-          <label className="field">
-            <span>Record type</span>
-            <select value={recordType} onChange={(ev) => setRecordType(ev.target.value)} disabled={!admin || busy}>
-              {RECORD_TYPES.map((t) => (
-                <option key={t} value={t}>{t}</option>
-              ))}
-            </select>
-          </label>
-          <label className="field">
-            <span>Record ID</span>
-            <input type="text" value={recordId} onChange={(ev) => setRecordId(ev.target.value)} disabled={!admin || busy} required />
-          </label>
-          <label className="field">
-            <span>Grantee email (same company)</span>
-            <input type="email" autoComplete="off" value={email} onChange={(ev) => setEmail(ev.target.value)} disabled={!admin || busy} required />
-          </label>
-          <label className="field">
-            <span>Level</span>
-            <select value={level} onChange={(ev) => setLevel(ev.target.value as ShareLevel)} disabled={!admin || busy}>
-              <option value="read">Read</option>
-              <option value="update">Read and update</option>
-            </select>
-          </label>
-          <label className="field">
-            <span>Expires</span>
-            <input type="datetime-local" value={expires} onChange={(ev) => setExpires(ev.target.value)} disabled={!admin || busy} required />
-          </label>
-          <label className="field">
-            <span>Reason (max {MAX_REASON} characters)</span>
-            <input type="text" maxLength={MAX_REASON} value={reason} onChange={(ev) => setReason(ev.target.value)} disabled={!admin || busy} required />
-          </label>
+          <div className="form-grid">
+            <label className="field">
+              <span>Record type</span>
+              <select value={recordType} onChange={(ev) => setRecordType(ev.target.value)} disabled={!admin || busy}>
+                {RECORD_TYPES.map((t) => (
+                  <option key={t} value={t}>{t}</option>
+                ))}
+              </select>
+            </label>
+            <label className="field">
+              <span>Record ID</span>
+              <input type="text" value={recordId} onChange={(ev) => setRecordId(ev.target.value)} disabled={!admin || busy} required />
+            </label>
+            <label className="field">
+              <span>Grantee email (same company)</span>
+              <input type="email" autoComplete="off" value={email} onChange={(ev) => setEmail(ev.target.value)} disabled={!admin || busy} required />
+            </label>
+            <label className="field">
+              <span>Level</span>
+              <select value={level} onChange={(ev) => setLevel(ev.target.value as ShareLevel)} disabled={!admin || busy}>
+                <option value="read">Read</option>
+                <option value="update">Read and update</option>
+              </select>
+            </label>
+            <label className="field">
+              <span>Expires</span>
+              <input type="datetime-local" value={expires} onChange={(ev) => setExpires(ev.target.value)} disabled={!admin || busy} required />
+            </label>
+            <label className="field">
+              <span>Reason (max {MAX_REASON} characters)</span>
+              <input type="text" maxLength={MAX_REASON} value={reason} onChange={(ev) => setReason(ev.target.value)} disabled={!admin || busy} required />
+            </label>
+          </div>
           {formError && <p className="error" role="alert">{formError}</p>}
-          <button type="submit" className="btn btn-primary" disabled={!admin || busy}>
-            {busy ? 'Saving...' : 'Create share'}
-          </button>
+          <div className="form-actions">
+            <button type="submit" className="btn btn-primary" disabled={!admin || busy}>
+              {busy ? 'Saving...' : 'Create share'}
+            </button>
+          </div>
         </form>
       </section>
     </section>

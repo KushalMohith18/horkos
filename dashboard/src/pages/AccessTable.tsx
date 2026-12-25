@@ -3,6 +3,7 @@ import { api, ApiError } from '../api';
 import type { AccessItem, AccessList, IconName, Sensitivity } from '../types';
 import { ADMIN_REQUIRED, ConfirmDialog, ConnectionLost, LoadError, Skeleton, isAdminRefusal, unknownOutcome, useLoad, writeError, type Me } from './ui';
 import { Icon } from './Icon';
+import { BlurText, CountBadge } from '../components/ReactBits';
 
 // Role names follow docs/contracts.md section 10.
 const ROLES: string[] = ['customer', 'admin'];
@@ -230,20 +231,14 @@ export default function AccessTable({ me }: { me: Me }) {
   const editing = editId !== null ? items.find((r) => r.id === editId) : undefined;
 
   return (
-    <section aria-labelledby="access-title">
+    <section aria-labelledby="access-title" className="page">
       <div className="page-head">
-        <h1 id="access-title" ref={titleRef} tabIndex={-1}>Access table</h1>
-        {data && <span className="muted">Version {data.version} · {unapproved} need approval</span>}
-      </div>
-
-      <div className="toolbar">
-        <button type="button" className="btn btn-primary" onClick={approve} disabled={!admin || busy || selected.size === 0 || blockedIds.length > 0}>
-          Approve selected ({selected.size})
-        </button>
-        {blockedIds.length > 0 && (
-          <span className="muted">Unmapped path IDs in the selection: {blockedIds.join(', ')}. The API owner must map them.</span>
+        <h1 id="access-title" ref={titleRef} tabIndex={-1}><BlurText text="Access table" /></h1>
+        {data && (
+          <span className="muted">
+            Version {data.version} · <CountBadge count={unapproved} /> need approval
+          </span>
         )}
-        {!admin && <span className="muted">{ADMIN_REQUIRED}</span>}
       </div>
 
       {notice && <p className="banner" role="status">{notice}</p>}
@@ -252,10 +247,19 @@ export default function AccessTable({ me }: { me: Me }) {
       {loading && !data && <Skeleton label="Loading access rules..." />}
       {error && !data && <LoadError message="Could not load the access table." onRetry={reload} />}
       <ConnectionLost since={error && data ? (updatedAt ? new Date(updatedAt * 1000).toLocaleTimeString() : 'earlier') : null} />
-      {data && items.length === 0 && <p>No rules yet. Upload an OpenAPI specification.</p>}
+      {data && items.length === 0 && <div className="card empty-state"><p>No rules yet. Upload an OpenAPI specification.</p></div>}
 
-      {items.length > 0 && (
-        <div className="table-wrap">
+      <div className="card card-table">
+          <div className="toolbar">
+            <button type="button" className="btn btn-primary" onClick={approve} disabled={!admin || busy || selected.size === 0 || blockedIds.length > 0}>
+              Approve selected ({selected.size})
+            </button>
+            {blockedIds.length > 0 && (
+              <span className="muted">Unmapped path IDs in the selection: {blockedIds.join(', ')}. The API owner must map them.</span>
+            )}
+            {!admin && <span className="muted">{ADMIN_REQUIRED}</span>}
+          </div>
+          {items.length > 0 && <div className="table-wrap">
           <table className="table">
             <thead>
               <tr>
@@ -326,8 +330,8 @@ export default function AccessTable({ me }: { me: Me }) {
               })}
             </tbody>
           </table>
-        </div>
-      )}
+        </div>}
+      </div>
 
       {editing && draft && (
         <EditForm

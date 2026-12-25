@@ -1,6 +1,7 @@
 import { useId, useState, type ChangeEvent } from 'react';
 import { api } from '../api';
 import { UNKNOWN_OUTCOME, isAdminRefusal, unknownOutcome, writeError, type Me } from './ui';
+import { BlurText } from '../components/ReactBits';
 
 // docs/contracts.md section 11 (/ownership/import). API owner only, with a fresh code. A preview writes nothing.
 // File format: docs/contracts.md section 11. CSV, header row, no quoted fields.
@@ -169,26 +170,28 @@ export default function Import({ me }: { me: Me }) {
   }
 
   return (
-    <section aria-labelledby="import-title">
+    <section aria-labelledby="import-title" className="page">
       <div className="page-head">
-        <h1 id="import-title" tabIndex={-1}>Import</h1>
+        <h1 id="import-title" tabIndex={-1}><BlurText text="Import" /></h1>
       </div>
 
       {!owner && <p className="muted">API owner role required</p>}
       {notice && <p className="banner" role="status">{notice}</p>}
       {actionError && <p className="banner error" role="alert">{actionError}</p>}
 
-      <section className="card edit-form" aria-labelledby="import-files">
-        <h2 id="import-files">Files</h2>
+      <section className="card" aria-labelledby="import-files">
+        <h2 id="import-files" className="card-section-title">Files</h2>
         <p className="muted">Preview writes nothing. Existing owners are never overwritten.</p>
-        <label className="field" htmlFor={usersId}>
-          <span>Users file (email, user_id, company)</span>
-          <input id={usersId} type="file" accept=".csv,text/csv" onChange={(ev) => void pick(ev, 'users')} disabled={!owner || busy} />
-        </label>
-        <label className="field" htmlFor={ownersId}>
-          <span>Owners file (type, id, owner, company)</span>
-          <input id={ownersId} type="file" accept=".csv,text/csv" onChange={(ev) => void pick(ev, 'owners')} disabled={!owner || busy} />
-        </label>
+        <div className="form-grid">
+          <label className="field" htmlFor={usersId}>
+            <span>Users file (email, user_id, company)</span>
+            <input id={usersId} type="file" accept=".csv,text/csv" onChange={(ev) => void pick(ev, 'users')} disabled={!owner || busy} />
+          </label>
+          <label className="field" htmlFor={ownersId}>
+            <span>Owners file (type, id, owner, company)</span>
+            <input id={ownersId} type="file" accept=".csv,text/csv" onChange={(ev) => void pick(ev, 'owners')} disabled={!owner || busy} />
+          </label>
+        </div>
         {usersError && <p className="error" role="alert">{usersError}</p>}
         {ownersError && <p className="error" role="alert">{ownersError}</p>}
         {(usersName || ownersName) && (
@@ -197,13 +200,15 @@ export default function Import({ me }: { me: Me }) {
             {ownersName && <>Owners: {objects?.length ?? 0} rows.</>}
           </p>
         )}
-        <button type="button" className="btn" onClick={() => void runPreview()} disabled={!owner || busy || body === null}>
-          Preview
-        </button>
-        <button type="button" className="btn btn-primary" onClick={() => void runImport()} disabled={!canImport || busy}>
-          {busy ? 'Saving...' : 'Import'}
-        </button>
-    </section>
+        <div className="form-actions">
+          <button type="button" className="btn" onClick={() => void runPreview()} disabled={!owner || busy || body === null}>
+            Preview
+          </button>
+          <button type="button" className="btn btn-primary" onClick={() => void runImport()} disabled={!canImport || busy}>
+            {busy ? 'Saving...' : 'Import'}
+          </button>
+        </div>
+      </section>
 
       {owner && preview && (
         <section className="card" aria-labelledby="import-preview">

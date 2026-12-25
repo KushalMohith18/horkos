@@ -2,6 +2,8 @@ import { useEffect, useId, useState, type ChangeEvent } from 'react';
 import { api, ApiError } from '../api';
 import { UNKNOWN_OUTCOME, isAdminRefusal, unknownOutcome, writeError, type Me } from './ui';
 import PathIds from './PathIds';
+import { BlurText, CountBadge } from '../components/ReactBits';
+import { Icon } from './Icon';
 
 // docs/contracts.md section 11 (/specs, /specs/publish). API owner only, with a fresh code.
 // The server names the lines that need a tick only in the 422 answer to a publish: "confirm: a, b".
@@ -100,9 +102,9 @@ export default function Publish({ me }: { me: Me }) {
   }
 
   return (
-    <section aria-labelledby="publish-title">
+    <section aria-labelledby="publish-title" className="page">
       <div className="page-head">
-        <h1 id="publish-title" tabIndex={-1}>Specification</h1>
+        <h1 id="publish-title" tabIndex={-1}><BlurText text="Specification" /></h1>
       </div>
 
       {notice && <p className="banner" role="status">{notice}</p>}
@@ -113,8 +115,8 @@ export default function Publish({ me }: { me: Me }) {
       {owner && <PathIds />}
 
       {owner && (
-        <section className="card edit-form" aria-labelledby={`${fileId}-title`}>
-          <h2 id={`${fileId}-title`}>Upload specification</h2>
+        <section className="card" aria-labelledby={`${fileId}-title`}>
+          <h2 id={`${fileId}-title`} className="card-section-title">Upload specification</h2>
           <label className="field" htmlFor={fileId}>
             <span>.json, .yaml or .yml, max 1 MB</span>
             <input id={fileId} type="file" accept=".json,.yaml,.yml" onChange={(ev) => void upload(ev)} disabled={busy} />
@@ -124,34 +126,50 @@ export default function Publish({ me }: { me: Me }) {
 
       {draft && (
         <section className="card" aria-labelledby="publish-diff">
-          <h2 id="publish-diff">Draft version {draft.version}</h2>
-          <p>Added {draft.added.length}, changed {draft.changed.length}, removed {draft.removed.length}.</p>
-          <ul>
-            {draft.added.map((op) => <li key={`a${op}`}>Added <span className="mono">{op}</span></li>)}
-            {draft.changed.map((op) => <li key={`c${op}`}>Changed <span className="mono">{op}</span></li>)}
-            {draft.removed.map((op) => <li key={`r${op}`}>Removed <span className="mono">{op}</span></li>)}
+          <h2 id="publish-diff" className="card-section-title">Draft version {draft.version}</h2>
+          <div className="diff-summary" aria-hidden="true">
+            <span>Added <CountBadge count={draft.added.length} /></span>
+            <span>Changed <CountBadge count={draft.changed.length} /></span>
+            <span>Removed <CountBadge count={draft.removed.length} /></span>
+          </div>
+          <p className="sr-only">Added {draft.added.length}, changed {draft.changed.length}, removed {draft.removed.length}.</p>
+          <ul className="diff-list">
+            {draft.added.map((op) => (
+              <li key={`a${op}`}><span className="status status-new"><Icon name="plus" /> Added</span> <span className="mono">{op}</span></li>
+            ))}
+            {draft.changed.map((op) => (
+              <li key={`c${op}`}><span className="status status-changed"><Icon name="tilde" /> Changed</span> <span className="mono">{op}</span></li>
+            ))}
+            {draft.removed.map((op) => (
+              <li key={`r${op}`}><span className="status status-removed"><Icon name="minus" /> Removed</span> <span className="mono">{op}</span></li>
+            ))}
           </ul>
         </section>
       )}
 
       {draft && lines.length > 0 && (
         <section className="card" aria-labelledby="publish-lines">
-          <h2 id="publish-lines">Confirm each change</h2>
-          <p>Each newly public operation and each removed record check needs its own tick.</p>
-          {lines.map((line) => (
-            <label key={line} className="check">
-              <input type="checkbox" checked={checked.has(line)} onChange={() => toggle(line)} disabled={busy} />
-              <span className="mono">{line}</span>
-            </label>
-          ))}
+          <h2 id="publish-lines" className="card-section-title">Confirm each change</h2>
+          <p className="muted">Each newly public operation and each removed record check needs its own tick.</p>
+          <div className="path-id-list">
+            {lines.map((line) => (
+              <label key={line} className="check path-id-row">
+                <input type="checkbox" checked={checked.has(line)} onChange={() => toggle(line)} disabled={busy} />
+                <span className="mono">{line}</span>
+              </label>
+            ))}
+          </div>
         </section>
       )}
 
+      {/* After the ticks, so reading and tab order reach every confirmation before Publish. */}
       {draft && (
-        <button type="button" className="btn btn-primary" onClick={() => void publish()}
-          disabled={!owner || busy || !allTicked}>
-          {busy ? 'Saving...' : 'Publish'}
-        </button>
+        <div className="form-actions">
+          <button type="button" className="btn btn-primary" onClick={() => void publish()}
+            disabled={!owner || busy || !allTicked}>
+            {busy ? 'Saving...' : 'Publish'}
+          </button>
+        </div>
       )}
     </section>
   );

@@ -1,6 +1,8 @@
 import { useId, useState, type FormEvent } from 'react';
 import { api } from '../api';
 import { ConfirmDialog, ConnectionLost, LoadError, Skeleton, UNKNOWN_OUTCOME, isAdminRefusal, unknownOutcome, useLoad, writeError, type Me } from './ui';
+import { BlurText, CountBadge } from '../components/ReactBits';
+import { Icon } from './Icon';
 
 // Shapes of docs/contracts.md section 11 (/accounts). API owner only; every call needs a fresh code.
 export type AccountRole = 'admin' | 'viewer' | 'api_owner';
@@ -109,9 +111,10 @@ export default function Accounts({ me }: { me: Me }) {
   const forbidden = error && data === null && /forbidden|role required|fresh code/i.test(error);
 
   return (
-    <section aria-labelledby="accounts-title">
+    <section aria-labelledby="accounts-title" className="page">
       <div className="page-head">
-        <h1 id="accounts-title" tabIndex={-1}>Accounts</h1>
+        <h1 id="accounts-title" tabIndex={-1}><BlurText text="Accounts" /></h1>
+        {items.length > 0 && <CountBadge count={items.length} label={`${items.length} accounts`} />}
       </div>
 
       {notice && <p className="banner" role="status">{notice}</p>}
@@ -121,7 +124,7 @@ export default function Accounts({ me }: { me: Me }) {
           <p>
             Temporary password for <span className="mono">{setupCode.username}</span>, shown once. It must be changed at the first sign-in.
           </p>
-          <p className="mono" data-testid="setup-code">{setupCode.code}</p>
+          <p className="mono secret" data-testid="setup-code">{setupCode.code}</p>
           <button type="button" className="btn" onClick={() => setSetupCode(null)}>Done</button>
         </section>
       )}
@@ -130,48 +133,56 @@ export default function Accounts({ me }: { me: Me }) {
       {error && !data && <LoadError message={forbidden ? 'Fresh code or API owner role required.' : 'Could not load accounts.'} onRetry={reload} />}
       <ConnectionLost since={error && data ? (updatedAt ? new Date(updatedAt * 1000).toLocaleTimeString() : 'earlier') : null} />
 
-      {data && items.length === 0 && <p>No accounts yet.</p>}
+      {data && items.length === 0 && <div className="card empty-state"><p>No accounts yet.</p></div>}
 
       {items.length > 0 && (
-        <div className="table-wrap">
-          <table className="table">
-            <thead>
-              <tr>
-                <th scope="col">Username</th>
-                <th scope="col">Company</th>
-                <th scope="col">Role</th>
-                <th scope="col">State</th>
-                <th scope="col">Actions</th>
-              </tr>
-            </thead>
-            <tbody>
-              {items.map((a) => {
-                const own = a.username === me.username;
-                return (
-                  <tr key={a.username}>
-                    <td className="mono">{a.username}{own && ' (you)'}</td>
-                    <td>{a.company ?? 'None'}</td>
-                    <td>{ROLE_LABEL[a.role] ?? a.role}</td>
-                    <td>{a.disabled ? 'Disabled' : 'Active'}</td>
-                    <td>
-                      <button type="button" className="btn" onClick={() => openAction('role', a)} disabled={busy || own || a.disabled}
-                        aria-label={`Change role of ${a.username}`}>
-                        Change role
-                      </button>{' '}
-                      <button type="button" className="btn" onClick={() => openAction('reset', a)} disabled={busy || own}
-                        aria-label={`Reset ${a.username}`}>
-                        Reset
-                      </button>{' '}
-                      <button type="button" className="btn btn-danger" onClick={() => openAction('disable', a)} disabled={busy || own || a.disabled}
-                        aria-label={`Disable ${a.username}`}>
-                        Disable
-                      </button>
-                    </td>
-                  </tr>
-                );
-              })}
-            </tbody>
-          </table>
+        <div className="card card-table">
+          <div className="table-wrap">
+            <table className="table">
+              <thead>
+                <tr>
+                  <th scope="col">Username</th>
+                  <th scope="col">Company</th>
+                  <th scope="col">Role</th>
+                  <th scope="col">State</th>
+                  <th scope="col">Actions</th>
+                </tr>
+              </thead>
+              <tbody>
+                {items.map((a) => {
+                  const own = a.username === me.username;
+                  return (
+                    <tr key={a.username}>
+                      <td className="mono">{a.username}{own && ' (you)'}</td>
+                      <td>{a.company ?? 'None'}</td>
+                      <td>{ROLE_LABEL[a.role] ?? a.role}</td>
+                      <td>
+                        <span className={`status ${a.disabled ? 'status-removed' : 'status-approved'}`}>
+                          <Icon name={a.disabled ? 'minus' : 'check'} /> {a.disabled ? 'Disabled' : 'Active'}
+                        </span>
+                      </td>
+                      <td>
+                        <div className="actions-cell">
+                          <button type="button" className="btn" onClick={() => openAction('role', a)} disabled={busy || own || a.disabled}
+                            aria-label={`Change role of ${a.username}`}>
+                            Change role
+                          </button>
+                          <button type="button" className="btn" onClick={() => openAction('reset', a)} disabled={busy || own}
+                            aria-label={`Reset ${a.username}`}>
+                            Reset
+                          </button>
+                          <button type="button" className="btn btn-danger" onClick={() => openAction('disable', a)} disabled={busy || own || a.disabled}
+                            aria-label={`Disable ${a.username}`}>
+                            Disable
+                          </button>
+                        </div>
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
         </div>
       )}
 
@@ -203,29 +214,33 @@ export default function Accounts({ me }: { me: Me }) {
         </ConfirmDialog>
       )}
 
-      <section className="card edit-form" aria-labelledby={`${formId}-title`}>
-        <h2 id={`${formId}-title`}>New account</h2>
+      <section className="card" aria-labelledby={`${formId}-title`}>
+        <h2 id={`${formId}-title`} className="card-section-title">New account</h2>
         <form onSubmit={(ev) => void create(ev)} noValidate>
-          <label className="field">
-            <span>Username</span>
-            <input type="text" autoComplete="off" value={username} onChange={(ev) => setUsername(ev.target.value)} disabled={busy} required />
-          </label>
-          <label className="field">
-            <span>Company</span>
-            <input type="text" autoComplete="off" value={company} onChange={(ev) => setCompany(ev.target.value)} disabled={busy} required />
-          </label>
-          <label className="field">
-            <span>Role</span>
-            <select value={newRole} onChange={(ev) => setNewRole(ev.target.value as AccountRole)} disabled={busy}>
-              {NEW_ROLES.map((r) => (
-                <option key={r} value={r}>{ROLE_LABEL[r]}</option>
-              ))}
-            </select>
-          </label>
+          <div className="form-grid">
+            <label className="field">
+              <span>Username</span>
+              <input type="text" autoComplete="off" value={username} onChange={(ev) => setUsername(ev.target.value)} disabled={busy} required />
+            </label>
+            <label className="field">
+              <span>Company</span>
+              <input type="text" autoComplete="off" value={company} onChange={(ev) => setCompany(ev.target.value)} disabled={busy} required />
+            </label>
+            <label className="field">
+              <span>Role</span>
+              <select value={newRole} onChange={(ev) => setNewRole(ev.target.value as AccountRole)} disabled={busy}>
+                {NEW_ROLES.map((r) => (
+                  <option key={r} value={r}>{ROLE_LABEL[r]}</option>
+                ))}
+              </select>
+            </label>
+          </div>
           {formError && <p className="error" role="alert">{formError}</p>}
-          <button type="submit" className="btn btn-primary" disabled={busy}>
-            {busy ? 'Saving...' : 'Create account'}
-          </button>
+          <div className="form-actions">
+            <button type="submit" className="btn btn-primary" disabled={busy}>
+              {busy ? 'Saving...' : 'Create account'}
+            </button>
+          </div>
         </form>
       </section>
     </section>

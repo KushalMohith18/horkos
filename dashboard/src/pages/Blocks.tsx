@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { api, ApiError } from '../api';
 import { ADMIN_REQUIRED, ConfirmDialog, ConnectionLost, LoadError, Skeleton, Time, UNKNOWN_OUTCOME, isAdminRefusal, messageOf, unknownOutcome, useLoad, type Me } from './ui';
+import { BlurText, CountBadge } from '../components/ReactBits';
 
 // Shapes of docs/contracts.md section 11 (GET /blocks). Defined here: types.ts is not owned by this ticket.
 interface RevokedSession {
@@ -79,9 +80,9 @@ export default function Blocks({ me }: { me: Me }) {
   const targetName = target?.kind === 'session' ? `session ${target.ref} of user ${target.user_id}` : `user ${target?.user_id ?? ''}`;
 
   return (
-    <section aria-labelledby="blocks-title">
+    <section aria-labelledby="blocks-title" className="page">
       <div className="page-head">
-        <h1 id="blocks-title" tabIndex={-1} ref={titleRef}>Blocks</h1>
+        <h1 id="blocks-title" tabIndex={-1} ref={titleRef}><BlurText text="Blocks" /></h1>
       </div>
 
       {notice && <p className="banner" role="status">{notice}</p>}
@@ -91,11 +92,13 @@ export default function Blocks({ me }: { me: Me }) {
       {loading && !data && <Skeleton label="Loading blocks..." />}
       {error && !data && <LoadError message="Could not load blocks." onRetry={reload} />}
       <ConnectionLost since={error && data ? (updatedAt ? new Date(updatedAt * 1000).toLocaleTimeString() : 'earlier') : null} />
-      {empty && <p>Nothing is blocked.</p>}
+      {empty && <div className="card empty-state"><p>Nothing is blocked.</p></div>}
 
       {sessions.length > 0 && (
-        <>
-          <h2>Revoked sessions</h2>
+        <div className="card card-table">
+          <div className="section-head">
+            <h2>Revoked sessions <CountBadge count={sessions.length} /></h2>
+          </div>
           <div className="table-wrap">
             <table className="table">
               <thead>
@@ -130,12 +133,14 @@ export default function Blocks({ me }: { me: Me }) {
               </tbody>
             </table>
           </div>
-        </>
+        </div>
       )}
 
       {locked.length > 0 && (
-        <>
-          <h2>Locked users</h2>
+        <div className="card card-table">
+          <div className="section-head">
+            <h2>Locked users <CountBadge count={locked.length} /></h2>
+          </div>
           <div className="table-wrap">
             <table className="table">
               <thead>
@@ -170,7 +175,7 @@ export default function Blocks({ me }: { me: Me }) {
               </tbody>
             </table>
           </div>
-        </>
+        </div>
       )}
 
       <ConfirmDialog

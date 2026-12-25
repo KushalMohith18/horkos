@@ -111,6 +111,17 @@ export default function Login({ sessionEnded, onSignedIn }: Props) {
       {/* A new form per step: nothing typed carries over, and focus starts on its first field. */}
       <form key={step.name + String(step.name === "verify" && step.recovery)} className="card login" onSubmit={submit}
         aria-labelledby="login-title">
+        <div className="login-brand">
+          <svg className="brand-mark" viewBox="0 0 24 24" aria-hidden="true" focusable="false">
+            <rect width="24" height="24" rx="6" fill="#0f172a" stroke="#38bdf8" strokeWidth="1.5" />
+            <path d="M7 6v12M17 6v12M7 12h10" stroke="#e2e8f0" strokeWidth="2.2" strokeLinecap="round" />
+            <circle cx="12" cy="12" r="2" fill="#38bdf8" />
+          </svg>
+          <span className="brand-text">
+            <strong>Horkos</strong>
+            <span className="brand-sub">API Gateway</span>
+          </span>
+        </div>
         <h1 id="login-title" className="page-title">Sign in to Horkos</h1>
         {sessionEnded && step.name === "credentials" && (
           <p className="banner" role="status">Your session ended. Sign in again.</p>

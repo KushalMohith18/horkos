@@ -17,6 +17,7 @@ import {
 import Drawer, { DecisionTag } from "./Drawer";
 import { ConnectionLost, LoadError, Skeleton } from "./ui";
 import { Icon } from "./Icon";
+import { BlurText, CountUp, SpotlightCard } from "../components/ReactBits";
 
 const ORDER: Decision[] = ["allow", "flag", "would_block", "block", "revoke"];
 const POLL_MS = 1000; // worst case shows an event 1 s after it is stored, plus the request
@@ -46,11 +47,13 @@ function patternFill(key: Decision) {
 }
 
 function StackedChart({ buckets }: { buckets: TimelineBucket[] }) {
+  const [hovered, setHovered] = useState<number | null>(null);
   const width = 600;
   const height = 200;
   const max = Math.max(1, ...buckets.map(bucketTotal));
   const slot = buckets.length ? width / buckets.length : width;
   const totals = ORDER.map((key) => `${DECISION_INFO[key].label} ${buckets.reduce((s, b) => s + b[key], 0)}`);
+  const activeBucket = hovered !== null ? buckets[hovered] : null;
 
   return (
     <figure className="chart">
@@ -66,18 +69,37 @@ function StackedChart({ buckets }: { buckets: TimelineBucket[] }) {
         </defs>
         {buckets.map((bucket, i) => {
           let y = height;
-          return ORDER.map((key) => {
-            const h = (bucket[key] / max) * height;
-            y -= h;
-            return h > 0 ? (
-              <g key={`${i}-${key}`}>
-                <rect className={`seg seg-${key}`} x={i * slot + 8} y={y} width={slot - 16} height={h} />
-                <rect fill={patternFill(key)} x={i * slot + 8} y={y} width={slot - 16} height={h} />
-              </g>
-            ) : null;
-          });
+          return (
+            <g
+              key={bucket.ts}
+              onPointerEnter={() => setHovered(i)}
+              onPointerLeave={() => setHovered((prev) => (prev === i ? null : prev))}
+            >
+              {ORDER.map((key) => {
+                const h = (bucket[key] / max) * height;
+                y -= h;
+                return h > 0 ? (
+                  <g key={`${i}-${key}`}>
+                    <rect className={`seg seg-${key}`} x={i * slot + 8} y={y} width={slot - 16} height={h} />
+                    <rect fill={patternFill(key)} x={i * slot + 8} y={y} width={slot - 16} height={h} />
+                  </g>
+                ) : null;
+              })}
+              <rect x={i * slot} y={0} width={slot} height={height} fill="transparent" />
+            </g>
+          );
         })}
       </svg>
+      {activeBucket && (
+        <div className="chart-tooltip-bar">
+          <span className="chart-tooltip-time">{formatTime(activeBucket.ts)}</span>
+          {ORDER.map((key) => (
+            <span key={key} className="chart-tooltip-pill">
+              <Icon name={DECISION_INFO[key].icon} /> {DECISION_INFO[key].label}: {activeBucket[key]}
+            </span>
+          ))}
+        </div>
+      )}
       {/* HTML text, not SVG text: the SVG is stretched to the container width. */}
       <p className="chart-axis muted">
         {buckets.length > 0 ? (
@@ -86,7 +108,7 @@ function StackedChart({ buckets }: { buckets: TimelineBucket[] }) {
             <time dateTime={isoTime(buckets[buckets.length - 1].ts)}>{formatTime(buckets[buckets.length - 1].ts)}</time>
           </>
         ) : null}
-        <span>Max {Math.max(0, ...buckets.map(bucketTotal))} per 10 minutes</span>
+        <span className="chart-max">Max {Math.max(0, ...buckets.map(bucketTotal))} per 10 minutes</span>
       </p>
       <ul className="legend">
         {ORDER.map((key) => (
@@ -135,21 +157,21 @@ function BucketTable({ buckets }: { buckets: TimelineBucket[] }) {
 
 function CountCards({ summary, loading }: { summary: Summary | null; loading: boolean }) {
   const value = (n: number | undefined) =>
-    loading ? <span className="skeleton" aria-hidden="true" /> : (n ?? "\u2014");
+    loading ? <span className="skeleton" aria-hidden="true" /> : n === undefined ? "\u2014" : <CountUp value={n} />;
   return (
     <section className="cards" aria-label="Counts in the last 60 minutes">
       {ORDER.map((key) => (
-        <div key={key} className="card count">
+        <SpotlightCard key={key} accent={key} className="count">
           <DecisionTag decision={key} />
           <p className="count-value">{value(summary?.totals[key])}</p>
-        </div>
+        </SpotlightCard>
       ))}
-      <div className="card count">
+      <SpotlightCard accent="incidents" className="count">
         <span className="tag d-neutral">
           <Icon name="warning" /> Open incidents
         </span>
         <p className="count-value">{value(summary?.open_incidents)}</p>
-      </div>
+      </SpotlightCard>
     </section>
   );
 }
@@ -163,7 +185,7 @@ function countCell(count: number) {
   if (count <= 1) return count;
   return (
     <>
-      <span aria-hidden="true">x{count}</span>
+      <span className="count-chip" aria-hidden="true">x{count}</span>
       <span className="sr-only">{count} similar events</span>
     </>
   );
@@ -291,7 +313,7 @@ export default function Timeline({ me }: { me: Me }) {
   return (
     <section aria-labelledby="timeline-title" className="page">
       <h1 id="timeline-title" className="page-title">
-        Timeline
+        <BlurText text="Timeline" />
       </h1>
 
       {summary.error != null && summary.data == null ? (
@@ -412,6 +434,7 @@ export default function Timeline({ me }: { me: Me }) {
                 {visible.map((e) => (
                   <tr
                     key={e.id}
+                    className={`event-row event-row-${e.decision}`}
                     onClick={(ev) => {
                       // A click on a cell (or Safari on the button) leaves focus behind; the drawer returns it here.
                       ev.currentTarget.querySelector("button")?.focus();
