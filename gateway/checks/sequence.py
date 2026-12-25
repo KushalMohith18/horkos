@@ -34,17 +34,19 @@ def _pending(entry: str) -> bool:
     return "|pending|" in entry
 
 
-async def _push_and_read(redis, pushes: list[tuple[str, str, int]]) -> list[list[str]]:
-    """(key, value, cap) per list. One MULTI for all of them, so no parallel request can fall between a write and its
-    read. Returns each list newest first."""
+async def _push_and_read(redis, model_key: str,
+                         pushes: list[tuple[str, str, int]]) -> tuple[str | None, list[list[str]]]:
+    """Reads the company model and, for each (key, value, cap) list, pushes then reads it. One MULTI for all of them, so
+    no parallel request can fall between a write and its read. Returns (model JSON, each list newest first)."""
     async with redis.pipeline(transaction=True) as p:
+        p.get(model_key)
         for key, value, cap in pushes:
             p.lpush(key, value)
             p.ltrim(key, 0, cap - 1)
             p.expire(key, TTL)
             p.lrange(key, 0, -1)
         out = await p.execute()
-    return [out[i] for i in range(3, len(out), 4)]
+    return out[0], [out[i] for i in range(4, len(out), 4)]
 
 
 async def check(ctx: Ctx) -> Result:
@@ -52,13 +54,13 @@ async def check(ctx: Ctx) -> Result:
         return Result.ok()
     c, op, r = ctx.claims, ctx.rule.operation, ctx.redis
     hkey, skey = keys.history(c.company, c.sub), keys.seq(c.company, c.sub, c.sid)
-    raw = await r.get(keys.model(c.company))
-    model = _parse(raw).get(c.role) if raw else None
 
     pending = f"{op}|pending|{ctx.request_id}"
     # set before the write, so after() removes the entry even if this check fails or times out
     ctx.state[STATE] = {"op": op, "pending": pending, "hkey": hkey, "skey": skey}
-    recent, session = await _push_and_read(r, [(hkey, pending, HISTORY_LEN), (skey, pending, SESSION_LEN)])
+    raw, (recent, session) = await _push_and_read(
+        r, keys.model(c.company), [(hkey, pending, HISTORY_LEN), (skey, pending, SESSION_LEN)])
+    model = _parse(raw).get(c.role) if raw else None
     prior = [e for e in reversed(recent) if not _pending(e)]
     ctx.snapshot.recent_ops = ([_op(e) for e in prior] + [op])[-HISTORY_LEN:]
     if model is None:

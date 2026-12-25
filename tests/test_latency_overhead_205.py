@@ -22,8 +22,8 @@ ME = Rule(operation="GET /me", method="GET", path="/me", public=False, roles=["c
 WARM_UP = 10
 MEASURED = 200
 P99_BUDGET_MS = 20.0
-# Redis calls per warm protected GET /me on main cd4e91a (incl. one INFO per request). A higher count needs a reason.
-REDIS_CALLS_CEILING = 24
+# Redis calls per warm protected GET /me after the #205 fix (24 before; incl. one INFO per request). A higher count needs a reason.
+REDIS_CALLS_CEILING = 20
 
 
 class CountingRedis:
