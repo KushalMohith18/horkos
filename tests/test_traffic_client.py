@@ -132,7 +132,8 @@ def test_reset_command_prints_credentials_once_and_refuses_unknown_names(tmp_pat
         with pytest.raises(SystemExit):
             reset_account.main(argv)
     seeded = json.loads((tmp_path / "client" / "dashboard_setup_codes.json").read_text(encoding="utf-8"))
-    assert len(set(seeded.values())) == 4
+    assert len(seeded) == 5  # the five seeded accounts, api-owner included
+    assert len(set(seeded.values())) == 5
 
 
 def test_sign_in_after_operator_reset_uses_the_printed_credentials(tmp_path, monkeypatch, redis, capsys, pg):
