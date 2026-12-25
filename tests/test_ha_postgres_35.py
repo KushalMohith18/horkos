@@ -147,6 +147,7 @@ def test_migration_connection_refuses_a_standby(tmp_path, monkeypatch):
 
     monkeypatch.setitem(sys.modules, "psycopg", types.SimpleNamespace(connect=lambda **kw: captured.update(kw) or Conn()))
     monkeypatch.setattr(migrate, "migrate", lambda conn: [])
+    monkeypatch.setattr(migrate, "provision_logins", lambda conn, secret_dir: None)  # covered by tests/test_db_upgrade.py
     migrate.main()
     assert captured["target_session_attrs"] == "read-write"
     assert captured["host"] == "postgres,postgres_standby"

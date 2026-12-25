@@ -144,6 +144,7 @@ def test_migration_connection_to_postgres_verifies_the_server(tmp_path, monkeypa
 
     monkeypatch.setitem(sys.modules, "psycopg", types.SimpleNamespace(connect=fake_connect))
     monkeypatch.setattr(migrate, "migrate", lambda conn: [])
+    monkeypatch.setattr(migrate, "provision_logins", lambda conn, secret_dir: None)  # covered by tests/test_db_upgrade.py
     migrate.main()
     assert captured["sslmode"] in ("verify-ca", "verify-full")
     assert str(captured["sslrootcert"]).endswith("ca_cert.pem")

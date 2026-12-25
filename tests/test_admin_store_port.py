@@ -16,10 +16,11 @@ SEED = ("INSERT INTO events (stream_position, event_id, kind, request_id, ts, co
 
 
 @pytest.fixture
-def pg_store(server, monkeypatch):
-    # The password goes through PGPASSWORD, not the DSN, so it never shows up in a traceback.
-    monkeypatch.setenv("PGPASSWORD", (server.secrets_dir / db.PASSWORD_FILES[ADMIN]).read_text().strip())
-    return Store(f"postgresql://{ADMIN}@127.0.0.1:{server.port}/horkos?connect_timeout=5")
+def pg_store(server):
+    def dsn(login):  # the throwaway server's own passwords
+        password = (server.secrets_dir / db.password_file(login)).read_text().strip()
+        return f"postgresql://{login}:{password}@127.0.0.1:{server.port}/horkos?connect_timeout=5"
+    return Store(dsn)
 
 
 def test_unset_company_reads_no_events(server, pg_store):

@@ -2,6 +2,7 @@
 
 The live test against a throwaway server is in tests/test_db_live.py.
 """
+import contextlib
 import re
 import sys
 import types
@@ -10,14 +11,14 @@ from pathlib import Path
 import pytest
 import yaml
 
-from common import db, migrate
+from common import db, init_secrets, migrate
 
 SQL = db.schema_sql()
 COMPANY_TABLES = ["access_rules", "object_owners", "share_grants", "claims", "events", "app_users", "revocations", "locks",
                   "feedback", "company_mode", "rules_state", "access_rows", "id_names"]
 # admin_users has its own policy (company IS NULL for the API owner); tests/test_db_live.py covers it.
 TABLES = ["api_specs", "access_rules", "object_owners", "share_grants", "claims", "events", "audit_log", "admin_users",
-          "app_users", "revocations", "locks", "consumer", "accounts", "feedback", "company_mode", "rules_state",
+          "app_users", "revocations", "locks", "db_logins", "consumer", "accounts", "feedback", "company_mode", "rules_state",
           "access_rows", "route_table", "id_names"]
 
 
@@ -34,7 +35,7 @@ def test_all_tables_defined():
 @pytest.mark.parametrize("table", COMPANY_TABLES)
 def test_company_tables_have_row_level_security(table):
     assert f"ALTER TABLE {table} ENABLE ROW LEVEL SECURITY;" in SQL
-    assert re.search(rf"CREATE POLICY company_isolation ON {table}\n\s+USING \(company = current_setting\('horkos\.company', true\)\)", SQL)
+    assert re.search(rf"CREATE POLICY company_isolation ON {table}\n\s+USING \(company = horkos_login_company\(\)\)", SQL)
 
 
 def test_gateway_cannot_reach_admin_accounts_or_audit():
@@ -80,7 +81,7 @@ def test_no_public_rights():
 def test_no_company_column_accepts_an_empty_string():
     # An empty company would read as "no company" to unscoped sessions, so every company column refuses it.
     columns = re.findall(r"^  company text[^\n]*,$", SQL, re.M)
-    assert len(columns) == 15
+    assert len(columns) == 16
     assert all("CHECK (company <> '')" in column for column in columns)
 
 
@@ -130,20 +131,6 @@ def test_apply_schema_sends_the_file():
     assert cursor.calls == [(SQL, None)]
 
 
-def test_set_company_scopes_transaction_with_parameters():
-    cursor = FakeCursor()
-    db.set_company(cursor, "acme")
-    assert cursor.calls == [("SELECT set_config(%s, %s, true)", (db.COMPANY_SETTING, "acme"))]
-
-
-@pytest.mark.parametrize("company", ["", None])
-def test_set_company_refuses_missing_company(company):
-    cursor = FakeCursor()
-    with pytest.raises(ValueError):
-        db.set_company(cursor, company)
-    assert cursor.calls == []
-
-
 @pytest.mark.parametrize("role", [db.GATEWAY_ROLE, db.WRITER_ROLE, db.ADMIN_ROLE])
 def test_connect_reads_the_role_password_from_its_secret_file(role, tmp_path, monkeypatch):
     (tmp_path / db.PASSWORD_FILES[role]).write_text("s3cret\n")
@@ -181,7 +168,7 @@ def test_migration_files_are_numbered_and_have_no_transaction_control():
         assert "BEGIN;" not in path.read_text(encoding="utf-8") and "COMMIT;" not in path.read_text(encoding="utf-8")
 
 
-def test_compose_runs_migrations_once_after_postgres_is_healthy():
+def test_compose_runs_migrations_once_after_postgres_starts():
     compose = yaml.safe_load((migrate.MIGRATIONS.parents[1] / "docker-compose.yml").read_text(encoding="utf-8"))
     service = compose["services"]["migrate"]
     assert service["command"] == ["python", "-m", "common.migrate"] and service["restart"] == "no"
@@ -190,13 +177,12 @@ def test_compose_runs_migrations_once_after_postgres_is_healthy():
 
 
 def test_company_less_rows_need_an_api_owner_session():
-    assert SQL.count("OR (company IS NULL AND current_setting('horkos.api_owner', true) = 'on'") == 4
+    assert SQL.count("OR (company IS NULL AND horkos_login_api_owner()") == 4
 
 
-def test_set_api_owner_is_transaction_scoped():
-    cursor = FakeCursor()
-    db.set_api_owner(cursor)
-    assert cursor.calls == [("SELECT set_config(%s, %s, true)", (db.API_OWNER_SETTING, "on"))]
+def test_company_comes_from_the_login_not_a_session_setting():
+    assert "current_setting('horkos." not in SQL
+    assert "CREATE TABLE IF NOT EXISTS db_logins" in SQL and "WHERE login = session_user" in SQL
 
 
 def test_compose_healthcheck_requires_all_service_logins():
@@ -229,3 +215,33 @@ def test_migration_grants_gateway_read_on_durable_state_for_existing_databases()
     text = MIGRATION.read_text(encoding="utf-8")
     assert "GRANT SELECT ON revocations TO horkos_gateway;" in text
     assert "GRANT SELECT ON locks TO horkos_gateway;" in text
+
+
+def test_provision_logins_silences_the_log_before_the_first_password_statement(tmp_path):
+    init_secrets.main(tmp_path / "secrets")
+    executed = []
+
+    class Cursor:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            return False
+
+        def execute(self, query, params=None):
+            executed.append(str(query))
+
+        def fetchone(self):
+            return None
+
+    class Conn:
+        def transaction(self):
+            return contextlib.nullcontext()
+
+        def cursor(self):
+            return Cursor()
+
+    migrate.provision_logins(Conn(), tmp_path / "secrets" / "postgres")
+    first_password = next(i for i, q in enumerate(executed) if "PASSWORD" in q)
+    assert "SET LOCAL log_statement = 'none'" in executed[:first_password]
+    assert "SET LOCAL log_min_error_statement = 'panic'" in executed[:first_password]
