@@ -239,3 +239,59 @@ def test_known_secret_on_an_id_message_line_still_fails(repo):
     bad = scan(repo, "--logs", stdin=f"sentinel1-1  | Sentinel ID is {REDIS_ID} {SECRET_VALUE}\n")
     assert bad.returncode == 1 and "<stdin>:1: known-secret-value" in bad.stdout
     assert SECRET_VALUE not in bad.stdout + bad.stderr
+
+
+# Sentinel leader votes and config updates, and the replica's secondary-ID change, carry 40-hex IDs in the same way.
+# Each of these exact shapes must pass --logs, and nothing else on those lines may.
+FAILOVER_MESSAGES = [
+    f"sentinel2-1  | 1:X 25 Dec 2026 07:31:00.000 # +vote-for-leader {REDIS_ID} 7",
+    f"sentinel2-1  | 1:X 25 Dec 2026 07:31:00.100 # {REDIS_ID} voted for {REPLID} 7",
+    f"sentinel2-1  | 1:X 25 Dec 2026 07:31:00.200 # +config-update-from sentinel {REDIS_ID} 10.0.0.6 26379 "
+    f"@ horkos-primary 10.0.0.9 6379",
+    f"redis_replica-1  | 1:S 25 Dec 2026 07:31:01.000 * Setting secondary replication ID to {REPLID}, "
+    f"valid up to offset: 2048. New replication ID is {REDIS_ID}",
+]
+
+
+def test_failover_id_messages_pass_logs(repo):
+    plant_secret(repo)
+    result = scan(repo, "--logs", stdin="gateway ok\n" + "\n".join(FAILOVER_MESSAGES) + "\n")
+    assert result.returncode == 0, result.stdout
+
+
+@pytest.mark.parametrize("index", range(len(FAILOVER_MESSAGES)))
+def test_failover_id_message_with_extra_hex_still_fails(repo, index):
+    plant_secret(repo)
+    bad = scan(repo, "--logs", stdin=FAILOVER_MESSAGES[index] + " " + "ab" * 20 + "\n")
+    assert bad.returncode == 1 and "<stdin>:1: long-hex" in bad.stdout
+
+
+def test_known_secret_on_failover_id_line_still_fails(repo):
+    plant_secret(repo)
+    bad = scan(repo, "--logs", stdin=FAILOVER_MESSAGES[0] + f" {SECRET_VALUE}\n")
+    assert bad.returncode == 1 and "<stdin>:1: known-secret-value" in bad.stdout
+    assert SECRET_VALUE not in bad.stdout + bad.stderr
+
+
+# A replica that starts a fresh backlog logs its two new replication IDs. Only this exact shape may pass --logs.
+BACKLOG_MESSAGE = (f"redis_replica-1  | 1:S 25 Dec 2026 07:32:00.000 * Replication backlog created, "
+                   f"my new replication IDs are '{REPLID}' and '{REDIS_ID}'")
+
+
+def test_replication_backlog_message_passes_logs(repo):
+    plant_secret(repo)
+    result = scan(repo, "--logs", stdin=f"gateway ok\n{BACKLOG_MESSAGE}\n")
+    assert result.returncode == 0, result.stdout
+
+
+def test_replication_backlog_message_with_extra_hex_still_fails(repo):
+    plant_secret(repo)
+    bad = scan(repo, "--logs", stdin=BACKLOG_MESSAGE + " " + "ab" * 20 + "\n")
+    assert bad.returncode == 1 and "<stdin>:1: long-hex" in bad.stdout
+
+
+def test_known_secret_on_replication_backlog_line_still_fails(repo):
+    plant_secret(repo)
+    bad = scan(repo, "--logs", stdin=BACKLOG_MESSAGE + f" {SECRET_VALUE}\n")
+    assert bad.returncode == 1 and "<stdin>:1: known-secret-value" in bad.stdout
+    assert SECRET_VALUE not in bad.stdout + bad.stderr
