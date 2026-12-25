@@ -10,11 +10,11 @@ services:
 
   # One-off latency run (NFR-01). Inside the internal network so the demo API is never published.
   # Gets the signing key for the direct baseline and the seeded test sign-in (password file and OTP test key), never
-  # the JWT private key. `up` does not start it.
+  # the JWT private key. `up` does not start it. HTTPS with the stack CA; the gateway client certificate for demo_api mTLS.
   latency:
     profiles: [latency]
     build: { context: ., dockerfile: gateway/Dockerfile }
-    command: ["python", "traffic/latency.py", "--url", "http://gateway:8000", "--direct-url", "http://demo_api:8000", "--hmac-file", "/run/horkos/gateway_hmac", "--demo-users-file", "/run/horkos/demo_users.json", "--test-key-file", "/run/horkos/test_key"]
-    volumes: ["./traffic/latency.py:/app/traffic/latency.py:ro", "./secrets/gateway/gateway_hmac:/run/horkos/gateway_hmac:ro", "./secrets/client/demo_users.json:/run/horkos/demo_users.json:ro", "./secrets/client/test_key:/run/horkos/test_key:ro"]
+    command: ["python", "traffic/latency.py", "--url", "https://gateway:8000", "--ca-file", "/run/horkos/ca_cert.pem", "--direct-url", "https://demo_api:8000", "--client-cert", "/run/horkos/client_cert.pem", "--client-key", "/run/horkos/client_key.pem", "--hmac-file", "/run/horkos/gateway_hmac", "--demo-users-file", "/run/horkos/demo_users.json", "--test-key-file", "/run/horkos/test_key"]
+    volumes: ["./traffic/latency.py:/app/traffic/latency.py:ro", "./secrets/ca/ca_cert.pem:/run/horkos/ca_cert.pem:ro", "./secrets/gateway/client_cert.pem:/run/horkos/client_cert.pem:ro", "./secrets/gateway/client_key.pem:/run/horkos/client_key.pem:ro", "./secrets/gateway/gateway_hmac:/run/horkos/gateway_hmac:ro", "./secrets/client/demo_users.json:/run/horkos/demo_users.json:ro", "./secrets/client/test_key:/run/horkos/test_key:ro"]
     networks: [internal]
     security_opt: ["no-new-privileges:true"]

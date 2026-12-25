@@ -43,6 +43,9 @@ def throwaway_server(base):
     assert done.returncode == 0, done.stderr
     # Elsewhere than Windows the default socket directory may not be writable.
     sockets = "" if os.name == "nt" else f" -c unix_socket_directories={base}"
+    # Clients connect with sslmode=verify-full, so the server must offer TLS with the local certificate.
+    sockets += (f" -c ssl=on -c ssl_cert_file={(secrets_dir / 'tls_cert.pem').as_posix()}"
+                f" -c ssl_key_file={(secrets_dir / 'tls_key.pem').as_posix()}")
     # No pipes: on Windows the server process would inherit them and the call would never return.
     started = subprocess.run([TOOLS["pg_ctl"], "-D", str(data), "-l", str(base / "server.log"), "-w",
                               "-o", f"-p {port} -c listen_addresses=127.0.0.1{sockets}", "start"],

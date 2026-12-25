@@ -1,6 +1,7 @@
 """Fake payment provider, internal network only. Each charge sends a signed webhook back through the gateway."""
 import hmac
 import json
+import ssl
 import time
 import uuid
 from typing import Literal
@@ -26,6 +27,11 @@ class ChargeResponse(BaseModel):
     webhook_statuses: list[int]
 
 
+def _webhook_verify() -> ssl.SSLContext:
+    # Trusts only the local CA, so the gateway certificate must chain to it. Raises at start if the CA is missing.
+    return ssl.create_default_context(cafile=f"{config.env('HORKOS_SECRETS_DIR', '/run/horkos')}/ca_cert.pem")
+
+
 def create_app(webhook_transport: httpx.AsyncBaseTransport | None = None) -> FastAPI:
     app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
 
@@ -48,13 +54,14 @@ def create_app(webhook_transport: httpx.AsyncBaseTransport | None = None) -> Fas
         raw = json.dumps(event, separators=(",", ":")).encode()
         secret = config.secret("webhook_hmac")
         statuses = []
-        async with httpx.AsyncClient(timeout=10, transport=webhook_transport) as client:
+        verify = _webhook_verify() if webhook_transport is None else True  # tests pass a transport and need no CA file
+        async with httpx.AsyncClient(timeout=10, transport=webhook_transport, verify=verify) as client:
             for _ in range(deliveries):
                 ts = str(int(time.time()))
                 sig = BAD_SIGNATURE if body.simulate == "bad_signature" else signing.webhook_signature(secret, ts, raw)
                 headers = {"Content-Type": "application/json", signing.PAY_TS_HEADER: ts, signing.PAY_SIG_HEADER: sig}
                 try:
-                    resp = await client.post(config.env("WEBHOOK_URL", "http://gateway:8000/webhooks/payment"),
+                    resp = await client.post(config.env("WEBHOOK_URL", "https://gateway:8000/webhooks/payment"),
                                              content=raw, headers=headers)
                     statuses.append(resp.status_code)
                 except httpx.HTTPError:

@@ -11,6 +11,7 @@ import httpx
 import pytest
 import yaml
 
+from common import init_secrets
 from tests.traffic_stack import Stack
 from traffic import latency, measure, normal, reset, setup
 
@@ -161,10 +162,13 @@ def test_a_failed_gateway_request_is_an_error_and_drops_only_its_pair(capsys):
 def test_latency_container_stays_internal_and_gets_only_the_signing_key():
     service = yaml.safe_load((measure.ROOT / "docker-compose.measure.yml").read_text())["services"]["latency"]
     assert service["networks"] == ["internal"] and "ports" not in service and service["profiles"] == ["latency"]
-    assert [v for v in service["volumes"] if "secrets" in v] == [
+    assert sorted(v for v in service["volumes"] if "secrets" in v) == sorted([
         "./secrets/gateway/gateway_hmac:/run/horkos/gateway_hmac:ro",
         "./secrets/client/demo_users.json:/run/horkos/demo_users.json:ro",
-        "./secrets/client/test_key:/run/horkos/test_key:ro"]
+        "./secrets/client/test_key:/run/horkos/test_key:ro",
+        "./secrets/ca/ca_cert.pem:/run/horkos/ca_cert.pem:ro",
+        "./secrets/gateway/client_cert.pem:/run/horkos/client_cert.pem:ro",
+        "./secrets/gateway/client_key.pem:/run/horkos/client_key.pem:ro"])
     assert not any("jwt" in v.lower() or "private" in v.lower() for v in service["volumes"])
 
 
@@ -174,6 +178,14 @@ def test_latency_script_loads_without_test_only_packages():
 
 
 FAST_ME = ("--me-n", "3", "--me-rate", "2")
+
+
+def _tls_args(tmp_path):
+    """Real stack-layout PEM files: the CA certificate and the gateway client certificate and key (never a CA key)."""
+    init_secrets.main(tmp_path / "secrets")
+    s = tmp_path / "secrets"
+    return ["--ca-file", str(s / "ca" / "ca_cert.pem"), "--client-cert", str(s / "gateway" / "client_cert.pem"),
+            "--client-key", str(s / "gateway" / "client_key.pem")]
 
 
 def _stack_latency_run(tmp_path, monkeypatch, *, fail_me: bool = False, me: tuple = FAST_ME):
@@ -191,6 +203,7 @@ def _stack_latency_run(tmp_path, monkeypatch, *, fail_me: bool = False, me: tupl
     users.write_text(json.dumps({"c1@acme.test": "seeded-password"}))
     test_key = tmp_path / "test_key"
     test_key.write_text("test-key\n")
+    tls = _tls_args(tmp_path)
     real = httpx.AsyncClient
     verified = []
     me_statuses = []
@@ -239,12 +252,12 @@ def _stack_latency_run(tmp_path, monkeypatch, *, fail_me: bool = False, me: tupl
         return httpx.Response(200 if ok else 401)
 
     def client(*args, base_url, **kwargs):
-        handler = gateway if base_url == "http://gateway" else demo_api
+        handler = gateway if base_url == "https://gateway" else demo_api
         return real(transport=httpx.MockTransport(handler), base_url=base_url, **kwargs)
 
     monkeypatch.setattr(latency.httpx, "AsyncClient", client)
-    code = latency.main(["--url", "http://gateway", "--direct-url", "http://direct", "--hmac-file", str(hmac_file),
-                         "--demo-users-file", str(users), "--test-key-file", str(test_key),
+    code = latency.main(["--url", "https://gateway", "--direct-url", "https://direct", "--hmac-file", str(hmac_file),
+                         "--demo-users-file", str(users), "--test-key-file", str(test_key), *tls,
                          "--n", "3", "--rate", "1000", *me])
     return code, verified, me_statuses
 

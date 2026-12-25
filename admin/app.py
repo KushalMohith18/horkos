@@ -55,7 +55,7 @@ def create_app(redis=None, dsn=None, users=None, writer_dsn=None) -> FastAPI:
             app.state.store.close()
 
     app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None, lifespan=lifespan)
-    app.state.redis = redis if redis is not None else aioredis.from_url(config.redis_url(), decode_responses=True)
+    app.state.redis = redis if redis is not None else aioredis.from_url(config.redis_url(), decode_responses=True, **config.redis_tls())
     app.state.store = Store(dsn, writer_dsn)
     app.state.users = auth.load_users(users)
     app.state.rules_lock = asyncio.Lock()  # one writer at a time for the rule rows, the mode gate and their publishing
