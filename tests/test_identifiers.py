@@ -211,7 +211,7 @@ async def test_path_parameter_names_with_a_dash_can_be_mapped(client, admin, own
 async def test_listing_audit_and_broken_upload(client, admin, owner, app):
     assert (await put(client, owner, "project_id", {"type": "project"})).status_code == 200
     before = (await client.get(P + "/access-rules", headers=admin)).json()
-    r = await client.post(P + "/specs", headers=admin, files={"file": ("s.json", b"{broken", "application/json")})
+    r = await client.post(P + "/specs", headers=owner, files={"file": ("s.json", b"{broken", "application/json")})
     assert r.status_code == 422
     assert (await client.get(P + "/access-rules", headers=admin)).json() == before
     viewer = await session(app, "acme-viewer", "acme", "viewer")
@@ -230,8 +230,10 @@ async def test_upload_adds_the_check_for_a_new_field_with_a_mapped_name(client, 
     spec = json.loads(json.dumps(SPEC))
     body = spec["paths"]["/projects/{project_id}/tickets"]["post"]["requestBody"]["content"]["application/json"]
     body["schema"]["properties"]["extra_id"] = {"type": "string"}
-    r = await client.post(P + "/specs", headers=admin, files={"file": ("s.json", json.dumps(spec), "application/json")})
+    r = await client.post(P + "/specs", headers=owner, files={"file": ("s.json", json.dumps(spec), "application/json")})
     assert r.status_code == 200
+    assert (await client.post(P + "/specs/publish", headers=owner,
+                              json={"version": r.json()["version"], "confirm": []})).status_code == 200
     rows = (await client.get(P + "/access-rules", headers=admin)).json()["items"]
     row = next(i for i in rows if i["operation"] == "POST /projects/{project_id}/tickets")
     assert [ref["name"] for ref in row["object_refs"]] == ["extra_id"] and row["approved"] is False
