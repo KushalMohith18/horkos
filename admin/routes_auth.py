@@ -14,7 +14,7 @@ from pydantic import BaseModel, Field, model_validator
 from admin import accounts, mfa
 from admin.auth import (COOKIE, PENDING_COOKIE, PENDING_TTL, SESSION_TTL, User, check_password, claim_step_up,
                         create_pending, create_session, delete_session, drop_pending, load_pending, load_session,
-                        new_hash, release_step_up, require_step_up, require_user, save_pending, set_mfa_at)
+                        new_hash, profile, release_step_up, require_step_up, require_user, save_pending, set_mfa_at)
 from common import keys
 
 log = logging.getLogger("admin.auth")
@@ -108,7 +108,7 @@ async def _check_code(request: Request, username: str, code: Code) -> bool:
         if not accounts.save_mfa(store, username, json.dumps(stored), old=raw):
             return False
         if code.code is None:
-            store.audit(request.app.state.users[username]["company"], username, "auth.recovery_code_used",
+            store.audit(profile(store, request.app.state.users, username)["company"], username, "auth.recovery_code_used",
                         f"user:{username}", "")
     await mfa.reset(request.app.state.redis, username, _address(request))
     return True
@@ -121,7 +121,7 @@ async def login(body: Login, request: Request, response: Response):
     version = accounts.get(store, body.username)["version"]  # read before the slow hash check
     user = await check_password(users, store, body.username, body.password)
     if user is None:
-        known = users.get(body.username)  # an unknown username belongs to no company's log
+        known = profile(store, users, body.username)  # an unknown or disabled username belongs to no company's log
         if known:
             store.audit(known["company"], "unknown", "auth.login_failed", f"user:{body.username}", "")
         raise HTTPException(401, "username or password is wrong")
@@ -153,7 +153,7 @@ async def _first_password(body: NewPassword, request: Request) -> dict:
     username = pending["username"]
     await _attempt(request, username)
     # The setup code arrives apart from the password, so a seen password alone cannot claim the account.
-    wanted = accounts.get(store, username)["setup_hash"] or users[username]["setup"]
+    wanted = accounts.get(store, username)["setup_hash"] or (users.get(username) or {}).get("setup")
     if not wanted or accounts.hash_code(body.setup_code or "") != wanted:
         return await _wrong(request, token, pending, "setup code is wrong")
     old = await check_password(users, store, username, body.new_password)

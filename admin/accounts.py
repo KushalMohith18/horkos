@@ -5,7 +5,8 @@ statement, so two requests (or the reset command in another process) cannot over
 """
 import hashlib
 
-NEW = {"password_hash": None, "setup_hash": None, "must_change": 1, "mfa": None, "version": 0}
+NEW = {"password_hash": None, "setup_hash": None, "must_change": 1, "mfa": None, "version": 0,
+       "company": None, "role": None, "disabled": 0}  # company and role set once the database owns the account
 
 
 def hash_code(code: str) -> str:
@@ -47,3 +48,35 @@ def reset(store, username: str, password_hash: str, setup_hash: str) -> None:
     """Forces a new password and a new second factor, and voids every session."""
     _update(store, username, "password_hash = %s, setup_hash = %s, must_change = 1, mfa = NULL, version = version + 1",
             "", (password_hash, setup_hash, username))
+
+
+def materialize(store, username: str, company: str | None, role: str) -> None:
+    """Copies a secret-file account into the database, so later changes to it are stored there. Keeps what is set."""
+    with store.transaction() as c:
+        c.execute("INSERT INTO accounts (username, company, role) VALUES (%s, %s, %s) ON CONFLICT (username) "
+                  "DO UPDATE SET company = coalesce(accounts.company, excluded.company), "
+                  "role = coalesce(accounts.role, excluded.role)", (username, company, role))
+
+
+def create(store, username: str, company: str | None, role: str, password_hash: str, setup_hash: str) -> bool:
+    """A new account. Its first password is the setup code, which it must change at once. False if the name is taken."""
+    with store.transaction() as c:
+        return c.execute("INSERT INTO accounts (username, company, role, password_hash, setup_hash, must_change) "
+                         "VALUES (%s, %s, %s, %s, %s, 1) ON CONFLICT (username) DO NOTHING",
+                         (username, company, role, password_hash, setup_hash)).rowcount == 1
+
+
+def set_role(store, username: str, company: str | None, role: str) -> None:
+    """Voids every session of the account."""
+    _update(store, username, "company = %s, role = %s, version = version + 1", "", (company, role, username))
+
+
+def disable(store, username: str) -> None:
+    """Voids every session and blocks sign-in until the account is created again."""
+    _update(store, username, "disabled = 1, version = version + 1", "", (username,))
+
+
+def force_new_setup(store, username: str, setup_hash: str) -> None:
+    """Forces a new password and a new second factor with a new setup code. The old password stays valid until changed."""
+    _update(store, username, "setup_hash = %s, must_change = 1, mfa = NULL, version = version + 1", "",
+            (setup_hash, username))
