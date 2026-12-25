@@ -53,6 +53,8 @@ REDIS_ID_MESSAGE = re.compile(
     r"|Setting secondary replication ID to [0-9a-f]{40}, valid up to offset: \d+\. New replication ID is [0-9a-f]{40}"
     r"|Replication ID mismatch \(Replica asked for '[0-9a-f]{40}', my replication IDs are '[0-9a-f]{40}' and '[0-9a-f]{40}'\)"
     r"|Replication backlog created, my new replication IDs are '[0-9a-f]{40}' and '[0-9a-f]{40}'")
+# PostgreSQL logs its mock authentication nonce (64 hex) at each start of an existing data volume. Only this message, nothing else.
+POSTGRES_NONCE_MESSAGE = re.compile(r"Mock authentication nonce: [0-9a-f]{64}$")
 
 
 def decode(data: bytes) -> str:
@@ -112,13 +114,18 @@ def redis_id_line(line: str) -> bool:
     return match is not None and len(re.findall(r"\b[0-9a-fA-F]{40,}\b", line)) == len(re.findall(r"[0-9a-f]{40}", match.group()))
 
 
+def nonce_line(line: str) -> bool:
+    """The PostgreSQL nonce message with its one nonce and no other long hex run on the line."""
+    return POSTGRES_NONCE_MESSAGE.search(line) is not None and len(re.findall(r"\b[0-9a-fA-F]{40,}\b", line)) == 1
+
+
 def scan_text(name: str, text: str, values: list[str], checksums: set[int] = frozenset(),
               logs: bool = False) -> list[str]:
     hits = []
     rules = {**PATTERNS, **LOG_PATTERNS} if logs else PATTERNS
     for number, line in enumerate(text.splitlines(), 1):
         for rule, pattern in rules.items():
-            exempt = number in checksums or (logs and redis_id_line(line))
+            exempt = number in checksums or (logs and (redis_id_line(line) or nonce_line(line)))
             if pattern.search(line) and not (rule == "long-hex" and exempt):
                 hits.append(f"{name}:{number}: {rule}")
         if any(v in line for v in values):

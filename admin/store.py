@@ -30,9 +30,11 @@ EVENTS = """
 SELECT DISTINCT ON (d.event_id) d.event_id AS id, l.kind, extract(epoch FROM d.ts)::float8 AS ts, d.request_id,
        d.user_id, d.role, d.session_ref, d.operation, l.status, l.decision, l.reasons, l.score, d.mode,
        l.latency_ms, l.snapshot
-FROM events d JOIN events l ON l.company = d.company AND l.event_id = d.event_id AND (l.id = d.id OR l.kind = 'outcome')
+FROM events d CROSS JOIN LATERAL (SELECT * FROM events n
+    WHERE n.company = d.company AND n.event_id = d.event_id AND (n.id = d.id OR n.kind = 'outcome')
+    ORDER BY n.id DESC LIMIT 1) l
 WHERE d.company = %s AND d.kind = 'decision'{where}
-ORDER BY d.event_id, d.id, l.id DESC
+ORDER BY d.event_id, d.id
 """
 
 

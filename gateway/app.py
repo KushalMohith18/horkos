@@ -1,5 +1,6 @@
 """Reverse proxy: hygiene, route, identity, checks, event, sign, forward. Run: uvicorn gateway.app:create_app --factory"""
 import asyncio
+import gc
 import json
 import logging
 import ssl
@@ -10,6 +11,7 @@ from contextlib import asynccontextmanager
 import httpx
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse, Response
+from starlette.background import BackgroundTask
 
 from common import config, keys, signing
 from common.events import Event, session_ref
@@ -26,6 +28,7 @@ FORWARD_HEADERS = ("authorization", "content-type", "accept", "x-test-key",
                    signing.PAY_TS_HEADER, signing.PAY_SIG_HEADER)
 MAX_BACKLOG = 10_000
 REDIS_WARM_CONNECTIONS = 4
+BACKLOG = "event_backlog"      # ctx.state key
 # Idle seconds an API connection is kept: at low traffic an expired one costs a new mutual TLS handshake (#205).
 # shortcut: fixed value, make it a setting if a protected API closes idle connections sooner than this.
 UPSTREAM_KEEPALIVE_S = 60
@@ -49,7 +52,9 @@ class Tables:
 
     async def load(self, redis, key: str):
         # shortcut: reads the whole table on each request, compare a stored content hash if tables grow large
-        raw = await redis.get(key)
+        return self.compiled(key, await redis.get(key))
+
+    def compiled(self, key: str, raw: str | None):
         if raw is None:
             raise LookupError(key)                  # missing is not an empty table: callers fail closed
         cached = self.cache.get(key)
@@ -93,7 +98,11 @@ def create_app(redis=None, upstream: httpx.AsyncClient | None = None,
             await asyncio.gather(*(redis.ping() for _ in range(REDIS_WARM_CONNECTIONS)))
         except Exception as exc:                    # Redis down at boot: requests still fail closed
             log.warning("redis warm-up failed: %s", type(exc).__name__)
+        # A full collection over the startup objects pauses a request for over 10 ms; frozen ones are not scanned (#205).
+        gc.collect()
+        gc.freeze()
         yield
+        gc.unfreeze()
         await upstream.aclose()
         await redis.aclose()
 
@@ -124,11 +133,17 @@ def create_app(redis=None, upstream: httpx.AsyncClient | None = None,
         # Without data it stays in block mode, as for an unknown account.
         anonymous_login = ctx.claims is None and ctx.rule is not None and ctx.rule.flow == "login"
         try:
-            saved = await redis.hgetall(keys.settings(ctx.company))
+            async with redis.pipeline(transaction=False) as p:     # one round trip (#205)
+                if ctx.claims:
+                    identity.record_user(p, ctx.claims)
+                p.hgetall(keys.settings(ctx.company))
+                p.get(keys.rules(ctx.company))
+                p.xlen(keys.EVENTS)         # for emit(), which then needs no round trip of its own (#205)
+                *_, saved, raw_rules, ctx.state[BACKLOG] = await p.execute()
             if saved.get("mode") not in ("alert", "block"):
                 log.error("mode missing or invalid for company %s", ctx.company)
                 return anonymous_login              # never fall back to alert
-            table = await tables.load(redis, keys.rules(ctx.company))
+            table = tables.compiled(keys.rules(ctx.company), raw_rules)
         except LookupError:
             log.error("rules missing for company %s", ctx.company)
             return anonymous_login
@@ -160,10 +175,12 @@ def create_app(redis=None, upstream: httpx.AsyncClient | None = None,
 
     warned = False
 
-    async def emit(e: Event) -> bool:
+    async def emit(e: Event, backlog: int | None = None) -> bool:
+        """backlog: the stream length read earlier in this request. A few ms old, the limit is a soft cap."""
         nonlocal warned
         try:
-            backlog = await redis.xlen(keys.EVENTS)
+            if backlog is None:
+                backlog = await redis.xlen(keys.EVENTS)
             # Early warning once per crossing, before the limit refuses sensitive requests.
             if backlog >= MAX_BACKLOG * 0.8 and not warned:
                 log.warning("event backlog %d reached the warning level of the limit %d", backlog, MAX_BACKLOG)
@@ -197,7 +214,8 @@ def create_app(redis=None, upstream: httpx.AsyncClient | None = None,
         async def deny(result: Result, ran=()):
             pipeline.apply(ctx, result)
             await pipeline.run_after(ctx, list(ran), Upstream("not_forwarded"), timeout)
-            await emit(event(ctx, status=result.status, latency_ms=(time.perf_counter() - started) * 1000))
+            await emit(event(ctx, status=result.status, latency_ms=(time.perf_counter() - started) * 1000),
+                       ctx.state.get(BACKLOG))
             return refuse(result.status, request_id)
 
         try:
@@ -214,8 +232,6 @@ def create_app(redis=None, upstream: httpx.AsyncClient | None = None,
                 reason = Reason.TOKEN_MISSING if str(exc) == "missing" else Reason.TOKEN_INVALID
                 return await deny(Result.block(reason, 401, always=True))
         try:
-            if ctx.claims:
-                await identity.record_user(ctx.redis, ctx.claims)
             healthy = await load_company(ctx) and healthy
         except Exception as exc:
             log.error("company data unreadable: %s", type(exc).__name__)
@@ -232,7 +248,7 @@ def create_app(redis=None, upstream: httpx.AsyncClient | None = None,
             modules = [revocation]      # alert mode forwards it, but revocations and locks still apply
         if ctx.claims and not (ctx.rule and ctx.rule.public):
             try:
-                await rebuild.wait_ready(redis, ctx.claims.company)
+                ctx.state[rebuild.READY] = await rebuild.wait_ready(redis, ctx.claims.company)
             except Exception as exc:                # the revocation check below repeats the read and refuses
                 log.warning("rebuild wait failed: %s", type(exc).__name__)
         ran, blocked = await pipeline.run_checks(ctx, timeout, modules)
@@ -240,7 +256,7 @@ def create_app(redis=None, upstream: httpx.AsyncClient | None = None,
             return await deny(blocked, ran)
 
         decision = event(ctx)
-        if not await emit(decision) and not pipeline.is_safe_public_read(ctx):
+        if not await emit(decision, ctx.state.get(BACKLOG)) and not pipeline.is_safe_public_read(ctx):
             return await deny(Result.block(Reason.CHECK_FAILED, 503, always=True), ran)
 
         out = {k: headers[k] for k in FORWARD_HEADERS if k in headers}
@@ -266,11 +282,15 @@ def create_app(redis=None, upstream: httpx.AsyncClient | None = None,
 
         withheld = await pipeline.run_after(ctx, ran, up, timeout)
         status = withheld.status if withheld else (response.status_code if response is not None else 503)
-        await emit(event(ctx, kind="outcome", id=decision.id, status=status,
-                         latency_ms=(time.perf_counter() - started) * 1000))
+        outcome = event(ctx, kind="outcome", id=decision.id, status=status,
+                        latency_ms=(time.perf_counter() - started) * 1000)
         if withheld or response is None:
-            return refuse(status, request_id)
-        return Response(response.content, status, media_type=response.headers.get("content-type"),
-                        headers={"x-request-id": request_id})
+            reply = refuse(status, request_id)
+        else:
+            reply = Response(response.content, status, media_type=response.headers.get("content-type"),
+                             headers={"x-request-id": request_id})
+        # Written after the response is sent: the client does not wait for it (#205). The decision is already stored.
+        reply.background = BackgroundTask(emit, outcome, ctx.state.get(BACKLOG))
+        return reply
 
     return app

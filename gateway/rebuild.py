@@ -26,6 +26,8 @@ CLAIM_BUDGET = 1.0
 # Seconds a protected request waits for its company's first rebuild after a Redis start, instead of refusing at once.
 # shortcut: fixed wait, a slower PostgreSQL still answers 503 after it; upgrade by rebuilding companies at startup
 REBUILD_WAIT = 2.0
+# ctx.state key: wait_ready saw the marker for this request, so the revocation check does not read it again (#205).
+READY = "rebuild_ready"
 
 
 def ready_key(company: str) -> str:
@@ -137,14 +139,22 @@ async def run_id(redis) -> str | None:
     return value if isinstance(value, str) and value else None
 
 
+async def _marker(redis, company: str) -> str | None:
+    return await redis.get(ready_key(company))
+
+
 async def ready(redis, company: str) -> bool:
     """True when the marker holds the current Redis run_id. Otherwise (missing, or from an earlier Redis run) starts one
     background rebuild and returns False (503). An unreadable run_id refuses without a rebuild.
     """
-    current = await run_id(redis)
+    # Read together: the request waits for one round trip, not two (#205).
+    current, marker = await asyncio.gather(run_id(redis), _marker(redis, company), return_exceptions=True)
     if current is None:
-        return False
-    if await redis.get(ready_key(company)) == current:
+        return False                        # unreadable run_id refuses, whatever the marker read did
+    for result in (current, marker):
+        if isinstance(result, BaseException):
+            raise result
+    if marker == current:
         return True
     if company not in _inflight:
         _inflight.add(company)
@@ -154,20 +164,21 @@ async def ready(redis, company: str) -> bool:
     return False
 
 
-async def wait_ready(redis, company: str, budget: float | None = None) -> None:
+async def wait_ready(redis, company: str, budget: float | None = None) -> bool:
     """Starts the company's rebuild if needed, then waits up to budget (default REBUILD_WAIT) for it. A budget of 0 or
-    less returns at once. The revocation check still decides after this: a rebuild not done in time refuses (503), so
-    nothing is served from a half-filled Redis.
+    less returns at once. True only when the marker was seen current. On False the revocation check reads it again and
+    a rebuild not done in time refuses (503), so nothing is served from a half-filled Redis.
     """
     budget = REBUILD_WAIT if budget is None else budget
     if budget <= 0:
-        return
+        return False
     if await ready(redis, company):
-        return
+        return True
     loop = asyncio.get_running_loop()
     deadline = loop.time() + budget
     while company in _inflight and loop.time() < deadline:
         await asyncio.sleep(0.01)
+    return False
 
 
 async def _rebuild(redis, company: str, current: str) -> None:

@@ -10,7 +10,10 @@ from admin.store import Store
 
 @pytest.fixture
 def store(pg):
-    return Store(**pg.dsns())
+    # As in production, accounts are read and written on their company's login (#238): these tests run as acme.
+    s = Store(**pg.dsns())
+    with s.account_transaction("acme"):
+        yield s
 
 
 def test_reset_voids_every_session_and_forces_password_and_mfa_again(store):

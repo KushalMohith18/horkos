@@ -16,7 +16,7 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
 
-from admin import auth
+from admin import accounts, auth
 from admin.routes_auth import router as auth_router
 from admin.store import Store
 from common import config, keys
@@ -37,6 +37,7 @@ def create_app(redis=None, dsn=None, users=None, writer_dsn=None) -> FastAPI:
     @asynccontextmanager
     async def lifespan(app: FastAPI):
         tasks = []
+        accounts.backfill(app.state.store, app.state.users)  # rows from before row-level security get their company
         # The record writer runs as its own service (writer/), so a stopped dashboard never stops the stream.
         if _optional("routes_rules"):
             rules = importlib.import_module("admin.routes_rules")
