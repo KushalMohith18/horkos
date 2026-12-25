@@ -75,7 +75,8 @@ async def wait_ready(redis):
     raise AssertionError("rebuild did not set the ready marker")
 
 
-async def test_gateway_revocation_is_restored_by_rebuild_after_redis_loss(client, publish, token, redis, fake_pg):
+async def test_gateway_revocation_is_restored_by_rebuild_after_redis_loss(client, publish, token, redis, fake_pg, monkeypatch):
+    monkeypatch.setattr(rebuild, "REBUILD_WAIT", 0)
     # Gateway risk check (3rd high denial) writes the revocation to PostgreSQL; the rebuild restores it after the loss.
     await publish([ME, ADMIN], company="acme", mode="block")
     headers = {"Authorization": f"Bearer {token(sid='s-168-gw')}"}
@@ -90,7 +91,8 @@ async def test_gateway_revocation_is_restored_by_rebuild_after_redis_loss(client
     assert (await client.get("/me", headers=headers)).status_code == 401
 
 
-async def test_failed_gateway_write_then_redis_loss_is_the_accepted_risk(client, publish, token, redis, fake_pg):
+async def test_failed_gateway_write_then_redis_loss_is_the_accepted_risk(client, publish, token, redis, fake_pg, monkeypatch):
+    monkeypatch.setattr(rebuild, "REBUILD_WAIT", 0)
     # Accepted risk (README.md, known limits): the gateway's PostgreSQL write fails, Redis is lost before the event
     # writer stores the event, so nothing in PostgreSQL holds the revocation. If this is fixed, flip the last assert
     # and update the README.

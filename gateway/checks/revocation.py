@@ -1,7 +1,9 @@
 """Revoked sessions/tokens and locked users. Manual revocations apply in both modes.
 
-Ready gate: a verified token on a non-public route, unknown routes included, is refused (503) until the company's
-durable state is rebuilt into Redis (gateway/rebuild.py). This check runs first, so no other check writes state for it.
+Ready gate: a verified token on a non-public route, unknown routes included, is refused (503) unless the company's
+durable state is rebuilt into Redis (gateway/rebuild.py). The gateway first waits up to REBUILD_WAIT for that rebuild
+(rebuild.wait_ready); this check still decides after the wait, so a rebuild not done in time is refused. This check
+runs first, so no other check writes state for it.
 """
 from common import keys
 from common.events import session_ref

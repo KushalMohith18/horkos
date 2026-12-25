@@ -79,7 +79,8 @@ async def wait_ready(redis, company="acme"):
     raise AssertionError("rebuild did not set the ready marker")
 
 
-async def test_flushall_refuses_signed_in_request_until_state_is_back(gw, redis, token, hits):
+async def test_flushall_refuses_signed_in_request_until_state_is_back(gw, redis, token, hits, monkeypatch):
+    monkeypatch.setattr(rebuild, "REBUILD_WAIT", 0)
     await seed(redis)
     assert (await gw.get("/cart", headers={"Authorization": f"Bearer {token()}"})).status_code == 200
 
@@ -137,7 +138,8 @@ async def test_rebuild_keeps_used_coupon_and_payment_used(gw, redis, fake_pg):
     assert await rebuild.claim("acme", "payment", "pay-1") is False
 
 
-async def test_rebuild_keeps_revocations_locks_and_owners(gw, redis, token, fake_pg):
+async def test_rebuild_keeps_revocations_locks_and_owners(gw, redis, token, fake_pg, monkeypatch):
+    monkeypatch.setattr(rebuild, "REBUILD_WAIT", 0)
     # Proves: a revoked session, a locked user and an owner written before the loss are back after the rebuild.
     await seed(redis)
     await rebuild.record_revocation("acme", session_ref("sid-revoked"), "u-acme-c1", 600)
@@ -180,7 +182,8 @@ def test_lost_counters_are_stated_as_a_limit_in_readme():
     assert any("zero" in line and "counter" in line and "attempts" in line for line in lines)
 
 
-async def test_marker_written_by_another_run_is_rebuilt(gw, redis, token, hits):
+async def test_marker_written_by_another_run_is_rebuilt(gw, redis, token, hits, monkeypatch):
+    monkeypatch.setattr(rebuild, "REBUILD_WAIT", 0)
     # Proves: a marker from another run (failover, restored snapshot) is not trusted; the company is rebuilt first.
     await seed(redis)
     await redis.set(rebuild.ready_key("acme"), "run-of-a-restored-snapshot")
@@ -191,7 +194,8 @@ async def test_marker_written_by_another_run_is_rebuilt(gw, redis, token, hits):
     assert (await gw.get("/cart", headers={"Authorization": f"Bearer {token()}"})).status_code == 200
 
 
-async def test_unknown_route_with_revoked_session_waits_for_rebuild_in_alert_mode(gw, redis, token, hits, fake_pg):
+async def test_unknown_route_with_revoked_session_waits_for_rebuild_in_alert_mode(gw, redis, token, hits, fake_pg, monkeypatch):
+    monkeypatch.setattr(rebuild, "REBUILD_WAIT", 0)
     # Proves: alert mode does not forward an unknown route with a verified token before the rebuild; the revocation
     # held in PostgreSQL applies once the company is rebuilt.
     await seed(redis)
