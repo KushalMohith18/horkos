@@ -256,3 +256,25 @@ class Store:
         with self.transaction(company) as c:
             c.execute("INSERT INTO feedback (company, event_id, verdict, actor) VALUES (%s, %s, %s, %s)",
                       (company, event_id, verdict, actor))
+
+    def active_blocks(self, company: str) -> tuple[list[dict], list[dict]]:
+        """Unlifted, unexpired session revocations and user locks of the company."""
+        cols = "extract(epoch FROM created_at)::float8 AS since, extract(epoch FROM expires_at)::float8 AS until, reason"
+        sessions = self._rows(company, f"SELECT session_ref, user_id, {cols} FROM revocations WHERE company = %s "
+                                       "AND lifted_at IS NULL AND expires_at > now() ORDER BY id DESC", (company,))
+        locked = self._rows(company, f"SELECT user_id, {cols} FROM locks WHERE company = %s "
+                                     "AND lifted_at IS NULL AND expires_at > now() ORDER BY id DESC", (company,))
+        return sessions, locked
+
+    def release_claim(self, company: str, claim_id: int, actor: str, reason: str) -> str:
+        """'released', 'missing' or 'not_claimed'. The audit row and the state change commit together, so neither exists alone."""
+        with self.transaction(company) as c:
+            row = c.execute("SELECT state FROM claims WHERE company = %s AND id = %s FOR UPDATE",
+                            (company, claim_id)).fetchone()
+            if row is None:
+                return "missing"
+            if row[0] != "claimed":  # settled is final (trigger); a released claim is already free
+                return "not_claimed"
+            self._append(c, company, actor, "claim.release", f"claim:{claim_id}", reason)
+            c.execute("UPDATE claims SET state = 'released' WHERE company = %s AND id = %s", (company, claim_id))
+            return "released"

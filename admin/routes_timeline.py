@@ -1,4 +1,4 @@
-"""Timeline, event detail, feedback, revoke and unblock, audit. Mounted under /admin/v1 by admin.app.
+"""Timeline, event detail, feedback, revoke and unblock, active blocks, claim release, audit. Mounted under /admin/v1 by admin.app.
 
 Company comes only from the verified session. Every ID is looked up inside that company, so a foreign ID is 404.
 The audit row is committed before Redis is touched, so no change can exist without one. If Redis then fails, a
@@ -235,6 +235,28 @@ async def unblock_user(user_id: str, body: ReasonBody, request: Request, admin: 
                    (c, user_id)) for table in ("locks", "revocations")]
     await _change(request, admin, "user.unblock", f"user:{user_id}", body.reason,
                   redis_op=lambda: _unblock(c, statements, redis, keys_to_clear))
+    return Response(status_code=204)
+
+
+@router.get("/blocks")
+async def blocks(request: Request, user: User = Depends(require_user)):
+    sessions, locked = _storage_503(request.app.state.store.active_blocks, user.company)
+    return {"revoked_sessions": sessions, "locked_users": locked}
+
+
+@router.post("/claims/{claim_id}/release", status_code=204)
+async def release_claim(claim_id: int, body: ReasonBody, request: Request, admin: User = Depends(require_admin),
+                        _: User = Depends(require_step_up)):
+    try:
+        outcome = request.app.state.store.release_claim(admin.company, claim_id, admin.username, body.reason)
+    except HTTPException:
+        raise
+    except Exception:
+        raise HTTPException(503, "change failed; nothing was saved")
+    if outcome == "missing":
+        raise HTTPException(404, "not found")
+    if outcome == "not_claimed":
+        raise HTTPException(409, "claim is not in use")
     return Response(status_code=204)
 
 
