@@ -145,9 +145,17 @@ def create_app(redis=None, upstream: httpx.AsyncClient | None = None,
                      decision=ctx.decision, reasons=[r.value for r in ctx.reasons], score=ctx.score,
                      mode=ctx.mode, snapshot=ctx.snapshot, **extra)
 
+    warned = False
+
     async def emit(e: Event) -> bool:
+        nonlocal warned
         try:
-            if e.kind == "decision" and await redis.xlen(keys.EVENTS) >= MAX_BACKLOG:
+            backlog = await redis.xlen(keys.EVENTS)
+            # Early warning once per crossing, before the limit refuses sensitive requests.
+            if backlog >= MAX_BACKLOG * 0.8 and not warned:
+                log.warning("event backlog %d reached the warning level of the limit %d", backlog, MAX_BACKLOG)
+            warned = backlog >= MAX_BACKLOG * 0.8
+            if e.kind == "decision" and backlog >= MAX_BACKLOG:
                 return False
             await redis.xadd(keys.EVENTS, {"e": e.model_dump_json()})
             return True

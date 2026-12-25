@@ -1,4 +1,4 @@
-"""Timeline, event detail, feedback, revoke and unblock, audit. Mounted under /admin/v1 by admin.app.
+"""Timeline, event detail, feedback, revoke and unblock, active blocks, claim release, audit. Mounted under /admin/v1 by admin.app.
 
 Company comes only from the verified session. Every ID is looked up inside that company, so a foreign ID is 404.
 The audit row is committed before Redis is touched, so no change can exist without one. If Redis then fails, a
@@ -13,7 +13,7 @@ from typing import Literal, Optional
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from pydantic import BaseModel, Field
 
-from admin.auth import User, require_admin, require_step_up, require_user
+from admin.auth import User, require_admin, require_company_user, require_step_up
 from common import db, keys
 from common.reasons import MESSAGES
 
@@ -123,7 +123,7 @@ def _cursor(before: Optional[str]) -> Optional[tuple[float, str]]:
 
 
 @router.get("/summary")
-async def summary(request: Request, minutes: int = Query(60, ge=1, le=1440), user: User = Depends(require_user)):
+async def summary(request: Request, minutes: int = Query(60, ge=1, le=1440), user: User = Depends(require_company_user)):
     store, redis = request.app.state.store, request.app.state.redis
     totals = dict.fromkeys(TOTALS, 0)
     for _, decision, n in _storage_503(store.counts, user.company, time.time() - minutes * 60, minutes * 60):
@@ -139,7 +139,7 @@ async def summary(request: Request, minutes: int = Query(60, ge=1, le=1440), use
 
 @router.get("/timeline")
 async def timeline(request: Request, minutes: int = Query(60, ge=1, le=1440),
-                   bucket: int = Query(10, ge=1, le=60), user: User = Depends(require_user)):
+                   bucket: int = Query(10, ge=1, le=60), user: User = Depends(require_company_user)):
     store = request.app.state.store
     now, size = time.time(), bucket * 60
     since = now - minutes * 60
@@ -160,13 +160,13 @@ async def list_events(request: Request,
                       user: Optional[str] = Query(None, max_length=64),
                       before: Optional[str] = Query(None, max_length=200),
                       limit: int = Query(50, ge=1, le=200),
-                      current: User = Depends(require_user)):
+                      current: User = Depends(require_company_user)):
     rows = _storage_503(request.app.state.store.events, current.company, decision, user, _cursor(before), limit)
     return {"items": rows, "next": f"{rows[-1]['ts']!r}:{rows[-1]['id']}" if len(rows) == limit else None}
 
 
 @router.get("/events/{event_id}")
-async def event_detail(event_id: str, request: Request, current: User = Depends(require_user)):
+async def event_detail(event_id: str, request: Request, current: User = Depends(require_company_user)):
     event = _storage_503(request.app.state.store.get_event, current.company, event_id)
     if event is None:
         raise HTTPException(404, "not found")
@@ -238,8 +238,43 @@ async def unblock_user(user_id: str, body: ReasonBody, request: Request, admin: 
     return Response(status_code=204)
 
 
+@router.get("/blocks")
+async def blocks(request: Request, user: User = Depends(require_company_user)):
+    sessions, locked = _storage_503(request.app.state.store.active_blocks, user.company)
+    return {"revoked_sessions": sessions, "locked_users": locked}
+
+
+# KEYS[1] payment hash. A payment held as used goes back to paid; a missing key is never created.
+RESTORE_PAYMENT_LUA = """
+if redis.call('HGET', KEYS[1], 'state') == 'used' then redis.call('HSET', KEYS[1], 'state', 'paid') end
+return 1
+"""
+
+
+@router.post("/claims/{claim_id}/release", status_code=204)
+async def release_claim(claim_id: int, body: ReasonBody, request: Request, admin: User = Depends(require_admin),
+                        _: User = Depends(require_step_up)):
+    try:
+        outcome, kind, reference = request.app.state.store.release_claim(admin.company, claim_id, admin.username,
+                                                                         body.reason)
+    except HTTPException:
+        raise
+    except Exception:
+        raise HTTPException(503, "change failed; nothing was saved")
+    if outcome == "missing":
+        raise HTTPException(404, "not found")
+    if outcome == "not_claimed":
+        raise HTTPException(409, "claim is not in use")
+    if kind == "payment":
+        try:
+            await request.app.state.redis.eval(RESTORE_PAYMENT_LUA, 1, keys.payment(admin.company, reference))
+        except Exception:
+            raise HTTPException(503, "claim released in the database; payment not restored, retry the request")
+    return Response(status_code=204)
+
+
 @router.get("/audit")
 async def audit_log(request: Request, before: Optional[int] = Query(None, ge=1, le=2**63 - 1), limit: int = Query(50, ge=1, le=200),
-                    user: User = Depends(require_user)):
+                    user: User = Depends(require_company_user)):
     rows = _storage_503(request.app.state.store.audit_list, user.company, before, limit)
     return {"items": rows, "next": rows[-1]["id"] if len(rows) == limit else None}

@@ -248,11 +248,41 @@ class Store:
         """The only way into the audit log. The database sets the time and chains the entry."""
         c.execute("SELECT append_audit(%s, %s, %s, %s, to_jsonb(%s::text))", (company, actor, action, target, detail))
 
-    def audit(self, company: str, actor: str, action: str, target: str, detail: str) -> None:
+    def audit(self, company: str | None, actor: str, action: str, target: str, detail: str) -> None:
         with self.transaction(company) as c:
+            if company is None:  # API owner entries have no company; the database accepts them only in this declared session
+                db.set_api_owner(c)
             self._append(c, company, actor, action, target, detail)
 
     def feedback(self, company: str, event_id: str, verdict: str, actor: str) -> None:
         with self.transaction(company) as c:
             c.execute("INSERT INTO feedback (company, event_id, verdict, actor) VALUES (%s, %s, %s, %s)",
                       (company, event_id, verdict, actor))
+
+    def active_blocks(self, company: str) -> tuple[list[dict], list[dict]]:
+        """Unlifted, unexpired session revocations and user locks of the company."""
+        cols = "extract(epoch FROM created_at)::float8 AS since, extract(epoch FROM expires_at)::float8 AS until, reason"
+        sessions = self._rows(company, f"SELECT session_ref, user_id, {cols} FROM revocations WHERE company = %s "
+                                       "AND lifted_at IS NULL AND expires_at > now() ORDER BY id DESC", (company,))
+        locked = self._rows(company, f"SELECT user_id, {cols} FROM locks WHERE company = %s "
+                                     "AND lifted_at IS NULL AND expires_at > now() ORDER BY id DESC", (company,))
+        return sessions, locked
+
+    def release_claim(self, company: str, claim_id: int, actor: str, reason: str) -> tuple[str, str | None, str | None]:
+        """('released' | 'missing' | 'not_claimed', kind, reference). The audit row and the state change commit together.
+
+        A claim already released is returned as 'released' with no second audit row, so a retry can redo the Redis step.
+        """
+        with self.transaction(company) as c:
+            row = c.execute("SELECT state, kind, reference FROM claims WHERE company = %s AND id = %s FOR UPDATE",
+                            (company, claim_id)).fetchone()
+            if row is None:
+                return "missing", None, None
+            state, kind, reference = row
+            if state == "released":
+                return "released", kind, reference
+            if state != "claimed":  # settled is final (trigger)
+                return "not_claimed", None, None
+            self._append(c, company, actor, "claim.release", f"claim:{claim_id}", reason)
+            c.execute("UPDATE claims SET state = 'released' WHERE company = %s AND id = %s", (company, claim_id))
+            return "released", kind, reference

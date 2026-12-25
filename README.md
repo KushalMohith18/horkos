@@ -146,6 +146,8 @@ TLS hardening, protecting several APIs at once.
   Lost counters (attempts, rate, risk and revocation counts) are not rebuilt; they restart from zero.
 - A payment that was paid (webhook received) but not yet used is held in Redis only. After a Redis loss it must be
   received again, and until then its confirm is refused.
+- Accepted risk: if the gateway's PostgreSQL write of an automatic session revocation or lock fails, and Redis is lost
+  before the event writer stores that event in PostgreSQL, the revocation or lock is not restored.
 
 ## Layout
 | Path | Content |

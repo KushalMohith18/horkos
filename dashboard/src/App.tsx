@@ -7,16 +7,18 @@ import { ChangePassword } from "./pages/Account";
 import { StepUp } from "./pages/StepUp";
 import Timeline from "./pages/Timeline";
 import AccessTable from "./pages/AccessTable";
+import Blocks from "./pages/Blocks";
 import Shares from "./pages/Shares";
 import Audit from "./pages/Audit";
 import ModeSwitch from "./pages/ModeSwitch";
 import LearningBadge from "./pages/LearningBadge";
 import { Icon } from "./pages/Icon";
 
-type Route = "timeline" | "access" | "sharing" | "audit";
+type Route = "timeline" | "blocks" | "access" | "sharing" | "audit";
 
 function currentRoute(): Route {
   const hash = window.location.hash;
+  if (hash.startsWith("#/blocks")) return "blocks";
   if (hash.startsWith("#/access")) return "access";
   if (hash.startsWith("#/sharing")) return "sharing";
   if (hash.startsWith("#/audit")) return "audit";
@@ -192,6 +194,9 @@ export default function App() {
           <a href="#/timeline" aria-current={route === "timeline" ? "page" : undefined}>
             Timeline
           </a>
+          <a href="#/blocks" aria-current={route === "blocks" ? "page" : undefined}>
+            Blocks
+          </a>
           <a href="#/access" aria-current={route === "access" ? "page" : undefined}>
             Access table
           </a>
@@ -232,6 +237,7 @@ export default function App() {
           </p>
         )}
         {route === "timeline" && <Timeline me={me} />}
+        {route === "blocks" && <Blocks me={me} />}
         {route === "access" && <AccessTable me={me} />}
         {route === "sharing" && <Shares me={me} />}
         {route === "audit" && <Audit me={me} />}
