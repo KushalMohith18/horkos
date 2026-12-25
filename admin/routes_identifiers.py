@@ -7,11 +7,11 @@ unowned, naming the company, with a fresh second factor; every change is audited
 import re
 from typing import Optional
 
-from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from pydantic import BaseModel, ConfigDict, Field
 
 from admin import drafting
-from admin.auth import User, require_company_user, require_owner_step_up
+from admin.auth import User, require_owner_step_up, require_step_up, require_user
 from admin.routes_rules import _bump, _prior_spec, id_names, publish, redraft
 from common import seed
 
@@ -29,10 +29,18 @@ class NameIn(BaseModel):
 
 
 @router.get("/identifiers")
-async def list_identifiers(request: Request, user: User = Depends(require_company_user)):
-    with request.app.state.store.transaction(user.company) as c:
-        names = id_names(c, user.company)
-        spec = _prior_spec(c, user.company)
+async def list_identifiers(request: Request, company: Optional[str] = Query(default=None, pattern=COMPANY_RE),
+                           user: User = Depends(require_user)):
+    if user.role == "api_owner":  # no company of its own: reads the named company, with a fresh code, audited there
+        if company is None or company not in seed.COMPANIES:
+            raise HTTPException(422, "name a known company")
+        await require_step_up(request, user)
+        request.app.state.store.audit(company, user.username, "identifier.read", "identifiers", "")
+    else:
+        company = user.company  # a company user reads only its own rows; any company named in the query is ignored
+    with request.app.state.store.transaction(company) as c:
+        names = id_names(c, company)
+        spec = _prior_spec(c, company)
     return {**drafting.unresolved(spec or {"paths": {}}, names),
             "names": [{"name": name, "type": type_} for name, type_ in sorted(names.items())]}
 

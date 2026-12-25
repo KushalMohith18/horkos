@@ -16,8 +16,8 @@ from common import keys
 P = "/admin/v1"
 OWNER = auth.User("owner", None, "api_owner")
 ADMIN = auth.User("acme-admin", "acme", "admin")
-COMPANY_READS = ["/summary", "/timeline", "/events", "/settings", "/audit", "/access-rules", "/identifiers",
-                 "/learning", "/rate-limits/missing", "/blocks"]
+COMPANY_READS = ["/summary", "/timeline", "/events", "/settings", "/audit", "/access-rules",
+                 "/learning", "/rate-limits/missing", "/blocks"]  # /identifiers: owner read is company-scoped (#47)
 OWNER_USERS = [{"username": "owner", "company": None, "role": "api_owner", "password": "pw-owner-1",
                 "setup_code": "setup-o"}]
 
