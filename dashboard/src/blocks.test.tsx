@@ -81,7 +81,7 @@ test("lists revoked sessions and locked users with user, reason and time", async
 test("an empty answer says nothing is blocked and shows no tables", async () => {
   handler = () => json({ revoked_sessions: [], locked_users: [] });
   await render();
-  expect(host.textContent).toContain("Nothing is blocked.");
+  expect(host.textContent).toContain("No session or user is shut out.");
   expect(host.querySelector("table")).toBeNull();
 });
 
@@ -89,7 +89,7 @@ test("first load shows a skeleton, not an empty state", async () => {
   handler = () => new Promise<Response>(() => {});
   await render();
   expect(host.textContent).toContain("Loading blocks...");
-  expect(host.textContent).not.toContain("Nothing is blocked.");
+  expect(host.textContent).not.toContain("No session or user is shut out.");
 });
 
 test("a failed load shows the error with Retry, and Retry asks again", async () => {

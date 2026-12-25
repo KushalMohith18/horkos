@@ -369,7 +369,7 @@ test.each([
   page = { items: latest.map(row), next: "c9" };
   await tick(2000);
   await click([...host.querySelectorAll("button")].find((b) => b.textContent!.includes("new events"))!);
-  expect([...host.querySelectorAll("tbody td.mono:nth-child(3)")].map((c) => c.textContent)).toEqual(shown);
+  expect([...host.querySelectorAll("tbody .user-btn")].map((c) => c.textContent)).toEqual(shown);
   await click(button("Load older"));
   expect(calls[calls.length - 1]).toContain(nextPage);
 });
@@ -384,7 +384,7 @@ test("Load older continues from the rows on screen, not from a page that arrived
   await tick(2000);
   await act(async () => answer({ items: [at("e1", 1)], next: null }));
   await tick();
-  expect([...host.querySelectorAll("tbody td.mono:nth-child(3)")].map((c) => c.textContent)).toEqual(["e3", "e2", "e1"]);
+  expect([...host.querySelectorAll("tbody .user-btn")].map((c) => c.textContent)).toEqual(["e3", "e2", "e1"]);
 });
 
 test("approval shows what else it grants", async () => {
@@ -682,7 +682,8 @@ test("chart shows the first and last bucket time and the maximum count as text",
   const axis = host.querySelector(".chart-axis")!;
   expect(axis.querySelectorAll("time")[0].textContent).toBe(formatTime(first.ts));
   expect(axis.querySelectorAll("time")[1].textContent).toBe(formatTime(last.ts));
-  expect(axis.textContent).toContain("Max 6 per 10 minutes");
+  const labels = [...host.querySelectorAll(".chart > svg .chart-label")].map((t) => t.textContent);
+  expect(labels).toEqual(["Refused and flagged, max 5", "Allowed, max 2"]);
 });
 
 test("chart segments differ by pattern, not colour alone, and the legend shows the same patterns", async () => {
@@ -1060,4 +1061,55 @@ test.each([
   expect(host.querySelector('[role="alert"]')!.textContent).toContain("No answer from the server");
   expect(host.textContent).not.toContain("Not started");
   expect(calls.slice(before)).toContain("GET /learning");
+});
+
+test("drawer: verdict sentence, refusing check, next step and the current rule", async () => {
+  handler = (_, path) =>
+    path === "/guidance/reasons"
+      ? { items: [{ code: "NOT_OWNER", suggestion: "Confirm the caller should reach this object." }] }
+      : path === "/access-rules"
+        ? { version: 1, items: [rule({ approved: false, object_refs: [{ type: "order", location: "path", name: "order_id" }] })] }
+        : {
+            ...detail, user_id: "u-1", operation: "GET /x", decision: "block", status: 403,
+            reasons: ["NOT_OWNER"], messages: ["The object belongs to another user."], snapshot: { owner_match: false },
+          };
+  await show(<Drawer id="u1" me={admin} onClose={() => {}} />);
+  for (const text of [
+    "u-1 (customer) called GET /x. Refused with 403: The object belongs to another user.",
+    "403, refused", "Ownership", "Confirm the caller should reach this object.",
+    "order, path order_id", "unapproved draft", "The caller does not own the object",
+  ]) expect(host.textContent).toContain(text);
+});
+
+test("a refused count and a user ID set the event filters", async () => {
+  handler = (_, path) =>
+    path.startsWith("/summary")
+      ? { mode: "block", learning: "ready", totals: { allow: 1, flag: 0, would_block: 0, block: 2, revoke: 0 }, open_incidents: 0 }
+      : path.startsWith("/timeline") ? { buckets: [] } : { items: [event("u1")], next: null };
+  await show(<Timeline me={admin} />);
+  await click(host.querySelector("button.count")!);
+  expect(calls).toContain("GET /events?limit=50&decision=block");
+  await click(host.querySelector(".user-btn")!);
+  expect(calls).toContain("GET /events?limit=50&decision=block&user=u1");
+  expect(host.querySelector("dialog.drawer")).toBeNull();
+});
+
+test("audit: View event on a refused request opens the event drawer", async () => {
+  handler = (_, path) =>
+    path === "/events/u1" ? detail
+      : path.startsWith("/events?") ? { items: [event("u1")], next: null } : { revoked_sessions: [], locked_users: [] };
+  await show(<Audit me={admin} />);
+  await click(button("View event"));
+  expect(host.querySelector("dialog.drawer")).not.toBeNull();
+  expect(calls).toContain("GET /events/u1");
+});
+
+test("timeline: every refusal reason is written out, not only the first", async () => {
+  handler = (_, path) =>
+    path.startsWith("/events")
+      ? { items: [{ ...event("u1"), reasons: ["NOT_OWNER", "RATE_LIMITED"], messages: ["The object belongs to another user.", "Too many requests."] }], next: null }
+      : path.startsWith("/timeline") ? { buckets: [] } : { mode: "block", totals: {} };
+  await show(<Timeline me={admin} />);
+  expect(host.querySelector("tbody")!.textContent).toContain("The object belongs to another user.");
+  expect(host.querySelector("tbody")!.textContent).toContain("Too many requests.");
 });

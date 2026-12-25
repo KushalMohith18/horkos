@@ -1,7 +1,6 @@
 import { useId, useState, type ChangeEvent } from 'react';
 import { api } from '../api';
 import { UNKNOWN_OUTCOME, isAdminRefusal, unknownOutcome, writeError, type Me } from './ui';
-import { BlurText } from '../components/ReactBits';
 
 // docs/contracts.md section 11 (/ownership/import). API owner only, with a fresh code. A preview writes nothing.
 // File format: docs/contracts.md section 11. CSV, header row, quoted fields allowed (one line per row).
@@ -189,8 +188,9 @@ export default function Import({ me }: { me: Me }) {
   return (
     <section aria-labelledby="import-title" className="page">
       <div className="page-head">
-        <h1 id="import-title" tabIndex={-1}><BlurText text="Import" /></h1>
+        <h1 id="import-title" tabIndex={-1}>Import</h1>
       </div>
+      <p className="page-sub">Load users and record owners from a CSV file</p>
 
       {!owner && <p className="muted">API owner role required</p>}
       {notice && <p className="banner" role="status">{notice}</p>}

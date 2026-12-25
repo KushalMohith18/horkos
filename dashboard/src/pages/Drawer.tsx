@@ -6,11 +6,15 @@ import { usePoll } from "../usePoll";
 import {
   DECISION_INFO,
   REASON_INFO,
+  REFUSED_BY,
+  STATUS_MEANING,
   formatTime,
   isoTime,
   type Decision,
+  type AccessList,
   type EventDetail,
   type Me,
+  type Severity,
 } from "../types";
 
 export function DecisionTag({ decision }: { decision: Decision }) {
@@ -37,6 +41,75 @@ export function Reasons({ codes, messages }: { codes: string[]; messages?: strin
   );
 }
 
+const SEVERITY = {
+  high: { label: "High", icon: "bang" },
+  medium: { label: "Medium", icon: "warning" },
+  low: { label: "Low", icon: "minus" },
+} as const;
+
+export function SeverityTag({ severity }: { severity?: Severity }) {
+  if (!severity) return null;
+  const info = SEVERITY[severity];
+  return (
+    <span className={`sev sev-${severity}`}>
+      <Icon name={info.icon} /> {info.label}
+    </span>
+  );
+}
+
+const sentence = (text: string) => (/[.!?]$/.test(text) ? text : `${text}.`);
+
+// The verdict in one sentence. Every part is an event string: rendered as text only.
+function verdict(d: EventDetail): string {
+  const who = d.user_id ? `${d.user_id}${d.role ? ` (${d.role})` : ""}` : "An unknown caller";
+  const why = (d.messages ?? []).map(sentence).join(" ") || d.reasons.join(", ");
+  const start = `${who} called ${d.operation}.`;
+  if (d.decision === "block" || d.decision === "revoke") {
+    return `${start} Refused${d.status === null ? "" : ` with ${d.status}`}: ${why}`;
+  }
+  if (d.decision === "would_block") {
+    return `${start} Forwarded in alert mode. Block mode would have refused it. ${why}`;
+  }
+  return d.decision === "flag" ? `${start} Allowed and flagged. ${why}` : `${start} Allowed.`;
+}
+
+// The current access rule of this operation, which may differ from the one in force at event time.
+function RuleNow({ operation }: { operation: string }) {
+  const rules = usePoll(() => api<AccessList>("GET", "/access-rules"), 0);
+  const row = rules.data?.items?.find((r) => r.operation === operation);
+  return (
+    <section aria-labelledby="rule-h">
+      <h3 id="rule-h">Rule on this operation now</h3>
+      {!rules.data ? (
+        <p className="muted">{rules.error != null ? "Could not load the rule." : "Loading rule..."}</p>
+      ) : !row ? (
+        <p className="muted">No rule for this operation</p>
+      ) : (
+        <dl className="facts">
+          {row.approved === false && (
+            <>
+              <dt>State</dt>
+              <dd>unapproved draft</dd>
+            </>
+          )}
+          <dt>Object</dt>
+          <dd className="mono">
+            {row.object_refs?.length
+              ? row.object_refs.map((ref) => `${ref.type}, ${ref.location} ${ref.name}`).join("; ")
+              : "None"}
+          </dd>
+          <dt>Allowed roles</dt>
+          <dd>{row.roles?.join(", ") || "None"}</dd>
+          <dt>Admin, any object</dt>
+          <dd>{row.admin_any_object ? "Yes" : "No"}</dd>
+          <dt>Limit per minute</dt>
+          <dd>{row.rate_limit_per_min ?? "None"}</dd>
+        </dl>
+      )}
+    </section>
+  );
+}
+
 interface PendingAction {
   path: string;
   title: string;
@@ -54,6 +127,11 @@ export default function Drawer({ id, me, onClose }: Props) {
   const [reason, setReason] = useState("");
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState<{ ok: boolean; text: string } | null>(null);
+  // The server's next step per reason code. If it fails to load, REASON_INFO stands in.
+  const guidance = usePoll(
+    () => api<{ items?: { code: string; suggestion: string }[] }>("GET", "/guidance/reasons"),
+    0,
+  );
   const panelRef = useRef<HTMLDialogElement>(null);
   const closeRef = useRef<HTMLButtonElement>(null);
   const opener = useRef<Element | null>(null);
@@ -139,31 +217,50 @@ export default function Drawer({ id, me, onClose }: Props) {
 
       {d && (
         <div className="drawer-body">
-          <section aria-label="Decision">
-            <p>
-              <DecisionTag decision={d.decision} /> <time dateTime={isoTime(d.ts)}>{formatTime(d.ts)}</time>
+          <section aria-label="Decision" className="verdict">
+            <p className="verdict-head">
+              <DecisionTag decision={d.decision} />
+              <SeverityTag severity={d.severity} />
+              <span>
+                {d.decision === "would_block" ? "API answered" : "Status"}{" "}
+                {d.status === null ? "not sent" : d.status}
+                {d.status !== null && STATUS_MEANING[d.status] ? `, ${STATUS_MEANING[d.status]}` : ""}
+              </span>
+              <time dateTime={isoTime(d.ts)}>{formatTime(d.ts)}</time>
             </p>
-            <p className="muted">
-              Mode: {d.mode === "alert" ? "Alert" : "Block"} · HTTP status: {d.status ?? "Not sent"}
-            </p>
+            <p className="verdict-sentence">{verdict(d)}</p>
+            <p className="muted">Mode: {d.mode === "alert" ? "Alert" : "Block"}</p>
           </section>
 
           <section aria-labelledby="what-h">
-            <h3 id="what-h">What happened</h3>
-            {d.decision === "would_block" && d.mode === "alert" && (
-              <p>Forwarded in alert mode. Block mode would have refused it.</p>
-            )}
-            {d.decision === "allow" && d.reasons.length === 0 && <p>No issue found.</p>}
-            {d.reasons.length > 0 && <Reasons codes={d.reasons} messages={d.messages} />}
+            <h3 id="what-h">{d.decision === "block" || d.decision === "revoke" ? "Why it was refused" : "What the checks found"}</h3>
+            {d.reasons.length === 0 && <p>No issue found.</p>}
+            {d.reasons.map((code, i) => (
+              <div className="why" key={code}>
+                <p>
+                  <strong>{d.messages?.[i] ?? REASON_INFO[code]?.label ?? code}</strong> <span className="mono muted">{code}</span>
+                </p>
+                <dl className="facts">
+                  <dt>{(d.decision === "block" || d.decision === "revoke") && code !== "DEVICE_CHANGED" ? "Refused by" : "Check"}</dt>
+                  <dd>{REFUSED_BY[code] ?? "Not known"}</dd>
+                  <dt>What to do next</dt>
+                  <dd>
+                    {guidance.data?.items?.find((g) => g.code === code)?.suggestion ?? REASON_INFO[code]?.check ?? "Review the event."}
+                  </dd>
+                </dl>
+              </div>
+            ))}
             <dl className="facts">
               <dt>Operation</dt>
               <dd className="mono">{d.operation}</dd>
               <dt>Object ID</dt>
               <dd className="mono">{d.object_id ?? "Not recorded"}</dd>
+              <dt>Action taken</dt>
+              <dd>{d.action}</dd>
             </dl>
-            <h3>Action taken</h3>
-            <p>{d.action}</p>
           </section>
+
+          <RuleNow operation={d.operation} />
 
           <section aria-labelledby="who-h">
             <h3 id="who-h">Who</h3>
@@ -212,7 +309,13 @@ export default function Drawer({ id, me, onClose }: Props) {
             <h3 id="evidence-h">Evidence</h3>
             <dl className="facts">
               <dt>Owner match</dt>
-              <dd>{d.snapshot.owner_match === null ? "Unknown" : d.snapshot.owner_match ? "Yes" : "No"}</dd>
+              <dd>
+                {d.snapshot.owner_match === true
+                  ? "Yes"
+                  : d.snapshot.owner_match === false
+                    ? "The caller does not own the object"
+                    : "Not checked"}
+              </dd>
               {d.snapshot.grant_id && (
                 <>
                   <dt>Shared grant</dt>
@@ -228,21 +331,9 @@ export default function Drawer({ id, me, onClose }: Props) {
               <dt>Request ID</dt>
               <dd>{d.request_id}</dd>
             </dl>
-            {d.reasons.length > 0 && (
-              <>
-                <h3>Reasons</h3>
-                <ul>
-                  {d.reasons.map((code) => (
-                    <li key={code}>
-                      {REASON_INFO[code] ? `${REASON_INFO[code].label}: ${REASON_INFO[code].check}` : code}
-                    </li>
-                  ))}
-                </ul>
-              </>
-            )}
           </section>
 
-          <section aria-labelledby="admin-h">
+          <section aria-labelledby="admin-h" className="drawer-actions">
             <h3 id="admin-h">Admin actions</h3>
             {!isAdmin && <p className="muted">{ADMIN_REQUIRED}</p>}
             <div className="action-row">
@@ -330,14 +421,13 @@ export default function Drawer({ id, me, onClose }: Props) {
             <p id="feedback-note" className="muted">
               Recorded only. Does not allow or train.
             </p>
+            {notice && (
+              <p className={notice.ok ? "banner" : "error"} role="status" aria-live="polite">
+                {notice.text}
+              </p>
+            )}
           </section>
         </div>
-      )}
-
-      {notice && (
-        <p className={notice.ok ? "banner" : "error"} role="status" aria-live="polite">
-          {notice.text}
-        </p>
       )}
 
       <ConfirmDialog

@@ -16,24 +16,12 @@ import Publish from "./pages/Publish";
 import Import from "./pages/Import";
 import Accounts from "./pages/Accounts";
 import { Icon } from "./pages/Icon";
-import { NetworkMesh } from "./components/ReactBits";
 
 type Route = "timeline" | "blocks" | "access" | "sharing" | "audit" | "publish" | "import" | "accounts";
 
 // API owner pages (docs/design.md section 7). The API owner has no company, so company pages are not offered to it.
 const OWNER_ROUTES: Route[] = ["publish", "import", "accounts"];
 const COMPANY_ROUTES: Route[] = ["timeline", "blocks", "access", "sharing", "audit"];
-
-const ROUTE_META: Record<Route, { label: string; group: string; sub: string }> = {
-  timeline: { label: "Timeline", group: "Monitor", sub: "Live gateway decisions & request telemetry" },
-  blocks: { label: "Blocks", group: "Monitor", sub: "Active revoked sessions & locked accounts" },
-  access: { label: "Access table", group: "Policy", sub: "Route-level RBAC, ownership & rate rules" },
-  sharing: { label: "Sharing", group: "Policy", sub: "Explicit cross-user record grants" },
-  audit: { label: "Audit", group: "Policy", sub: "Refused requests and administrator actions" },
-  publish: { label: "Specification", group: "Control", sub: "OpenAPI ingestion & path ID mapping" },
-  import: { label: "Import", group: "Control", sub: "Ownership CSV dry-run & ingestion" },
-  accounts: { label: "Accounts", group: "Control", sub: "Operator accounts & role management" },
-};
 
 function currentRoute(): Route {
   const hash = window.location.hash;
@@ -232,8 +220,7 @@ export default function App() {
   if (checking) {
     return (
       <div className="loading-shell">
-        <NetworkMesh density={20} />
-        <p className="loading" role="status">Initializing Horkos gateway console...</p>
+        <p className="loading" role="status">Loading...</p>
       </div>
     );
   }
@@ -241,7 +228,6 @@ export default function App() {
   if (!me) {
     return (
       <div className="login-shell">
-        <NetworkMesh density={32} />
         <Login
           sessionEnded={sessionEnded}
           onSignedIn={(signedIn, csrfToken) => {
@@ -261,7 +247,6 @@ export default function App() {
   const owner = me.role === "api_owner";
   const allowed = owner ? OWNER_ROUTES : COMPANY_ROUTES;
   const page = allowed.includes(route) ? route : owner ? "publish" : "timeline";
-  const meta = ROUTE_META[page];
 
   return (
     // The key drops every page, row and dialog of the previous identity.
@@ -296,7 +281,6 @@ export default function App() {
         </div>
 
         <div className="sidebar-node-card">
-          <span className="node-status-dot" aria-hidden="true" />
           <div className="node-meta">
             <span className="node-label">Tenant</span>
             <span className="company">{me.company ?? "platform"}</span>
@@ -373,15 +357,6 @@ export default function App() {
 
       {/* Main viewport column */}
       <div className="workspace">
-        <header className="context-bar">
-          <div className="context-crumb">
-            <span className="crumb-group">{meta.group}</span>
-            <span className="crumb-sep" aria-hidden="true">/</span>
-            <span className="crumb-page">{meta.label}</span>
-          </div>
-          <p className="context-sub">{meta.sub}</p>
-        </header>
-
         {!owner && <ModeBanner />}
 
         <main id="content" className="content" tabIndex={-1}>

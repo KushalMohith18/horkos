@@ -2,7 +2,7 @@ import { useEffect, useId, useState, type ChangeEvent } from 'react';
 import { api, ApiError } from '../api';
 import { UNKNOWN_OUTCOME, isAdminRefusal, unknownOutcome, writeError, type Me } from './ui';
 import PathIds from './PathIds';
-import { BlurText, CountBadge } from '../components/ReactBits';
+import { CountBadge } from '../components/ReactBits';
 import { Icon } from './Icon';
 
 // docs/contracts.md section 11 (/specs, /specs/publish). API owner only, with a fresh code.
@@ -104,8 +104,9 @@ export default function Publish({ me }: { me: Me }) {
   return (
     <section aria-labelledby="publish-title" className="page">
       <div className="page-head">
-        <h1 id="publish-title" tabIndex={-1}><BlurText text="Specification" /></h1>
+        <h1 id="publish-title" tabIndex={-1}>Specification</h1>
       </div>
+      <p className="page-sub">Upload the API specification and map its path IDs</p>
 
       {notice && <p className="banner" role="status">{notice}</p>}
       {actionError && <p className="banner error" role="alert">{actionError}</p>}

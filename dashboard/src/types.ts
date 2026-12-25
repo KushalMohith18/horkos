@@ -44,6 +44,8 @@ export interface Timeline {
   buckets: TimelineBucket[];
 }
 
+export type Severity = "high" | "medium" | "low";
+
 export interface EventItem {
   id: string;
   ts: number;
@@ -56,6 +58,7 @@ export interface EventItem {
   count: number;
   messages?: string[];
   object_id?: string | null;
+  severity?: Severity;
 }
 
 export interface EventList {
@@ -95,6 +98,14 @@ export interface EventDetail {
   call_chain: string[];
   session_revoked: boolean;
   claim: { id: number; kind: string; state: string } | null;
+  severity?: Severity;
+}
+
+// GET /insights: null means not measured.
+export interface Insights {
+  operations: { operation: string; refused: number }[];
+  latency: { p95_ms: number | null };
+  false_positives: number | null;
 }
 
 export interface AuditEntry {
@@ -182,11 +193,39 @@ export const REASON_INFO: Record<string, { label: string; check: string }> = {
   SEQUENCE_UNUSUAL: { label: "Unusual sequence", check: "Compare the call chain with the expected step." },
   SEQUENCE_LOOP: { label: "Repeated calls", check: "Check for a script or a retry loop." },
   CHECK_FAILED: { label: "Check failed", check: "System fault: check gateway and Redis health." },
+  DEVICE_CHANGED: { label: "Device changed", check: "Confirm the new device or network with the user." },
 };
 
 export type IconName =
   | "check" | "check-circle" | "flag" | "eye" | "ban" | "broken-link" | "warning" | "plus" | "tilde" | "minus" | "bang"
   | "empty" | "half" | "filled" | "help";
+
+// The check that produced each reason code.
+export const REFUSED_BY: Record<string, string> = Object.fromEntries(
+  Object.entries({
+    "Request hygiene": "BAD_REQUEST",
+    "Route and approval": "UNKNOWN_ROUTE RULE_NOT_APPROVED",
+    "Login token": "TOKEN_MISSING TOKEN_INVALID",
+    Revocation: "SESSION_REVOKED USER_LOCKED",
+    "Rate and risk": "RATE_LIMITED",
+    Role: "ROLE_DENIED FORBIDDEN_FIELD",
+    Ownership: "NOT_OWNER OTHER_COMPANY UNKNOWN_OWNER RESPONSE_LEAK ID_ENUMERATION",
+    "Sign-in code limits": "OTP_LOCKED OTP_REQUEST_FLOOD",
+    Payment: "PAYMENT_MISSING PAYMENT_INVALID WEBHOOK_BAD_SIGNATURE WEBHOOK_REPLAY",
+    Coupon: "COUPON_REUSED",
+    "Call sequence": "SEQUENCE_UNUSUAL SEQUENCE_LOOP",
+    "Device signal (advisory)": "DEVICE_CHANGED",
+    "A check that failed to run": "CHECK_FAILED",
+  }).flatMap(([check, codes]) => codes.split(" ").map((code) => [code, check])),
+);
+
+export const STATUS_MEANING: Record<number, string> = {
+  400: "bad request",
+  401: "not signed in",
+  403: "refused",
+  429: "too many requests",
+  503: "check could not run",
+};
 
 // Label, icon (aria-hidden, always shown with the word) and CSS class for each decision (design.md section 3).
 export const DECISION_INFO: Record<Decision, { label: string; icon: IconName; cls: string }> = {
