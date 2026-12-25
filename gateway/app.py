@@ -15,7 +15,7 @@ from common import config, keys, signing
 from common.events import Event, session_ref
 from common.reasons import Reason
 from common.rules import COMPANY_FIELDS, Rule
-from gateway import identity, pipeline, routing
+from gateway import identity, pipeline, rebuild, routing
 from gateway.checks import hygiene, revocation
 from gateway.context import Ctx, Result, Upstream
 
@@ -225,6 +225,11 @@ def create_app(redis=None, upstream: httpx.AsyncClient | None = None,
                 return await deny(refused)
         if ctx.rule is None:
             modules = [revocation]      # alert mode forwards it, but revocations and locks still apply
+        if ctx.claims and not (ctx.rule and ctx.rule.public):
+            try:
+                await rebuild.wait_ready(redis, ctx.claims.company)
+            except Exception as exc:                # the revocation check below repeats the read and refuses
+                log.warning("rebuild wait failed: %s", type(exc).__name__)
         ran, blocked = await pipeline.run_checks(ctx, timeout, modules)
         if blocked:
             return await deny(blocked, ran)

@@ -22,6 +22,9 @@ _tasks: set[asyncio.Task] = set()
 # Seconds a coupon or payment claim may wait for PostgreSQL. The checks declare it as BUDGET, so the pipeline's
 # 50 ms check timeout does not cut a claim that is still committing.
 CLAIM_BUDGET = 1.0
+# Seconds a protected request waits for its company's first rebuild after a Redis start, instead of refusing at once.
+# shortcut: fixed wait, a slower PostgreSQL still answers 503 after it; upgrade by rebuilding companies at startup
+REBUILD_WAIT = 2.0
 
 
 def ready_key(company: str) -> str:
@@ -149,6 +152,18 @@ async def ready(redis, company: str) -> bool:
         _tasks.add(task)
         task.add_done_callback(_tasks.discard)
     return False
+
+
+async def wait_ready(redis, company: str, budget: float = REBUILD_WAIT) -> None:
+    """Starts the company's rebuild if needed, then waits up to budget for it. The revocation check still decides
+    after this: a rebuild that is not done in time refuses (503) as before, so nothing is served from a half-filled Redis.
+    """
+    if await ready(redis, company):
+        return
+    loop = asyncio.get_running_loop()
+    deadline = loop.time() + budget
+    while company in _inflight and loop.time() < deadline:
+        await asyncio.sleep(0.01)
 
 
 async def _rebuild(redis, company: str, current: str) -> None:
