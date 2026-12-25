@@ -191,9 +191,10 @@ async def event_feedback(event_id: str, body: FeedbackBody, request: Request,
 
 
 async def _revoke(company: str, statements: list[tuple[str, tuple]], redis, key: str) -> None:
-    """PostgreSQL first, so a rebuild restores the revocation; a PostgreSQL error leaves Redis untouched (503)."""
-    await asyncio.to_thread(_lift, company, statements)
+    """Redis first, so the session is refused at once even if PostgreSQL is down. The row follows so a rebuild restores
+    it; a PostgreSQL error after the Redis set answers 503 and is audited as session.revoke.failed, and a retry repeats both."""
     await redis.set(key, "1", ex=SESSION_TTL)
+    await asyncio.to_thread(_lift, company, statements)
 
 
 @router.post("/sessions/{ref}/revoke", status_code=204)

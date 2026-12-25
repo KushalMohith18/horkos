@@ -6,6 +6,7 @@ database tests (tests/test_db_live.py).
 """
 import threading
 
+from admin import routes_timeline
 from gateway import rebuild
 
 
@@ -53,7 +54,10 @@ class FakeCursor:
             _, _, type_, id_, owner = params
             pg.owners.setdefault((self.company, type_, id_), owner)
         elif s.startswith("INSERT INTO revocations"):
-            _, ref, user, ttl = params
+            if "user_id" in s:                          # gateway/rebuild.py record_revocation
+                _, ref, user, ttl = params
+            else:                                       # admin/routes_timeline.py: (company, ref, reason, admin, ttl)
+                _, ref, _, user, ttl = params
             pg.revocations.append((self.company, ref, user, ttl))
         elif s.startswith("INSERT INTO locks"):
             _, user, ttl = params
@@ -82,6 +86,14 @@ def install(monkeypatch) -> FakePG:
         with fake.mutex:
             return fn(FakeCursor(fake, company))
 
+    def fake_lift(company, statements):             # the admin's PostgreSQL writes (revokes, unblocks)
+        if fake.down:
+            raise ConnectionError("postgres down")
+        cur = FakeCursor(fake, company)
+        for sql, params in statements:
+            cur.execute(sql, params)
+
     monkeypatch.setattr(rebuild, "_query", fake_query)
+    monkeypatch.setattr(routes_timeline, "_lift", fake_lift)
     rebuild._inflight.clear()
     return fake
