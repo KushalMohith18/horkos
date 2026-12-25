@@ -23,6 +23,8 @@ KEY_OWNER_UID = 10001  # uid the service containers run as (Dockerfiles: useradd
 KEY_OWNER_UIDS = {"postgres": 70, "postgres_standby": 70, "etcd1": 0, "etcd2": 0, "etcd3": 0}  # postgres:17-alpine runs as uid 70; quay.io/coreos/etcd runs as root
 # The redis certificate is also served by the replica and the Sentinels, and clients verify the host name they dial
 REDIS_EXTRA_SANS = ["redis_replica", "sentinel1", "sentinel2", "sentinel3"]
+# Fixed addresses on the internal network (docker-compose.yml): redis, replica, sentinel1-3
+REDIS_IPS = ["198.18.250.2", "198.18.250.3", "198.18.250.4", "198.18.250.5", "198.18.250.6"]
 
 # file -> directories that receive it (least privilege)
 LAYOUT = {
@@ -172,7 +174,8 @@ def _tls(base: Path) -> None:
     _write(base / "record_writer" / "ca_cert.pem", ca_pem)  # verifies redis and postgres TLS, no key
     for svc in TLS_SERVERS:
         extra = REDIS_EXTRA_SANS if svc == "redis" else []
-        sans = [x509.DNSName(n) for n in [svc, *extra, "localhost"]] + [x509.IPAddress(ipaddress.ip_address("127.0.0.1"))]
+        ips = ["127.0.0.1", *(REDIS_IPS if svc == "redis" else [])]
+        sans = [x509.DNSName(n) for n in [svc, *extra, "localhost"]] + [x509.IPAddress(ipaddress.ip_address(ip)) for ip in ips]
         # etcd members also dial each other on the peer port, so they need client auth as well as server auth
         ekus = [ExtendedKeyUsageOID.SERVER_AUTH, ExtendedKeyUsageOID.CLIENT_AUTH] if svc.startswith("etcd") else [ExtendedKeyUsageOID.SERVER_AUTH]
         leaf(svc, svc, ekus, sans, "tls")
