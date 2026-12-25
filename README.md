@@ -134,7 +134,11 @@ TLS hardening, protecting several APIs at once.
   company and role checks, so only the gateway can stop abuse there. These routes exist only with
   `DEMO_TEST_ENDPOINTS=1`.
 - Coupon and payment proof are enforced only by the gateway.
-- Single gateway instance.
+- Redundancy is on a single host: two load balancers (ports 8080 and 8082), two gateway copies, one Redis primary
+  with one replica and three Sentinels. The host itself, and any one virtual address or port in front of the two load
+  balancers, is still a single point of failure. This is not high availability until the failover test passes.
+- Redis failover is asynchronous: writes acknowledged just before a primary loss may be missing after promotion.
+- Protected requests are refused until the rebuilt state's ready marker is valid after a Redis failover.
 - Some response fields are not annotated, so the gateway cannot check them by name.
 - In Docker, all clients share one source IP, so IP-based limits treat them as one client.
 - One-time code limits, coupon and payment checks refuse requests in alert mode too.
