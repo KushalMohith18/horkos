@@ -75,7 +75,8 @@ services:
     # Only the TLS files: the load balancer holds no HMAC, Redis, PostgreSQL or client keys.
     volumes: ["./deploy/lb:/deploy:ro", "./secrets/gateway/tls_cert.pem:/run/horkos/tls_cert.pem:ro", "./secrets/gateway/tls_key.pem:/run/horkos/tls_key.pem:ro", "./secrets/gateway/ca_cert.pem:/run/horkos/ca_cert.pem:ro"]
     networks: [internal]
-    depends_on: [gateway]
+    # init must finish first: the TLS files are bind-mounted and Docker would create directories at their paths otherwise
+    depends_on: { gateway: { condition: service_started }, init: { condition: service_completed_successfully } }
 
   lb_b:
     <<: *app
@@ -83,7 +84,8 @@ services:
     command: ["nginx", "-g", "daemon off;", "-c", "/deploy/nginx.conf"]
     volumes: ["./deploy/lb:/deploy:ro", "./secrets/gateway/tls_cert.pem:/run/horkos/tls_cert.pem:ro", "./secrets/gateway/tls_key.pem:/run/horkos/tls_key.pem:ro", "./secrets/gateway/ca_cert.pem:/run/horkos/ca_cert.pem:ro"]
     networks: [internal]
-    depends_on: [gateway]
+    # init must finish first: the TLS files are bind-mounted and Docker would create directories at their paths otherwise
+    depends_on: { gateway: { condition: service_started }, init: { condition: service_completed_successfully } }
 
   # The single client entry point: TCP pass-through to lb_a or lb_b, whichever answers.
   edge:
