@@ -10,6 +10,7 @@ from contextlib import asynccontextmanager
 import httpx
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse, Response
+from starlette.background import BackgroundTask
 
 from common import config, keys, signing
 from common.events import Event, session_ref
@@ -49,7 +50,9 @@ class Tables:
 
     async def load(self, redis, key: str):
         # shortcut: reads the whole table on each request, compare a stored content hash if tables grow large
-        raw = await redis.get(key)
+        return self.compiled(key, await redis.get(key))
+
+    def compiled(self, key: str, raw: str | None):
         if raw is None:
             raise LookupError(key)                  # missing is not an empty table: callers fail closed
         cached = self.cache.get(key)
@@ -124,11 +127,16 @@ def create_app(redis=None, upstream: httpx.AsyncClient | None = None,
         # Without data it stays in block mode, as for an unknown account.
         anonymous_login = ctx.claims is None and ctx.rule is not None and ctx.rule.flow == "login"
         try:
-            saved = await redis.hgetall(keys.settings(ctx.company))
+            async with redis.pipeline(transaction=False) as p:     # one round trip (#205)
+                if ctx.claims:
+                    identity.record_user(p, ctx.claims)
+                p.hgetall(keys.settings(ctx.company))
+                p.get(keys.rules(ctx.company))
+                *_, saved, raw_rules = await p.execute()
             if saved.get("mode") not in ("alert", "block"):
                 log.error("mode missing or invalid for company %s", ctx.company)
                 return anonymous_login              # never fall back to alert
-            table = await tables.load(redis, keys.rules(ctx.company))
+            table = tables.compiled(keys.rules(ctx.company), raw_rules)
         except LookupError:
             log.error("rules missing for company %s", ctx.company)
             return anonymous_login
@@ -214,8 +222,6 @@ def create_app(redis=None, upstream: httpx.AsyncClient | None = None,
                 reason = Reason.TOKEN_MISSING if str(exc) == "missing" else Reason.TOKEN_INVALID
                 return await deny(Result.block(reason, 401, always=True))
         try:
-            if ctx.claims:
-                await identity.record_user(ctx.redis, ctx.claims)
             healthy = await load_company(ctx) and healthy
         except Exception as exc:
             log.error("company data unreadable: %s", type(exc).__name__)
@@ -261,11 +267,15 @@ def create_app(redis=None, upstream: httpx.AsyncClient | None = None,
 
         withheld = await pipeline.run_after(ctx, ran, up, timeout)
         status = withheld.status if withheld else (response.status_code if response is not None else 503)
-        await emit(event(ctx, kind="outcome", id=decision.id, status=status,
-                         latency_ms=(time.perf_counter() - started) * 1000))
+        outcome = event(ctx, kind="outcome", id=decision.id, status=status,
+                        latency_ms=(time.perf_counter() - started) * 1000)
         if withheld or response is None:
-            return refuse(status, request_id)
-        return Response(response.content, status, media_type=response.headers.get("content-type"),
-                        headers={"x-request-id": request_id})
+            reply = refuse(status, request_id)
+        else:
+            reply = Response(response.content, status, media_type=response.headers.get("content-type"),
+                             headers={"x-request-id": request_id})
+        # Written after the response is sent: the client does not wait for it (#205). The decision is already stored.
+        reply.background = BackgroundTask(emit, outcome)
+        return reply
 
     return app
