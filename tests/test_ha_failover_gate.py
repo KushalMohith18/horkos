@@ -31,7 +31,8 @@ async def gw(redis, keypair, hits, monkeypatch):
     await upstream.aclose()
 
 
-async def test_stale_marker_after_redis_change_refuses_protected_request(gw, redis, token, publish, hits):
+async def test_stale_marker_after_redis_change_refuses_protected_request(gw, redis, token, publish, hits, monkeypatch):
+    monkeypatch.setattr(rebuild, "REBUILD_WAIT", 0)
     await publish([CART], company="acme")
     await redis.set(rebuild.ready_key("acme"), "run-of-the-old-primary")   # the promoted replica has another run_id
 
