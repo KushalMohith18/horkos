@@ -42,6 +42,7 @@ function detail(id: string): EventDetail {
     action: "Logged only.",
     call_chain: ["GET /cart", item.operation],
     session_revoked: false,
+    claim: null,
   };
 }
 

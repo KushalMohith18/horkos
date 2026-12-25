@@ -91,6 +91,7 @@ export interface EventDetail {
   action: string;
   call_chain: string[];
   session_revoked: boolean;
+  claim: { id: number; kind: string; state: string } | null;
 }
 
 export interface AuditEntry {
