@@ -139,14 +139,22 @@ async def run_id(redis) -> str | None:
     return value if isinstance(value, str) and value else None
 
 
+async def _marker(redis, company: str) -> str | None:
+    return await redis.get(ready_key(company))
+
+
 async def ready(redis, company: str) -> bool:
     """True when the marker holds the current Redis run_id. Otherwise (missing, or from an earlier Redis run) starts one
     background rebuild and returns False (503). An unreadable run_id refuses without a rebuild.
     """
-    current = await run_id(redis)
+    # Read together: the request waits for one round trip, not two (#205).
+    current, marker = await asyncio.gather(run_id(redis), _marker(redis, company), return_exceptions=True)
     if current is None:
-        return False
-    if await redis.get(ready_key(company)) == current:
+        return False                        # unreadable run_id refuses, whatever the marker read did
+    for result in (current, marker):
+        if isinstance(result, BaseException):
+            raise result
+    if marker == current:
         return True
     if company not in _inflight:
         _inflight.add(company)
