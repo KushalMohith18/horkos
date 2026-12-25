@@ -12,9 +12,16 @@ import Shares from "./pages/Shares";
 import Audit from "./pages/Audit";
 import ModeSwitch from "./pages/ModeSwitch";
 import LearningBadge from "./pages/LearningBadge";
+import Publish from "./pages/Publish";
+import Import from "./pages/Import";
+import Accounts from "./pages/Accounts";
 import { Icon } from "./pages/Icon";
 
-type Route = "timeline" | "blocks" | "access" | "sharing" | "audit";
+type Route = "timeline" | "blocks" | "access" | "sharing" | "audit" | "publish" | "import" | "accounts";
+
+// API owner pages (docs/design.md section 7). The API owner has no company, so company pages are not offered to it.
+const OWNER_ROUTES: Route[] = ["publish", "access", "import", "accounts", "audit"];
+const COMPANY_ROUTES: Route[] = ["timeline", "blocks", "access", "sharing", "audit"];
 
 function currentRoute(): Route {
   const hash = window.location.hash;
@@ -22,6 +29,9 @@ function currentRoute(): Route {
   if (hash.startsWith("#/access")) return "access";
   if (hash.startsWith("#/sharing")) return "sharing";
   if (hash.startsWith("#/audit")) return "audit";
+  if (hash.startsWith("#/publish")) return "publish";
+  if (hash.startsWith("#/import")) return "import";
+  if (hash.startsWith("#/accounts")) return "accounts";
   return "timeline";
 }
 
@@ -170,6 +180,9 @@ export default function App() {
     );
   }
 
+  const owner = me.role === "api_owner";
+  const page = (owner ? OWNER_ROUTES : COMPANY_ROUTES).includes(route) ? route : owner ? "publish" : "timeline";
+
   return (
     // The key drops every page, row and dialog of the previous identity.
     <div className="app" key={JSON.stringify([me.company, me.username, me.role])}>
@@ -191,25 +204,44 @@ export default function App() {
         </a>
         <span className="company">{me.company}</span>
         <nav aria-label="Main">
-          <a href="#/timeline" aria-current={route === "timeline" ? "page" : undefined}>
-            Timeline
-          </a>
-          <a href="#/blocks" aria-current={route === "blocks" ? "page" : undefined}>
-            Blocks
-          </a>
-          <a href="#/access" aria-current={route === "access" ? "page" : undefined}>
-            Access table
-          </a>
-          <a href="#/sharing" aria-current={route === "sharing" ? "page" : undefined}>
-            Sharing
-          </a>
-          <a href="#/audit" aria-current={route === "audit" ? "page" : undefined}>
+          {owner ? (
+            <>
+              <a href="#/publish" aria-current={page === "publish" ? "page" : undefined}>
+                Specification
+              </a>
+              <a href="#/access" aria-current={page === "access" ? "page" : undefined}>
+                Access table
+              </a>
+              <a href="#/import" aria-current={page === "import" ? "page" : undefined}>
+                Import
+              </a>
+              <a href="#/accounts" aria-current={page === "accounts" ? "page" : undefined}>
+                Accounts
+              </a>
+            </>
+          ) : (
+            <>
+              <a href="#/timeline" aria-current={page === "timeline" ? "page" : undefined}>
+                Timeline
+              </a>
+              <a href="#/blocks" aria-current={page === "blocks" ? "page" : undefined}>
+                Blocks
+              </a>
+              <a href="#/access" aria-current={page === "access" ? "page" : undefined}>
+                Access table
+              </a>
+              <a href="#/sharing" aria-current={page === "sharing" ? "page" : undefined}>
+                Sharing
+              </a>
+            </>
+          )}
+          <a href="#/audit" aria-current={page === "audit" ? "page" : undefined}>
             Audit
           </a>
         </nav>
         <div className="topbar-right">
-          <LearningBadge me={me} />
-          <ModeSwitch me={me} />
+          {!owner && <LearningBadge me={me} />}
+          {!owner && <ModeSwitch me={me} />}
           <button type="button" className="link-btn who" title="Change password" onClick={() => setChangingPassword(true)}>
             {me.username} ({me.role})
           </button>
@@ -229,18 +261,21 @@ export default function App() {
         />
       )}
       {stepUp && <StepUp onDone={stepUp} />}
-      <ModeBanner />
+      {!owner && <ModeBanner />}
       <main id="content" className="content" tabIndex={-1}>
         {signOutFailed && (
           <p className="error" role="alert">
             Sign-out failed. You are still signed in. Try again.
           </p>
         )}
-        {route === "timeline" && <Timeline me={me} />}
-        {route === "blocks" && <Blocks me={me} />}
-        {route === "access" && <AccessTable me={me} />}
-        {route === "sharing" && <Shares me={me} />}
-        {route === "audit" && <Audit me={me} />}
+        {page === "timeline" && <Timeline me={me} />}
+        {page === "blocks" && <Blocks me={me} />}
+        {page === "access" && <AccessTable me={me} />}
+        {page === "sharing" && <Shares me={me} />}
+        {page === "audit" && <Audit me={me} />}
+        {page === "publish" && <Publish me={me} />}
+        {page === "import" && <Import me={me} />}
+        {page === "accounts" && <Accounts me={me} />}
       </main>
     </div>
   );

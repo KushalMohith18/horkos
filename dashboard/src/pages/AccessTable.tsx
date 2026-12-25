@@ -60,6 +60,11 @@ export default function AccessTable({ me }: { me: Me }) {
   const { data, error, loading, reload, updatedAt } = useLoad<AccessList>(() =>
     api<AccessList>('GET', '/access-rules'),
   );
+  // Path IDs still unmapped block approval (docs/design.md section 7). The API owner has no company to read them for.
+  const ids = useLoad<{ path_ids: { operation: string; name: string }[] } | null>(() =>
+    me.role === 'api_owner' ? Promise.resolve(null) : api<{ path_ids: { operation: string; name: string }[] }>('GET', '/identifiers'),
+  );
+  const unmappedIds = Array.isArray(ids.data?.path_ids) ? ids.data.path_ids.length : 0;
   const [selected, setSelected] = useState<Set<number>>(new Set());
   const [notice, setNotice] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
@@ -137,6 +142,7 @@ export default function AccessTable({ me }: { me: Me }) {
       setDiff(await api<SpecResult>('POST', '/specs', form));
       setSelected(new Set());
       reload();
+      ids.reload();
     } catch (e) {
       if (unknownOutcome(e)) {
         setActionError(writeError(e));
@@ -270,9 +276,10 @@ export default function AccessTable({ me }: { me: Me }) {
             disabled={!admin || busy}
           />
         </label>
-        <button type="button" className="btn btn-primary" onClick={approve} disabled={!admin || busy || selected.size === 0}>
+        <button type="button" className="btn btn-primary" onClick={approve} disabled={!admin || busy || selected.size === 0 || unmappedIds > 0}>
           Approve selected ({selected.size})
         </button>
+        {unmappedIds > 0 && <span className="muted">Map every path ID first.</span>}
         {!admin && <span className="muted">{ADMIN_REQUIRED}</span>}
       </div>
 
@@ -341,6 +348,7 @@ export default function AccessTable({ me }: { me: Me }) {
                       <span className={`status status-${st.word.toLowerCase().replace(/\s+/g, '-')}`}>
                         <Icon name={st.icon} /> {st.word}
                       </span>
+                      {!r.approved && <div className="muted">Not approved. Refused in block mode.</div>}
                     </td>
                     <td>
                       {/* The server refuses edits to public operations (422). */}
