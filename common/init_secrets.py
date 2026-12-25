@@ -18,9 +18,9 @@ from cryptography.x509.oid import ExtendedKeyUsageOID, NameOID
 
 from common.seed import COMPANIES, USERS
 
-TLS_SERVERS = ["gateway", "demo_api", "admin", "payment_fake", "redis", "postgres"]  # each serves TLS with its own certificate
+TLS_SERVERS = ["gateway", "demo_api", "admin", "payment_fake", "redis", "postgres", "postgres_standby", "etcd1", "etcd2", "etcd3"]  # each serves TLS with its own certificate
 KEY_OWNER_UID = 10001  # uid the service containers run as (Dockerfiles: useradd --uid 10001)
-KEY_OWNER_UIDS = {"postgres": 70}  # postgres:17-alpine runs the server as this uid and must read its own key
+KEY_OWNER_UIDS = {"postgres": 70, "postgres_standby": 70, "etcd1": 0, "etcd2": 0, "etcd3": 0}  # postgres:17-alpine runs as uid 70; quay.io/coreos/etcd runs as root
 # The redis certificate is also served by the replica and the Sentinels, and clients verify the host name they dial
 REDIS_EXTRA_SANS = ["redis_replica", "sentinel1", "sentinel2", "sentinel3"]
 
@@ -38,10 +38,13 @@ LAYOUT = {
     "dashboard_users.json": ["admin", "client"],
     "dashboard_setup_codes.json": ["admin", "client"],  # second secret needed at first sign-in
     "admin_mfa_key": ["admin"],  # encrypts TOTP secrets, kept outside the database
-    "postgres_password": ["postgres"],  # superuser, used only to create roles and schema
-    "pg_gateway_password": ["postgres", "gateway"],
-    "pg_writer_password": ["postgres", "record_writer", "admin"],  # the record writer service (writer/)
-    "pg_admin_password": ["postgres", "admin"],
+    # Both PostgreSQL nodes run the same Patroni script and may bootstrap the cluster, so both get every database secret.
+    "postgres_password": ["postgres", "postgres_standby"],  # superuser, used only to create roles and schema
+    "pg_replicator_password": ["postgres", "postgres_standby"],  # streaming replication, created by Patroni at bootstrap
+    "patroni_api_password": ["postgres", "postgres_standby"],  # basic auth for the Patroni REST API unsafe endpoints
+    "pg_gateway_password": ["postgres", "postgres_standby", "gateway"],
+    "pg_writer_password": ["postgres", "postgres_standby", "record_writer", "admin"],  # the record writer service (writer/)
+    "pg_admin_password": ["postgres", "postgres_standby", "admin"],
 }
 
 
@@ -107,7 +110,8 @@ def _sign(subject: x509.Name, pub, issuer: x509.Name, issuer_key, days: int, *, 
             key_agreement=False, key_cert_sign=True, crl_sign=True, encipher_only=False, decipher_only=False),
             critical=True)
     if eku:
-        builder = builder.add_extension(x509.ExtendedKeyUsage([eku]), critical=False)
+        # Accepts one usage or a list; the etcd members need serverAuth and clientAuth together.
+        builder = builder.add_extension(x509.ExtendedKeyUsage(eku if isinstance(eku, (list, tuple)) else [eku]), critical=False)
     if sans:
         builder = builder.add_extension(x509.SubjectAlternativeName(sans), critical=False)
     return builder.sign(issuer_key, hashes.SHA256())
@@ -169,8 +173,12 @@ def _tls(base: Path) -> None:
     for svc in TLS_SERVERS:
         extra = REDIS_EXTRA_SANS if svc == "redis" else []
         sans = [x509.DNSName(n) for n in [svc, *extra, "localhost"]] + [x509.IPAddress(ipaddress.ip_address("127.0.0.1"))]
-        leaf(svc, svc, ExtendedKeyUsageOID.SERVER_AUTH, sans, "tls")
-    leaf("gateway", "horkos-gateway-client", ExtendedKeyUsageOID.CLIENT_AUTH, None, "client")
+        # etcd members also dial each other on the peer port, so they need client auth as well as server auth
+        ekus = [ExtendedKeyUsageOID.SERVER_AUTH, ExtendedKeyUsageOID.CLIENT_AUTH] if svc.startswith("etcd") else [ExtendedKeyUsageOID.SERVER_AUTH]
+        leaf(svc, svc, ekus, sans, "tls")
+    leaf("gateway", "horkos-gateway-client", [ExtendedKeyUsageOID.CLIENT_AUTH], None, "client")
+    for node in ("postgres", "postgres_standby"):  # Patroni presents this certificate to etcd (client certificate auth)
+        leaf(node, f"horkos-{node}-etcd-client", [ExtendedKeyUsageOID.CLIENT_AUTH], None, "etcd_client")
     # Load balancers get their own directory, so Docker never bind-mounts a file init has not written yet (#189)
     for name in ("tls_cert.pem", "tls_key.pem", "ca_cert.pem"):
         _write(base / "lb" / name, (base / "gateway" / name).read_bytes(), private=name == "tls_key.pem")

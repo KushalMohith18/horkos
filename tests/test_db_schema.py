@@ -185,7 +185,8 @@ def test_compose_runs_migrations_once_after_postgres_is_healthy():
     compose = yaml.safe_load((migrate.MIGRATIONS.parents[1] / "docker-compose.yml").read_text(encoding="utf-8"))
     service = compose["services"]["migrate"]
     assert service["command"] == ["python", "-m", "common.migrate"] and service["restart"] == "no"
-    assert service["depends_on"] == {"postgres": {"condition": "service_healthy"}} and "ports" not in service
+    healthy = {"condition": "service_healthy"}
+    assert service["depends_on"] == {"postgres": healthy, "postgres_standby": healthy} and "ports" not in service
 
 
 def test_company_less_rows_need_an_api_owner_session():
@@ -199,8 +200,13 @@ def test_set_api_owner_is_transaction_scoped():
 
 
 def test_compose_healthcheck_requires_all_service_logins():
-    compose = (Path(__file__).resolve().parents[1] / "docker-compose.yml").read_text(encoding="utf-8")
-    assert "rolcanlogin" in compose and "= 3 ]" in compose
+    root = Path(__file__).resolve().parents[1]
+    compose = (root / "docker-compose.yml").read_text(encoding="utf-8")
+    script = (root / "deploy" / "postgres" / "healthcheck.sh").read_text(encoding="utf-8")
+    assert "/deploy/postgres/healthcheck.sh" in compose
+    assert "rolcanlogin" in script and "= 3 ]" in script
+    for role in ("horkos_gateway", "horkos_record_writer", "horkos_admin"):
+        assert role in script
 
 
 REBUILD_SQL = Path(__file__).resolve().parents[1] / "gateway" / "rebuild.py"
