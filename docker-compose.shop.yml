@@ -6,8 +6,8 @@ services:
     restart: unless-stopped
     security_opt: ["no-new-privileges:true"]
     command: ["nginx", "-g", "daemon off;", "-c", "/deploy/nginx.conf"]
-    # secrets/lb holds only the local TLS files (the gateway certificate, as the load balancers use it).
-    volumes: ["./shop/nginx.conf:/deploy/nginx.conf:ro", "./shop/web:/srv/shop:ro", "./secrets/lb:/run/horkos:ro"]
+    # secrets/shop holds only the shop's own server certificate and key, and the public CA certificate.
+    volumes: ["./shop/nginx.conf:/deploy/nginx.conf:ro", "./shop/web:/srv/shop:ro", "./secrets/shop:/run/horkos:ro"]
     ports: ["127.0.0.1:${HORKOS_SHOP_PORT:-8090}:8443"]
     networks: [edge]   # not the internal network: the shop reaches the stack only as any other client does
     depends_on:

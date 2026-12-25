@@ -60,12 +60,12 @@ def test_root_init_hands_each_tls_key_to_service_uid_on_first_run_and_rerun(tmp_
                 ("redis", "tls_key.pem", 10001), ("postgres", "tls_key.pem", 70),
                 ("postgres_standby", "tls_key.pem", 70), ("gateway", "client_key.pem", 10001),
                 ("etcd1", "tls_key.pem", 0), ("etcd2", "tls_key.pem", 0), ("etcd3", "tls_key.pem", 0),
-                ("lb", "tls_key.pem", 10001)}
+                ("lb", "tls_key.pem", 10001), ("shop", "tls_key.pem", 10001)}
     init_secrets.main(tmp_path)
-    assert set(chowned) == expected and len(chowned) == 12
+    assert set(chowned) == expected and len(chowned) == 13
     chowned.clear()
     init_secrets.main(tmp_path)  # keys that already exist are handed over too
-    assert set(chowned) == expected and len(chowned) == 12
+    assert set(chowned) == expected and len(chowned) == 13
     assert not any(name == "ca_key.pem" for _, name, _ in chowned)
 
 

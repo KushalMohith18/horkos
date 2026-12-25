@@ -18,7 +18,7 @@ from cryptography.x509.oid import ExtendedKeyUsageOID, NameOID
 
 from common.seed import COMPANIES, USERS
 
-TLS_SERVERS = ["gateway", "demo_api", "admin", "payment_fake", "redis", "postgres", "postgres_standby", "etcd1", "etcd2", "etcd3"]  # each serves TLS with its own certificate
+TLS_SERVERS = ["gateway", "demo_api", "admin", "payment_fake", "redis", "postgres", "postgres_standby", "etcd1", "etcd2", "etcd3", "shop"]  # each serves TLS with its own certificate
 KEY_OWNER_UID = 10001  # uid the service containers run as (Dockerfiles: useradd --uid 10001)
 KEY_OWNER_UIDS = {"postgres": 70, "postgres_standby": 70, "etcd1": 0, "etcd2": 0, "etcd3": 0}  # postgres:17-alpine runs as uid 70; quay.io/coreos/etcd runs as root
 # The redis certificate is also served by the replica and the Sentinels, and clients verify the host name they dial

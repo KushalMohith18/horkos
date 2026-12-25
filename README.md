@@ -33,6 +33,7 @@ Network note: the internal network uses 198.18.250.0/24 (outside Docker's defaul
 A small web page for the shop that is being protected, with one-click attack attempts. With the stack set up
 (steps 1 and 2 of the walk-through below), start it from the repository root:
 
+    docker compose run --rm --build init    # writes the shop's own certificate to secrets/shop, keeps existing secrets
     docker compose -f docker-compose.yml -f docker-compose.shop.yml up -d --no-deps shop
 
 `--no-deps` leaves the running services as they are. Open
@@ -46,6 +47,9 @@ https://127.0.0.1:8090 (set `HORKOS_SHOP_PORT` for another port; same local CA a
 - Attempts appear on the dashboard under the signed-in company. In alert mode (the default after setup) most are
   recorded and passed on to the shop; run `traffic/setup.py --mode block` to see the gateway refuse them.
   Coupon and one-time code limits refuse in both modes.
+- The gateway sees one client address for everyone using this page (the shop container), so per-address login and
+  code limits are shared between them. The browser name is not passed on, so the optional device signal
+  (off by default) sees these sign-ins as a different device.
 
 ## Demo walk-through
 Run these from the repository root, in this order. On Linux and macOS use `.venv/bin/python`.

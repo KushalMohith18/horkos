@@ -19,7 +19,7 @@ def test_overlay_is_local_only_and_outside_the_internal_network():
     assert SHOP["ports"] == ["127.0.0.1:${HORKOS_SHOP_PORT:-8090}:8443"]
     assert SHOP["networks"] == ["edge"]
     assert all(v.endswith(":ro") for v in SHOP["volumes"])
-    assert [v.split(":")[0] for v in SHOP["volumes"] if "secrets" in v] == ["./secrets/lb"]
+    assert [v.split(":")[0] for v in SHOP["volumes"] if "secrets" in v] == ["./secrets/shop"]
 
 
 def test_proxy_forwards_only_the_paths_and_headers_the_page_needs():
@@ -28,6 +28,8 @@ def test_proxy_forwards_only_the_paths_and_headers_the_page_needs():
     for path in ("/test/otp/abc", "/test/flawed/orders/ord-1001", "/webhooks/payment", "/_horkos/health",
                  "/admin/coupons", "/orders/a/b"):
         assert not PROXIED.match(path), path
+    assert "if ($request_uri != $uri) { return 404; }" in NGINX and "limit_except GET POST" in NGINX
+    assert "proxy_pass https://entry;" in NGINX
     assert "proxy_pass_request_headers off" in NGINX
     assert set(re.findall(r"proxy_set_header (\S+)", NGINX)) == {"Authorization", "Content-Type", "Connection"}
     assert "proxy_ssl_verify on" in NGINX and "Access-Control" not in NGINX
