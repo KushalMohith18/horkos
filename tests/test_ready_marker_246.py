@@ -3,6 +3,8 @@
 In process with fakeredis, no Docker. These pin the three refusals the PR must keep: an unreadable run_id refuses with
 no rebuild, a marker read error raises, and a missing or stale marker refuses and starts one rebuild.
 """
+import asyncio
+
 import fakeredis
 import pytest
 
@@ -52,10 +54,11 @@ async def test_unreadable_run_id_refuses_even_when_marker_read_fails(fake_pg):
 
 async def test_missing_marker_refuses_and_starts_one_rebuild(fake_pg, monkeypatch):
     # Proves: no marker yet means 503 now and exactly one background rebuild for the company.
-    started, real = [], rebuild._rebuild
+    started, real, gate = [], rebuild._rebuild, asyncio.Event()
 
     async def counting(redis, company, run_id):
         started.append(redis)
+        await gate.wait()                                         # held open, so the second request meets it in flight
         await real(redis, company, run_id)
 
     monkeypatch.setattr(rebuild, "_rebuild", counting)
@@ -63,6 +66,7 @@ async def test_missing_marker_refuses_and_starts_one_rebuild(fake_pg, monkeypatc
     assert await rebuild.ready(redis, "acme") is False
     assert rebuild._inflight == {"acme"}
     assert await rebuild.ready(redis, "acme") is False           # a second request does not start another rebuild
+    gate.set()
     await rebuild.wait_ready(redis, "acme")
     # Counted per client: a rebuild left running by an earlier test (shared module state) is not this test's.
     assert sum(r is redis for r in started) == 1
