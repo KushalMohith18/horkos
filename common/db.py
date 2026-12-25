@@ -19,7 +19,8 @@ def connect(role: str):
 
     return psycopg.connect(host=config.env("PGHOST", "postgres"), port=int(config.env("PGPORT", "5432")),
                            dbname=config.env("PGDATABASE", "horkos"), user=role,
-                           password=config.secret(PASSWORD_FILES[role]).decode(), connect_timeout=5)
+                           password=config.secret(PASSWORD_FILES[role]).decode(), connect_timeout=5,
+                           sslmode="verify-full", sslrootcert=config.ca_file())
 
 
 def schema_sql() -> str:

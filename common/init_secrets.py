@@ -18,8 +18,9 @@ from cryptography.x509.oid import ExtendedKeyUsageOID, NameOID
 
 from common.seed import COMPANIES, USERS
 
-TLS_SERVERS = ["gateway", "demo_api", "admin"]  # each serves HTTPS with its own certificate
+TLS_SERVERS = ["gateway", "demo_api", "admin", "payment_fake", "redis", "postgres"]  # each serves TLS with its own certificate
 KEY_OWNER_UID = 10001  # uid the service containers run as (Dockerfiles: useradd --uid 10001)
+KEY_OWNER_UIDS = {"postgres": 70}  # postgres:17-alpine runs the server as this uid and must read its own key
 
 # file -> directories that receive it (least privilege)
 LAYOUT = {
@@ -137,7 +138,7 @@ def _own_keys(base: Path) -> None:
     if not hasattr(os, "geteuid") or os.geteuid() != 0:
         return
     for svc in TLS_SERVERS:
-        os.chown(base / svc / "tls_key.pem", KEY_OWNER_UID, -1)
+        os.chown(base / svc / "tls_key.pem", KEY_OWNER_UIDS.get(svc, KEY_OWNER_UID), -1)
     os.chown(base / "gateway" / "client_key.pem", KEY_OWNER_UID, -1)
 
 

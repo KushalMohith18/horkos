@@ -53,7 +53,7 @@ def create_app(redis=None, db_path=None, users=None) -> FastAPI:
                 task.cancel()
 
     app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None, lifespan=lifespan)
-    app.state.redis = redis if redis is not None else aioredis.from_url(config.redis_url(), decode_responses=True)
+    app.state.redis = redis if redis is not None else aioredis.from_url(config.redis_url(), decode_responses=True, **config.redis_tls())
     app.state.store = Store(db_path or config.env("HORKOS_DB", "/data/horkos.db"))
     accounts.init(app.state.store)
     app.state.users = auth.load_users(users)

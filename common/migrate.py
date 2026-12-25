@@ -35,7 +35,8 @@ def main() -> None:
 
     with psycopg.connect(host=config.env("PGHOST", "postgres"), port=int(config.env("PGPORT", "5432")),
                          dbname=config.env("PGDATABASE", "horkos"), user="postgres",
-                         password=config.secret("postgres_password").decode(), connect_timeout=5) as conn:
+                         password=config.secret("postgres_password").decode(), connect_timeout=5,
+                         sslmode="verify-full", sslrootcert=config.ca_file()) as conn:
         print("applied:", ", ".join(migrate(conn)) or "none")
 
 
