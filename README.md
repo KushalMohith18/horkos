@@ -1,11 +1,21 @@
 # Horkos
 
-API gateway that detects and blocks business-logic abuse and BOLA/IDOR. It sits in front of an API, learns the
-access rules from the API specification, and flags or blocks requests that reach objects a user does not own or
-that follow an abusive sequence.
+API gateway that detects and blocks business-logic abuse and BOLA/IDOR. It sits in front of a REST API, takes
+the access rules drafted from the API specification (a person approves them), and flags or blocks requests that
+reach objects a user does not own or that abuse a business step.
 
-Status: in progress. Ownership, OTP, payment and coupon checks, the demo API handlers and the admin API are being
-built and may still refuse requests. All data is synthetic.
+## Problem statement
+A web application firewall checks the shape of a request. It does not know who owns a record or which step must
+come first, so a well-formed request can still read another user's order, guess a one-time code, call an admin
+action, confirm an unpaid order or reuse a coupon.
+
+## Technologies
+- Gateway, admin API, record writer, demo shop/bank API: Python, FastAPI, httpx, PyJWT (RS256), argon2
+- Live state: Redis 7 with a replica and three Sentinels
+- Durable state: PostgreSQL 17 under Patroni with a standby and a three-member etcd cluster, row-level security
+- Entry and load balancing: nginx, TLS from a local CA, mutual TLS from gateway to the protected API
+- Dashboard: React 18, TypeScript, Vite
+- Packaging: Docker Compose. All data is synthetic.
 
 ## Prerequisites
 - Docker with Compose v2
@@ -93,21 +103,93 @@ Open the dashboard at https://127.0.0.1:8081. Accounts are `acme-admin`, `acme-v
   `HORKOS_RESET_PASSWORD=... HORKOS_RESET_SETUP_CODE=... .venv/Scripts/python traffic/setup.py`. They are used only for
   that sign-in; the script then keeps the new password and TOTP secret as above.
 
-## Attacks
-With the stack from step 4. Each command prints one JSON line and exits 1 if the attack errors or does harm.
-The `c2` customers are reserved for attacks, and each step first clears its user's lock and risk counters
-through the admin API (audited).
+## What each test does
+Run these with the stack from step 4 (block mode). Each command prints one JSON line. `"stopped": true` and
+`"harmful_effect": false` means the gateway refused (or, for the last test, flagged) the attempt for a fitting reason
+and the protected data did not change. The command exits 1 if the attack could not run, did harm or was not stopped.
+The attacker is the seeded customer `u-acme-c2`; before each step the script clears that user's lock and risk
+counters through the admin API (shown in Audit under Administrator actions).
 
+    .venv/Scripts/python -m traffic.attacks              # all seven
+
+To see the result, sign in to https://127.0.0.1:8081 as `acme-admin` (see Dashboard sign-in):
+- **Timeline**: each event with its reason in the "Why" column. Click a row for the full explanation.
+- **Audit**, "Refused requests": every refused request with the same reason code and sentence.
+- **Blocks**: only sessions and users that are shut out right now. A single refused request does not appear here,
+  so an empty Blocks page after most tests is expected.
+
+### BOLA / IDOR
     .venv/Scripts/python -m traffic.attacks.bola
-    .venv/Scripts/python -m traffic.attacks.enumeration
-    .venv/Scripts/python -m traffic.attacks.privilege
-    .venv/Scripts/python -m traffic.attacks.otp
-    .venv/Scripts/python -m traffic.attacks.coupon
-    .venv/Scripts/python -m traffic.attacks.payment
-    .venv/Scripts/python -m traffic.attacks.abuse_sequence
-    .venv/Scripts/python -m traffic.attacks              # all of them
+- Tries: read another customer's order (same company, other company, and through a test route that has no owner
+  check), apply a coupon to another customer's order, change it and delete it.
+- Horkos: compares the order's recorded owner and company with the verified token, and refuses with 403 before the
+  API is called.
+- Reason shown: `NOT_OWNER` "The object belongs to another user." or `OTHER_COMPANY` "The object is owned by another
+  company."
+- Where: Timeline and Audit (acme). Side effects: none when stopped.
 
-The OTP attack locks its two accounts for 10 minutes.
+### Privilege escalation
+    .venv/Scripts/python -m traffic.attacks.privilege
+- Tries: open an admin route as a customer, set `role` on its own profile, change another user's role, and send
+  forged tokens (random signing key, and `alg: none`).
+- Horkos: checks the role against the approved access table, refuses protected fields in the body, and verifies the
+  token signature.
+- Reason shown: `ROLE_DENIED` "This role may not call this operation." or `FORBIDDEN_FIELD` "The request tried to set
+  a protected field such as role or owner." Forged tokens get 401 (`TOKEN_INVALID`).
+- Where: Timeline and Audit. Forged tokens have no verified company, so no company dashboard lists them; the script
+  checks the 401 itself. Side effects: none.
+
+### ID enumeration
+    .venv/Scripts/python -m traffic.attacks.enumeration
+- Tries: walks 50 order numbers in a row and keeps going after refusals.
+- Horkos: refuses each foreign or unknown order; from the third different ID it also marks the guessing, and it ends
+  the session.
+- Reason shown: `NOT_OWNER`, `OTHER_COMPANY` or `UNKNOWN_OWNER`, then `ID_ENUMERATION` "Many object IDs were guessed.",
+  then `SESSION_REVOKED` "This session was revoked."
+- Where: Timeline, Audit and **Blocks** (Revoked sessions, for 30 minutes unless unblocked).
+  Side effects: the attacker's session is revoked. A second revocation within an hour also locks the user for
+  15 minutes. The next attack script lifts both for its own user.
+
+### One-time code guessing
+    .venv/Scripts/python -m traffic.attacks.otp
+- Tries: 10 wrong codes one after another against `a2@acme.test`, then 20 at the same moment against `a2@globex.test`.
+- Horkos: counts attempts per account, challenge and address before forwarding; after 5 the account is locked.
+  Refused in alert mode too.
+- Reason shown: `OTP_LOCKED` "Too many attempts." (429).
+- Where: Timeline and Audit of both companies, with no user ID because nobody is signed in yet. Not on Blocks.
+- Side effects: both test accounts stay locked for 10 minutes after the last attempt. Running the test again inside
+  that time prints `{"attack": "otp", "error": "RuntimeError"}`: the limit could not be tested, it is not a bypass.
+
+### Coupon reuse
+    .venv/Scripts/python -m traffic.attacks.coupon
+- Tries: applies one single-use coupon to 20 different orders at the same moment.
+- Horkos: records the claim in PostgreSQL so only one request can win. Refused in alert mode too.
+- Reason shown: `COUPON_REUSED` "This coupon was already used." (403).
+- Where: Timeline and Audit. Side effects: one order is discounted (the legitimate use); 20 synthetic orders remain.
+
+### Payment bypass
+    .venv/Scripts/python -m traffic.attacks.payment
+- Tries: confirm without paying, pay a wrong amount, pay for a wrong order, send a badly signed payment notice,
+  deliver one notice twice, and reuse a used payment on another order.
+- Horkos: verifies the notice signature, order and amount, and allows each payment to confirm one order.
+  Refused in alert mode too.
+- Reason shown: `PAYMENT_MISSING` "No verified payment exists for this order.", `PAYMENT_INVALID` "The payment does not
+  match the order or was already used.", `WEBHOOK_BAD_SIGNATURE` "The payment notification signature is wrong." or
+  `WEBHOOK_REPLAY` "The payment notification was already delivered."
+- Where: Timeline and Audit. Refused payment notices have no user ID. Side effects: synthetic orders remain; the one
+  honest payment confirms its order.
+
+### Unusual sequence (flag only)
+    .venv/Scripts/python -m traffic.attacks.abuse_sequence
+- Tries: change the address, list cards, then fetch every own invoice without browsing. Each call alone is allowed.
+- Horkos: scores the order of calls against the model learned from normal traffic and **flags** it. The model never
+  blocks, so the calls succeed and `"harmful_effect": true` is expected.
+- Needs: a trained model for the company. After normal traffic (step 3), press the Model badge in the dashboard
+  sidebar, then Train. Without a model this test reports `"stopped": false`.
+- Reason shown: `SEQUENCE_UNUSUAL` "The order of calls is unusual for this role." or `SEQUENCE_LOOP` "One operation
+  was repeated far more than normal."
+- Where: Timeline, decision "Flagged". Not in Audit's refused list, because nothing was refused.
+  Side effects: the attacker's address stays changed until a reset.
 
 ## Measure
 After step 4. Trains the sequence model for `acme` (leave `globex` untrained: it is the model-off side), then
@@ -137,20 +219,52 @@ Deletes Redis data and the dashboard database (needs `--yes`). Then start again 
 
 ## Features
 - Access rules drafted from the API specification, with approval before enforcement
-- Ownership check per object (path, query, body, response) and company isolation
-- Role check, forbidden-field check and identity only from the verified token
-- OTP and coupon abuse checks, payment and webhook verification
-- Sequence scoring of unusual step orders
+- Ownership check per object (path, query, body, response), company isolation and explicit sharing of one record
+- Identity only from the verified token, role check, forbidden-field check
+- One-time code limits, coupon single use, payment and webhook verification
+- ID guessing detection, adaptive rate limits, session revocation, user lock and unblock with a reason
+- Sequence scoring of unusual step orders (flags only)
 - Alert mode (record what would be blocked) and block mode, switched per company
-- Admin dashboard: events, sessions, rule approval, audit log
+- Dashboard: timeline with plain reasons and severity, blocks, access table, sharing, audit; API owner screens for the
+  specification, imports and accounts
+- Admin sign-in with two factors and recovery codes; tamper-evident audit log with a copy outside the database
+- Durable state in PostgreSQL, rebuilt into Redis after a loss
+- API only (no screen yet): dry run of a draft rule, suggested rules with evidence, relationship data, missing rate limits, latency and
+  false-positive figures, offline database structure scan (`tools/db_scan.py`, SQLite)
+- Signed high-severity alerts to a configured webhook; release test (`tools/horkos_test.py`)
+- ASGI middleware and an Envoy ext_authz adapter (`integrations/`) that run the same checks
 
 ## Business use case
 An online shop or bank has a working API but nobody to write abuse rules. It places Horkos in front, uploads the
 API specification, runs in alert mode on normal traffic, reviews the results, and then turns on block mode.
 
+## Test results
+Sealed set, one run on commit 62c59a9, block mode, 500 normal sessions and 4338 requests (`traffic/holdout/RESULT.txt`):
+
+| Attack type | Stopped |
+|---|---|
+| BOLA/IDOR | 49 of 49 (1 more case was unavailable, 503) |
+| ID enumeration | 50 of 50 |
+| Privilege escalation | 50 of 50 |
+| One-time code guessing | 50 of 50 |
+| Coupon reuse | 50 of 50 |
+| Payment bypass | not measured (test script defect, 50 cases did not set up) |
+| Unusual sequence | not measured (same defect) |
+
+Normal requests refused: 3 (false-block rate 0.07%), in 2 sessions.
+
+Gateway delay: the target of at most 20 ms added at p99 is **not met** for signed-in requests; runs so far measured
+21.55 to 32.76 ms on `GET /me`. The public `GET /products` route met it (5.22 to 11.95 ms at 50 requests per second).
+These are runs on one developer computer.
+
+Failover drill (one container stopped at a time, single host, read probes only, no load): all parts recovered;
+gateway copy 2.1 s, load balancer 0.25 s, Redis primary 6.4 to 8.0 s, PostgreSQL primary 1.3 to 6.7 s, record writer 2.5 s.
+
 ## Roadmap
-Envoy integration, live push updates, high availability, larger sequence models, managed database, single sign-on,
-TLS hardening, protecting several APIs at once.
+- Measure payment and sequence attacks on the sealed set; bring signed-in request delay under 20 ms
+- Screens for severity filtering, missing limits, weak endpoints, reports, the relationship graph and rule evidence
+- Cross-account attack patterns, anomaly scoring, device and location signals, evidence reports, retention and region
+- Several hosts, managed database, write-once audit storage, single sign-on, several APIs behind one console
 
 ## Stated limits
 - Runs on localhost with TLS from a local CA (`secrets/ca/ca_cert.pem`). Not for production use as is.
@@ -160,7 +274,7 @@ TLS hardening, protecting several APIs at once.
 - Coupon and payment proof are enforced only by the gateway.
 - Redundancy is on a single host: one entry port (8080) in front of two load balancers, two gateway copies, one Redis primary
   with one replica and three Sentinels. The host itself, and any one virtual address or port in front of the two load
-  balancers, is still a single point of failure. This is not high availability until the failover test passes.
+  balancers, is still a single point of failure. This is redundancy on one host, not high availability.
 - Redis failover is asynchronous: writes acknowledged just before a primary loss may be missing after promotion.
 - Restarts after a failover can lose writes. Sentinel's config is copied from the template to `/tmp` on every start, and
   `redis_replica` always starts with `--replicaof 198.18.250.2` (fixed address). After a failover, a `docker compose down` / `up` or restart can
