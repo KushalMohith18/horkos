@@ -194,6 +194,8 @@ no session is 401. Times are unix seconds. Errors: {error}.
 | GET /events?decision=&user=&before=&limit=50 | {items:[{id,ts,user_id,role,operation,decision,reasons,status,count}], next}; `next` is an opaque string, pass it back as `before` |
 | GET /events/{id} | event record + {messages:[text], action, call_chain:[op], session_revoked} |
 | POST /events/{id}/feedback | {verdict:"false_positive"/"confirmed"} -> 204 (admin) |
+| GET /blocks | {revoked_sessions:[{session_ref,user_id,reason,since,until}], locked_users:[{user_id,reason,since,until}]}: the company's unlifted, unexpired revocations and locks (viewer and admin; API owner denied) |
+| POST /claims/{id}/release | {reason} -> 204: company admin with step-up, audited as claim.release in the same commit as the change; claimed -> released only. Unknown or foreign id is 404; settled (final) or already released is 409. Limit: release only a stuck attempt (backend outcome unknown or 5xx), and only after checking the backend. An early release lets a second request take the claim; the first request's settle then matches nothing, so a successful use can stay reusable |
 | POST /sessions/{session_ref}/revoke, /unblock; POST /users/{user_id}/unblock | {reason} -> 204 (admin) |
 | POST /specs | multipart `file` (max 1 MB, local $ref only, string keys, no YAML aliases) -> {added:[],changed:[],removed:[]} when it matches the published routes (admin). Any route change -> 403, audited as spec.upload.refused; the route table is shared, so only the API owner may change it (D6). A repeated path parameter -> 422. No Content-Length or a chunked body -> 411; a declared body over 1 MB + 64 KB -> 413 |
 | GET /access-rules | {version, items:[row + {id:int, change}]} |
