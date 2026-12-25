@@ -8,7 +8,7 @@ Two PostgreSQL nodes (`postgres`, `postgres_standby`) under Patroni, coordinated
 - etcd is on `pgcluster` only. Gateway, demo_api, admin, record_writer and migrate are not on that network.
 - The Patroni REST API (8008) answers every container on `internal`, but unsafe endpoints (switchover, failover,
   config changes, restart) need the `patroni_api_password` basic-auth login.
-- etcd has no client authentication. Its protection is network isolation only; adding etcd auth or client TLS is a follow-up.
+- etcd requires TLS with client certificates (`--client-cert-auth`) on port 2379 and peer certificates on 2380, signed by the internal CA. It is also reachable only on `pgcluster`. etcd username/password auth is not enabled (follow-up).
 
 ## Existing `postgres_data` volume (single-node stack)
 
