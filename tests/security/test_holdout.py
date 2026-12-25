@@ -219,3 +219,24 @@ def test_a_partial_run_judges_the_same_seeded_cases_of_the_named_kinds_only(monk
     assert "partial run: kinds=payment,sequence" in out and "bola:" not in out and "normal sessions" not in out
     monkeypatch.setenv("HORKOS_HOLDOUT_KINDS", "paymnet")
     assert run.main() == 2 and "nothing run" in capsys.readouterr().out
+
+
+def test_checkout_reads_the_payment_only_on_the_201_the_api_answers(monkeypatch):
+    monkeypatch.setattr(run, "call", Stub())
+    assert run.checkout(make_env(), "tok", "o-1") == ("pay-1", 1, 201)
+    monkeypatch.setattr(run, "call", Stub(lambda m, p, t: 500 if p == "/checkout" else None))
+    assert run.checkout(make_env(), "tok", "o-1") == (None, None, 500)
+
+
+def test_a_partial_run_naming_normal_runs_the_normal_sessions_and_reports_false_blocks(monkeypatch, capsys):
+    ran = []
+    monkeypatch.setenv("HORKOS_HOLDOUT_KINDS", "normal")
+    monkeypatch.setattr(run, "call", Stub())
+    monkeypatch.setattr(run, "read_modes", lambda: {"acme": ("block", True)})
+    monkeypatch.setattr(run, "Env", make_env)
+    monkeypatch.setattr(run, "run_normal", lambda env, s: ran.append(s))
+    monkeypatch.setattr(run, "run_attack", lambda env, a: pytest.fail("an attack ran in a normal-only run"))
+    assert run.main() == 0
+    assert ran == run.build()[0]
+    out = capsys.readouterr().out
+    assert "normal sessions=" in out and "false_block_rate=" in out and "bola:" not in out
