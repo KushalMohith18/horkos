@@ -105,7 +105,10 @@ def _sign(subject: x509.Name, pub, issuer: x509.Name, issuer_key, days: int, *, 
     builder = (x509.CertificateBuilder().subject_name(subject).issuer_name(issuer).public_key(pub)
                .serial_number(x509.random_serial_number())
                .not_valid_before(now - timedelta(minutes=5)).not_valid_after(now + timedelta(days=days))
-               .add_extension(x509.BasicConstraints(ca=ca, path_length=None), critical=True))
+               .add_extension(x509.BasicConstraints(ca=ca, path_length=None), critical=True)
+               # strict X.509 verifiers (Python 3.14 in the postgres image) reject certificates without key identifiers
+               .add_extension(x509.SubjectKeyIdentifier.from_public_key(pub), critical=False)
+               .add_extension(x509.AuthorityKeyIdentifier.from_issuer_public_key(issuer_key.public_key()), critical=False))
     if ca:
         builder = builder.add_extension(x509.KeyUsage(
             digital_signature=True, content_commitment=False, key_encipherment=False, data_encipherment=False,
@@ -134,10 +137,12 @@ def _pem_key(key) -> bytes:
 
 
 def _covers(cert_path: Path, sans: list) -> bool:
-    """False when the existing certificate does not parse or lacks an expected name, so it is reissued under the same CA."""
+    """False when the existing certificate does not parse, lacks an expected name, or has no authority key identifier
+    (issued before #211), so it is reissued under the same CA."""
     try:
         cert = x509.load_pem_x509_certificate(cert_path.read_bytes())
-    except ValueError:
+        cert.extensions.get_extension_for_class(x509.AuthorityKeyIdentifier)
+    except (ValueError, x509.ExtensionNotFound):
         return False
     try:
         names = set(cert.extensions.get_extension_for_class(x509.SubjectAlternativeName).value)
@@ -146,11 +151,20 @@ def _covers(cert_path: Path, sans: list) -> bool:
     return set(sans) <= names
 
 
+def _has_ski(cert_path: Path) -> bool:
+    """False for a CA issued before key identifiers were added: it is replaced, so every leaf is re-issued under it."""
+    try:
+        x509.load_pem_x509_certificate(cert_path.read_bytes()).extensions.get_extension_for_class(x509.SubjectKeyIdentifier)
+    except (ValueError, x509.ExtensionNotFound):
+        return False
+    return True
+
+
 def _tls(base: Path) -> None:
     """Local CA, one server certificate per HTTPS service, and the gateway client certificate for mutual TLS.
     The CA key stays in ca/ and is never copied. Existing material is kept; a new CA re-issues every leaf."""
     ca_key_path, ca_cert_path = base / "ca" / "ca_key.pem", base / "ca" / "ca_cert.pem"
-    fresh = not (ca_key_path.exists() and ca_cert_path.exists())
+    fresh = not (ca_key_path.exists() and ca_cert_path.exists()) or not _has_ski(ca_cert_path)
     if fresh:
         ca_key = ec.generate_private_key(ec.SECP256R1())
         ca_name = _name("Horkos local CA")
