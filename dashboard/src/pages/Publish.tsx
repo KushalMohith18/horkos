@@ -1,46 +1,35 @@
-import { useEffect, useId, useRef, useState, type ChangeEvent } from 'react';
-import { api } from '../api';
-import { LoadError, Skeleton, UNKNOWN_OUTCOME, isAdminRefusal, unknownOutcome, useLoad, writeError, type Me } from './ui';
+import { useEffect, useId, useState, type ChangeEvent } from 'react';
+import { api, ApiError } from '../api';
+import { UNKNOWN_OUTCOME, isAdminRefusal, unknownOutcome, writeError, type Me } from './ui';
 
-// docs/contracts.md section 11 (/specs, /specs/publish, /identifiers). API owner only, with a fresh code.
-// shortcut: confirm_lines is assumed on the POST /specs answer (not in contracts.md yet); a missing list
-// makes the publish send no confirmations, and the server then refuses it and names what is missing.
+// docs/contracts.md section 11 (/specs, /specs/publish). API owner only, with a fresh code.
+// The server names the lines that need a tick only in the 422 answer to a publish: "confirm: a, b".
 interface SpecUpload {
   added: string[];
   changed: string[];
   removed: string[];
   version: number;
-  confirm_lines?: string[];
-}
-interface IdentifierList {
-  path_ids: { operation: string; name: string }[];
 }
 
 const MAX_SPEC_BYTES = 1024 * 1024;
-const TYPE_RE = /^[a-z][a-z0-9_]{0,30}$/;
-const COMPANY_RE = /^[A-Za-z0-9_-]{1,64}$/;
+const CONFIRM_PREFIX = 'confirm: ';
 
 export default function Publish({ me }: { me: Me }) {
   const owner = me.role === 'api_owner';
   const [draft, setDraft] = useState<SpecUpload | null>(null);
+  const [lines, setLines] = useState<string[]>([]);
   const [checked, setChecked] = useState<Set<string>>(new Set());
-  // Uncontrolled on purpose: the value is read when a mapping is sent.
-  const companyRef = useRef<HTMLInputElement>(null);
-  const [types, setTypes] = useState<Record<string, string>>({});
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
   const fileId = useId();
-  const companyId = useId();
 
-  // Unmapped path IDs are read only for the API owner: the request is not sent to anyone else.
-  const ids = useLoad<IdentifierList | null>(async () => (owner ? api<IdentifierList>('GET', '/identifiers') : null));
-  const unmapped = ids.data?.path_ids ?? [];
+  // A new draft starts with nothing ticked and no line asked for yet.
+  useEffect(() => {
+    setChecked(new Set());
+    setLines([]);
+  }, [draft]);
 
-  // A new draft starts with nothing ticked.
-  useEffect(() => setChecked(new Set()), [draft]);
-
-  const lines = draft?.confirm_lines ?? [];
   const allTicked = lines.every((l) => checked.has(l));
 
   async function upload(ev: ChangeEvent<HTMLInputElement>) {
@@ -83,42 +72,20 @@ export default function Publish({ me }: { me: Me }) {
       setNotice(`Published version ${draft.version}.`);
       setDraft(null);
     } catch (e) {
-      // A lost answer may have published: say so, and do not claim a refusal. Refusals change nothing.
-      if (unknownOutcome(e)) setActionError(UNKNOWN_OUTCOME);
-      else setActionError(writeError(e, 'Not published'));
-      // A stale or refused draft stays visible; the server's reason is shown as it is.
-      ids.reload();
+      if (e instanceof ApiError && e.status === 422 && e.message.startsWith(CONFIRM_PREFIX)) {
+        // Refused before anything changed: show the lines it needs, the draft stays.
+        setLines(e.message.slice(CONFIRM_PREFIX.length).split(', '));
+        setChecked(new Set());
+        setActionError('Tick each change below, then publish again. Nothing changed.');
+      } else if (unknownOutcome(e)) {
+        // A lost answer may have published: say so, and do not claim a refusal.
+        setActionError(UNKNOWN_OUTCOME);
+      } else {
+        // A stale or refused draft stays visible; the server's reason is shown as it is.
+        setActionError(writeError(e, 'Not published'));
+      }
     } finally {
       setBusy(false);
-    }
-  }
-
-  async function mapName(name: string, unowned: boolean) {
-    const type = (types[name] ?? '').trim();
-    const cname = (companyRef.current?.value ?? '').trim();
-    if (!COMPANY_RE.test(cname)) {
-      setActionError('Company: give the company name first.');
-      return;
-    }
-    if (!unowned && !TYPE_RE.test(type)) {
-      setActionError('Record type: lowercase letters, digits and underscores, starting with a letter.');
-      return;
-    }
-    setBusy(true);
-    setNotice(null);
-    setActionError(null);
-    try {
-      await api<{ name: string; type: string | null }>(
-        'PUT',
-        `/identifiers/${encodeURIComponent(name)}`,
-        unowned ? { company: cname, unowned: true } : { company: cname, type },
-      );
-      setNotice(`Mapped ${name} for ${cname}. Publish again to check.`);
-    } catch (e) {
-      setActionError(unknownOutcome(e) ? UNKNOWN_OUTCOME : writeError(e, 'Not mapped'));
-    } finally {
-      setBusy(false);
-      ids.reload();
     }
   }
 
@@ -177,55 +144,9 @@ export default function Publish({ me }: { me: Me }) {
         </section>
       )}
 
-      {owner && (ids.loading && !ids.data) && <Skeleton label="Loading path IDs..." />}
-      {owner && ids.error && !ids.data && <LoadError message="Could not load path IDs." onRetry={ids.reload} />}
-
-      {owner && unmapped.length > 0 && (
-        <section className="card" aria-labelledby="publish-unmapped">
-          <h2 id="publish-unmapped">Unmapped path IDs</h2>
-          <p>Choose a record type, or mark the ID not owned. Publish stays disabled until each is resolved.</p>
-          <label className="field" htmlFor={companyId}>
-            <span>Company</span>
-            <input id={companyId} ref={companyRef} type="text" autoComplete="off" disabled={busy} />
-          </label>
-          <div className="table-wrap">
-            <table className="table">
-              <thead>
-                <tr>
-                  <th scope="col">Path ID</th>
-                  <th scope="col">Operation</th>
-                  <th scope="col">Record type</th>
-                  <th scope="col">Action</th>
-                </tr>
-              </thead>
-              <tbody>
-                {unmapped.map((row) => (
-                  <tr key={`${row.operation}:${row.name}`}>
-                    <td className="mono">{row.name}</td>
-                    <td className="mono">{row.operation}</td>
-                    <td>
-                      <input type="text" aria-label={`Record type for ${row.name}`} value={types[row.name] ?? ''}
-                        onChange={(ev) => setTypes({ ...types, [row.name]: ev.target.value })} disabled={busy} />
-                    </td>
-                    <td>
-                      <button type="button" className="btn" aria-label={`Map ${row.name} to record type`} onClick={() => void mapName(row.name, false)} disabled={busy}>
-                        Map
-                      </button>{' '}
-                      <button type="button" className="btn" aria-label={`Not owned ${row.name}`} onClick={() => void mapName(row.name, true)} disabled={busy}>
-                        Not owned
-                      </button>
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-        </section>
-      )}
-
       {draft && (
         <button type="button" className="btn btn-primary" onClick={() => void publish()}
-          disabled={!owner || busy || unmapped.length > 0 || !allTicked}>
+          disabled={!owner || busy || !allTicked}>
           {busy ? 'Saving...' : 'Publish'}
         </button>
       )}

@@ -52,7 +52,7 @@ function rowButton(user: string, text: string) {
 // Confirm dialogs name the target; the confirm button sends the change.
 async function confirmDialog(target: string, label: string) {
   expect(host.textContent).toContain(target);
-  const confirm = [...host.querySelectorAll("dialog button, [role=dialog] button")].find((b) => b.textContent === label)!;
+  const confirm = [...host.querySelectorAll<HTMLButtonElement>("dialog button, [role=dialog] button")].find((b) => b.textContent === label)!;
   await act(async () => confirm.click());
   await settle();
 }
@@ -147,6 +147,19 @@ test("change role asks first, naming the account, then sends PATCH for that acco
   fill({ Role: "admin" });
   await confirmDialog("u1", "Change role");
   expect(calls.find((c) => c.method === "PATCH")).toMatchObject({ path: "/accounts/u1", body: { role: "admin" } });
+});
+
+test("cancelling a role change does not change the role chosen for a new account", async () => {
+  handler = (method) => (method === "POST" ? json({ username: "u3", company: "demo", role: "viewer", setup_code: "x" }, 201) : json({ items: [account()] }));
+  await render();
+  await act(async () => rowButton("u1", "Change role")!.click());
+  await settle();
+  await act(async () => [...host.querySelectorAll("button")].find((b) => b.textContent === "Cancel")!.click());
+  await settle();
+  fill({ Username: "u3", Company: "demo" });
+  await act(async () => host.querySelector("form")!.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true })));
+  await settle();
+  expect(calls.find((c) => c.method === "POST")).toMatchObject({ body: { role: "viewer" } });
 });
 
 test("disable asks first, naming the account, then posts to its disable route", async () => {

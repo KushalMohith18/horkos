@@ -35,6 +35,7 @@ export default function Accounts({ me }: { me: Me }) {
   const [busy, setBusy] = useState(false);
   const [action, setAction] = useState<Action | null>(null);
   const [newRole, setNewRole] = useState<AccountRole>('viewer');
+  const [dialogRole, setDialogRole] = useState<AccountRole>('viewer'); // the Change role dialog only
   const [username, setUsername] = useState('');
   const [company, setCompany] = useState('');
   const [formError, setFormError] = useState<string | null>(null);
@@ -78,7 +79,7 @@ export default function Accounts({ me }: { me: Me }) {
     clearMessages();
     try {
       if (action.kind === 'role') {
-        await api<unknown>('PATCH', `/accounts/${encodeURIComponent(target.username)}`, { role: newRole });
+        await api<unknown>('PATCH', `/accounts/${encodeURIComponent(target.username)}`, { role: dialogRole });
         setNotice(`Role of ${target.username} changed.`);
       } else if (action.kind === 'disable') {
         await api<void>('POST', `/accounts/${encodeURIComponent(target.username)}/disable`);
@@ -101,7 +102,7 @@ export default function Accounts({ me }: { me: Me }) {
 
   function openAction(kind: Action['kind'], account: Account) {
     clearMessages();
-    setNewRole(account.role === 'admin' ? 'viewer' : 'admin'); // the other company role
+    setDialogRole(account.role === 'admin' ? 'viewer' : 'admin'); // the other company role
     setAction({ kind, account });
   }
 
@@ -192,7 +193,7 @@ export default function Accounts({ me }: { me: Me }) {
           {action.kind === 'role' && (
             <label className="field">
               <span>New role</span>
-              <select value={newRole} onChange={(ev) => setNewRole(ev.target.value as AccountRole)} disabled={busy}>
+              <select value={dialogRole} onChange={(ev) => setDialogRole(ev.target.value as AccountRole)} disabled={busy}>
                 {NEW_ROLES.map((r) => (
                   <option key={r} value={r}>{ROLE_LABEL[r]}</option>
                 ))}

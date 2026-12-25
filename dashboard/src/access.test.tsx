@@ -71,7 +71,7 @@ afterEach(() => {
 });
 
 test("company admin edits roles, admin access and limit only; API-owner fields are read-only text", async () => {
-  handler = (method, path) => (path === "/identifiers" ? json({ path_ids: [], fields: [], names: [] }) : json({ version: 1, items: [rule()] }));
+  handler = (_method, path) => (path === "/identifiers" ? json({ path_ids: [], fields: [], names: [] }) : json({ version: 1, items: [rule()] }));
   await render();
   await act(async () => host.querySelector<HTMLButtonElement>('button[aria-label^="Edit GET /orders/{order_id}"]')!.click());
   await settle();
@@ -84,22 +84,39 @@ test("company admin edits roles, admin access and limit only; API-owner fields a
   expect(labels.some((l) => l.startsWith("Limit per min"))).toBe(true);
 });
 
-test("approval is disabled while a path ID is unmapped, with the reason", async () => {
-  handler = (method, path) =>
-    path === "/identifiers"
-      ? json({ path_ids: [{ operation: "GET /orders/{order_id}", name: "order_id" }], fields: [], names: [] })
-      : json({ version: 1, items: [rule({ approved: false })] });
+const approveButton = () => [...host.querySelectorAll("button")].find((b) => b.textContent?.startsWith("Approve")) as HTMLButtonElement;
+const unmapped = { path_ids: [{ operation: "GET /orders/{order_id}", name: "order_id" }], fields: [], names: [] };
+
+test("approval is disabled while a selected rule uses an unmapped path ID, and the reason names it", async () => {
+  handler = (_method, path) => (path === "/identifiers" ? json(unmapped) : json({ version: 1, items: [rule({ approved: false })] }));
   await render();
   await act(async () => host.querySelector<HTMLInputElement>('input[aria-label^="Select GET /orders/{order_id}"]')!.click());
   await settle();
-  expect(host.textContent).toContain("Map every path ID first.");
-  const approve = [...host.querySelectorAll("button")].find((b) => b.textContent?.startsWith("Approve")) as HTMLButtonElement;
-  expect(approve.disabled).toBe(true);
+  expect(host.textContent).toContain("Unmapped path IDs in the selection: order_id");
+  expect(approveButton().disabled).toBe(true);
   expect(calls.some((c) => c.path === "/access-rules/approve")).toBe(false);
 });
 
+test("an unmapped path ID on a rule that is not selected does not block approval", async () => {
+  handler = (_method, path) =>
+    path === "/identifiers" ? json(unmapped) : path === "/access-rules/approve" ? json({ applied: true }) : json({ version: 1, items: [rule({ id: 1, approved: false }), rule({ id: 2, operation: "GET /other", object_refs: [], approved: false })] });
+  await render();
+  await act(async () => host.querySelector<HTMLInputElement>('input[aria-label^="Select GET /other"]')!.click());
+  await settle();
+  expect(approveButton().disabled).toBe(false);
+  await act(async () => approveButton().click());
+  await settle();
+  expect(calls.find((c) => c.path === "/access-rules/approve")).toMatchObject({ body: { version: 1, ids: [2] } });
+});
+
+test("a company admin has no specification upload", async () => {
+  handler = (_method, path) => (path === "/identifiers" ? json({ path_ids: [], fields: [], names: [] }) : json({ version: 1, items: [rule()] }));
+  await render();
+  expect(host.querySelector('input[type="file"]')).toBeNull();
+});
+
 test("an unapproved rule reads as refused in block mode", async () => {
-  handler = (method, path) => (path === "/identifiers" ? json({ path_ids: [], fields: [], names: [] }) : json({ version: 1, items: [rule({ approved: false })] }));
+  handler = (_method, path) => (path === "/identifiers" ? json({ path_ids: [], fields: [], names: [] }) : json({ version: 1, items: [rule({ approved: false })] }));
   await render();
   expect(host.textContent).toContain("Not approved. Refused in block mode.");
 });

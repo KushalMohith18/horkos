@@ -136,3 +136,18 @@ test("a company admin cannot pick files or preview, and no request is sent", asy
   expect(button("Preview")?.disabled ?? true).toBe(true);
   expect(calls).toEqual([]);
 });
+
+test("rows the real import rejects stay visible after it, with the reason", async () => {
+  handler = (_method, path) =>
+    path.startsWith("/ownership/import?dry_run=1")
+      ? json({ imported: 1, rejected: [] })
+      : json({ imported: 0, rejected: [{ row: { type: "order", id: "o-1" }, reason: "claimed after the preview" }] });
+  await render();
+  await chooseBoth();
+  await act(async () => button("Preview").click());
+  await settle();
+  await act(async () => button("Import").click());
+  await settle();
+  expect(host.textContent).toContain("0 rows imported. 1 rejected.");
+  expect(host.textContent).toContain("claimed after the preview");
+});

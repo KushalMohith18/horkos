@@ -14,16 +14,14 @@ const refused = (error: string, status = 403) => json({ error }, status);
 const owner = { username: "owner", company: null, role: "api_owner" } as unknown as Me;
 const admin: Me = { username: "a", company: "demo", role: "admin" };
 
-// The lines the server computes for a draft: one per newly public operation and one per removed record check.
-// The field name is an assumption; docs/contracts.md section 11 does not name it yet.
-const draft = (extra = {}) => ({
+// Without the field the publish asks for the confirmations: the 422 names them, as the server does.
+const draft = () => ({
   added: ["GET /orders/{order_id}/export"],
   changed: [],
   removed: ["DELETE /orders/{order_id}"],
   version: 3,
-  confirm_lines: ["GET /orders/{order_id}/export", "removed: DELETE /orders/{order_id}"],
-  ...extra,
 });
+const NEEDED = "GET /orders/{order_id}/export, removed: DELETE /orders/{order_id}";
 
 let root: Root;
 let host: HTMLElement;
@@ -75,7 +73,7 @@ afterEach(() => {
 });
 
 test("upload sends the file as multipart, creates a draft and shows what changes", async () => {
-  handler = (method) => (method === "POST" ? json(draft()) : json({ path_ids: [], fields: [], names: [] }));
+  handler = (method) => (method === "POST" ? json(draft()) : json({}));
   await render();
   await uploadSpec(new File(["openapi: 3.0.0"], "shop.yaml", { type: "application/yaml" }));
   const upload = calls.find((c) => c.path === "/specs")!;
@@ -87,17 +85,21 @@ test("upload sends the file as multipart, creates a draft and shows what changes
   expect(host.textContent).toContain("DELETE /orders/{order_id}");
 });
 
-test("publish stays disabled until every line is ticked, then sends exactly those lines and the draft version", async () => {
-  handler = (method, path) => {
-    if (path === "/specs/publish") return json({ published: true, version: 3 });
-    return method === "POST" ? json(draft()) : json({ path_ids: [], fields: [], names: [] });
+test("publish stays disabled until every line the server names is ticked, then sends exactly those lines and the draft version", async () => {
+  handler = (method, path, body) => {
+    if (path !== "/specs/publish") return method === "POST" ? json(draft()) : json({});
+    const confirm = (body as { confirm: string[] }).confirm;
+    return confirm.length === 2 ? json({ published: true, version: 3 }) : refused(`confirm: ${NEEDED}`, 422);
   };
   await render();
   await uploadSpec(new File(["x"], "shop.yaml"));
-  expect(publishButton().disabled).toBe(true);
+  await act(async () => publishButton().click());
+  await settle();
   const boxes = [...host.querySelectorAll<HTMLInputElement>('input[type="checkbox"]')];
-  expect(boxes).toHaveLength(2);
-  for (const box of boxes.slice(0, 1)) await act(async () => box.click());
+  expect(boxes.map((b) => b.checked)).toEqual([false, false]);
+  expect(host.textContent).toContain("removed: DELETE /orders/{order_id}");
+  expect(publishButton().disabled).toBe(true);
+  await act(async () => boxes[0].click());
   await settle();
   expect(publishButton().disabled).toBe(true);
   await act(async () => boxes[1].click());
@@ -105,54 +107,52 @@ test("publish stays disabled until every line is ticked, then sends exactly thos
   expect(publishButton().disabled).toBe(false);
   await act(async () => publishButton().click());
   await settle();
-  expect(calls.find((c) => c.path === "/specs/publish")).toMatchObject({
-    method: "POST",
-    body: { version: 3, confirm: draft().confirm_lines },
-  });
-  expect(host.textContent).toContain("Published");
+  expect(calls.filter((c) => c.path === "/specs/publish")).toMatchObject([
+    { method: "POST", body: { version: 3, confirm: [] } },
+    { method: "POST", body: { version: 3, confirm: ["GET /orders/{order_id}/export", "removed: DELETE /orders/{order_id}"] } },
+  ]);
+  expect(host.textContent).toContain("Published version 3.");
 });
 
-test("a publish the server refuses for a missing confirmation changes nothing and shows the reason", async () => {
+test("a publish refused for a missing confirmation changes nothing and shows the reason", async () => {
   handler = (method, path) => {
-    if (path === "/specs/publish") return refused("confirm missing: removed: DELETE /orders/{order_id}", 422);
-    return method === "POST" ? json(draft()) : json({ path_ids: [], fields: [], names: [] });
+    if (path === "/specs/publish") return refused(`confirm: ${NEEDED}`, 422);
+    return method === "POST" ? json(draft()) : json({});
   };
   await render();
   await uploadSpec(new File(["x"], "shop.yaml"));
-  for (const box of host.querySelectorAll<HTMLInputElement>('input[type="checkbox"]')) await act(async () => box.click());
   await act(async () => publishButton().click());
   await settle();
-  expect(host.querySelector('[role="alert"]')).not.toBeNull();
+  expect(host.querySelector('[role="alert"]')!.textContent).toContain("Nothing changed");
   expect(host.textContent).not.toContain("Published");
   expect(calls.filter((c) => c.method === "POST" && c.path === "/specs/publish")).toHaveLength(1);
+});
+
+test("a publish refused for unmapped public path IDs shows the server's reason and publishes nothing", async () => {
+  handler = (method, path) => {
+    if (path === "/specs/publish") return refused("map these public path IDs or mark them unowned first: demo: order_id", 422);
+    return method === "POST" ? json({ ...draft(), added: [], removed: [] }) : json({});
+  };
+  await render();
+  await uploadSpec(new File(["x"], "shop.yaml"));
+  await act(async () => publishButton().click());
+  await settle();
+  expect(host.querySelector('[role="alert"]')!.textContent).toContain("demo: order_id");
+  expect(host.textContent).not.toContain("Published");
+  expect(host.querySelectorAll('input[type="checkbox"]')).toHaveLength(0);
 });
 
 test("publishing the same draft twice is refused with the reason and nothing is published", async () => {
   handler = (method, path) => {
     if (path === "/specs/publish") return refused("no draft to publish", 409);
-    return method === "POST" ? json(draft()) : json({ path_ids: [], fields: [], names: [] });
+    return method === "POST" ? json({ ...draft(), added: [], removed: [] }) : json({});
   };
   await render();
   await uploadSpec(new File(["x"], "shop.yaml"));
-  for (const box of host.querySelectorAll<HTMLInputElement>('input[type="checkbox"]')) await act(async () => box.click());
   await act(async () => publishButton().click());
   await settle();
-  expect(host.querySelector('[role="alert"]')).not.toBeNull();
+  expect(host.querySelector('[role="alert"]')!.textContent).toContain("no draft to publish");
   expect(host.textContent).not.toContain("Published");
-});
-
-test("an unmapped path ID can be marked Not owned, or given a record type, for the chosen company", async () => {
-  handler = (method) => (method === "PUT" ? json({ name: "order_id", type: null }) : json({ path_ids: [{ operation: "GET /orders/{order_id}", name: "order_id" }], fields: [], names: [] }));
-  await render();
-  expect(host.textContent).toContain("order_id");
-  const company = [...host.querySelectorAll("label")].find((l) => l.textContent?.startsWith("Company"))!.querySelector("select, input") as HTMLSelectElement;
-  await act(async () => {
-    company.value = "demo";
-    company.dispatchEvent(new Event("change", { bubbles: true }));
-  });
-  await act(async () => host.querySelector<HTMLButtonElement>('button[aria-label^="Not owned order_id"]')!.click());
-  await settle();
-  expect(calls.find((c) => c.method === "PUT")).toMatchObject({ path: "/identifiers/order_id", body: { company: "demo", unowned: true } });
 });
 
 test("a company admin cannot upload a specification, and no request is sent", async () => {

@@ -20,7 +20,8 @@ import { Icon } from "./pages/Icon";
 type Route = "timeline" | "blocks" | "access" | "sharing" | "audit" | "publish" | "import" | "accounts";
 
 // API owner pages (docs/design.md section 7). The API owner has no company, so company pages are not offered to it.
-const OWNER_ROUTES: Route[] = ["publish", "access", "import", "accounts", "audit"];
+// The API owner has no company, so the access table and audit log (company-scoped reads) are not offered.
+const OWNER_ROUTES: Route[] = ["publish", "import", "accounts"];
 const COMPANY_ROUTES: Route[] = ["timeline", "blocks", "access", "sharing", "audit"];
 
 function currentRoute(): Route {
@@ -209,9 +210,6 @@ export default function App() {
               <a href="#/publish" aria-current={page === "publish" ? "page" : undefined}>
                 Specification
               </a>
-              <a href="#/access" aria-current={page === "access" ? "page" : undefined}>
-                Access table
-              </a>
               <a href="#/import" aria-current={page === "import" ? "page" : undefined}>
                 Import
               </a>
@@ -235,9 +233,11 @@ export default function App() {
               </a>
             </>
           )}
-          <a href="#/audit" aria-current={page === "audit" ? "page" : undefined}>
-            Audit
-          </a>
+          {!owner && (
+            <a href="#/audit" aria-current={page === "audit" ? "page" : undefined}>
+              Audit
+            </a>
+          )}
         </nav>
         <div className="topbar-right">
           {!owner && <LearningBadge me={me} />}

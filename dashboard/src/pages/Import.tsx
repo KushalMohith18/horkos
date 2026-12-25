@@ -43,6 +43,30 @@ function describeRow(row: Record<string, unknown>): string {
   return `${String(row.type ?? '')} ${String(row.id ?? '')}`.trim() || 'row';
 }
 
+function RejectedRows({ rows }: { rows: ImportResult['rejected'] }) {
+  if (rows.length === 0) return null;
+  return (
+    <div className="table-wrap">
+      <table className="table">
+        <thead>
+          <tr>
+            <th scope="col">Row</th>
+            <th scope="col">Reason</th>
+          </tr>
+        </thead>
+        <tbody>
+          {rows.map((r, i) => (
+            <tr key={i}>
+              <td className="mono">{describeRow(r.row)}</td>
+              <td>{r.reason}</td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </div>
+  );
+}
+
 export default function Import({ me }: { me: Me }) {
   const owner = me.role === 'api_owner';
   const [accounts, setAccounts] = useState<AccountRow[] | null>(null);
@@ -53,6 +77,8 @@ export default function Import({ me }: { me: Me }) {
   // The body the last preview ran on. Import is allowed only while the files still give this exact body.
   const [previewed, setPreviewed] = useState<string | null>(null);
   const [preview, setPreview] = useState<ImportResult | null>(null);
+  // The real import's result: rows can be claimed between preview and import, so the rejections stay visible.
+  const [imported, setImported] = useState<ImportResult | null>(null);
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
@@ -66,6 +92,7 @@ export default function Import({ me }: { me: Me }) {
     const file = ev.target.files?.[0];
     setPreviewed(null);
     setPreview(null);
+    setImported(null);
     setNotice(null);
     setActionError(null);
     if (kind === 'users') {
@@ -116,6 +143,7 @@ export default function Import({ me }: { me: Me }) {
     try {
       const result = await api<ImportResult>('POST', '/ownership/import', JSON.parse(body));
       setNotice(`Imported ${result.imported} rows. Existing owners were not changed.`);
+      setImported(result);
       setPreview(null);
       setPreviewed(null);
       setAccounts(null);
@@ -173,26 +201,15 @@ export default function Import({ me }: { me: Me }) {
         <section className="card" aria-labelledby="import-preview">
           <h2 id="import-preview">Preview</h2>
           <p>{preview.imported} rows would be added. {preview.rejected.length} rejected.</p>
-          {preview.rejected.length > 0 && (
-            <div className="table-wrap">
-              <table className="table">
-                <thead>
-                  <tr>
-                    <th scope="col">Row</th>
-                    <th scope="col">Reason</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {preview.rejected.map((r, i) => (
-                    <tr key={i}>
-                      <td className="mono">{describeRow(r.row)}</td>
-                      <td>{r.reason}</td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-          )}
+          <RejectedRows rows={preview.rejected} />
+        </section>
+      )}
+
+      {owner && imported && (
+        <section className="card" aria-labelledby="import-result">
+          <h2 id="import-result">Import result</h2>
+          <p>{imported.imported} rows imported. {imported.rejected.length} rejected.</p>
+          <RejectedRows rows={imported.rejected} />
         </section>
       )}
     </section>
