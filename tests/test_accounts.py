@@ -202,3 +202,57 @@ async def test_company_admin_cannot_change_identifier_mappings(app, clock):
 
     r = await admin.put(P + "/identifiers/customer_ref", json={"type": "order"}, headers=_csrf(csrf))
     assert r.status_code == 403, r.text
+
+
+async def test_create_account_then_first_sign_in_forces_a_password_change(app, clock):
+    owner, secret, csrf = await open_session(app, clock, "ops-owner")
+    await fresh(owner, secret, clock, csrf)
+
+    r = await owner.post(ACCOUNTS, json={"username": "new-viewer", "company": "acme", "role": "viewer"},
+                         headers=_csrf(csrf))
+    assert r.status_code == 201, r.text
+    setup_code = r.json()["setup_code"]
+
+    client = _client(app)
+    r = await client.post(P + "/auth/login", json={"username": "new-viewer", "password": setup_code})
+    assert r.json() == {"next": "password"}, r.text  # the setup code is the first password, and must change
+    r = await client.post(P + "/auth/password", json={"new_password": "viewer-password-created-1",
+                                                      "setup_code": setup_code})
+    assert r.json() == {"next": "enroll"}, r.text
+
+    admin, _, _ = await open_session(app, clock, "acme-admin")
+    audit = (await admin.get(P + "/audit?limit=50")).json()["items"]
+    created = [i for i in audit if i["action"] == "account.created" and i["target"] == "user:new-viewer"]
+    assert created and "role=viewer" in created[0]["detail"], audit
+    assert setup_code not in str(audit)  # the audit row never holds the setup code
+
+
+async def test_create_account_refuses_a_taken_name_and_a_wrong_role_company_pair(app, clock):
+    owner, secret, csrf = await open_session(app, clock, "ops-owner")
+    await fresh(owner, secret, clock, csrf)
+    body = {"username": "new-viewer", "company": "acme", "role": "viewer"}
+    assert (await owner.post(ACCOUNTS, json=body, headers=_csrf(csrf))).status_code == 201
+
+    assert (await owner.post(ACCOUNTS, json=body, headers=_csrf(csrf))).status_code == 409  # created earlier
+    assert (await owner.post(ACCOUNTS, json={**body, "username": "acme-viewer"},
+                             headers=_csrf(csrf))).status_code == 409  # a name from the secret file
+
+    for wrong in ({"username": "x-owner", "company": "acme", "role": "api_owner"},
+                  {"username": "x-viewer", "company": None, "role": "viewer"}):
+        assert (await owner.post(ACCOUNTS, json=wrong, headers=_csrf(csrf))).status_code == 422
+
+
+async def test_rate_limit_on_a_dashboard_created_account_is_audited_in_its_company(app, clock):
+    owner, secret, csrf = await open_session(app, clock, "ops-owner")
+    await fresh(owner, secret, clock, csrf)
+    assert (await owner.post(ACCOUNTS, json={"username": "rl-viewer", "company": "acme", "role": "viewer"},
+                             headers=_csrf(csrf))).status_code == 201
+    admin, _, _ = await open_session(app, clock, "acme-admin")
+
+    client = _client(app)
+    statuses = [(await client.post(P + "/auth/login", json={"username": "rl-viewer", "password": "wrong-pw-1"})).status_code
+                for _ in range(6)]
+    assert statuses[-1] == 429, statuses  # the sixth attempt in the window is refused
+
+    items = (await admin.get(P + "/audit?limit=50")).json()["items"]
+    assert [i for i in items if i["action"] == "auth.rate_limited" and i["target"] == "user:rl-viewer"], items

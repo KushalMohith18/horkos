@@ -59,9 +59,10 @@ def _address(request: Request) -> str:
 
 def _too_many(request: Request, username: str, first: bool) -> HTTPException:
     """Audits the first refusal of a window only, so a flood cannot fill the log. No company: unknown username."""
-    user = request.app.state.users.get(username)
+    app = request.app
+    user = profile(app.state.store, app.state.users, username)
     if first and user:
-        request.app.state.store.audit(user["company"], "unknown", "auth.rate_limited", f"user:{username}", "")
+        app.state.store.audit(user["company"], "unknown", "auth.rate_limited", f"user:{username}", "")
     elif first:
         log.warning("sign-in rate limit reached")
     return HTTPException(429, "too many attempts")
