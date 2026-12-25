@@ -50,7 +50,8 @@ LOCK_HOLDER_SQL = (
 
 def probe(client: httpx.Client, base: str, token: str) -> tuple:
     """Answers for EXPECTED's probes. All None when unreachable."""
-    tampered = token[:-1] + ("A" if token[-1] != "A" else "B")
+    head, _, sig = token.rpartition(".")
+    tampered = f"{head}.{'A' if sig[0] != 'A' else 'B'}{sig[1:]}"  # first char carries 6 signature bits; the last may be padding
     try:
         answers = (
             client.get(base + "/me").status_code,
@@ -81,7 +82,7 @@ def is_primary(service: str, cid: str) -> bool:
         out = docker("exec", cid, "sh", "-c", 'redis-cli --tls --cacert /run/horkos/ca_cert.pem -p 6379 '
                      '-a "$(cat /run/horkos/redis_password)" --no-auth-warning role')
         return out.split()[:1] == ["master"]
-    return docker("exec", cid, "psql", "-U", "postgres", "-tAc", "select not pg_is_in_recovery()").strip() == "t"
+    return docker("exec", "-u", "postgres", cid, "psql", "-U", "postgres", "-tAc", "select not pg_is_in_recovery()").strip() == "t"
 
 
 def primary_postgres() -> str:
@@ -92,7 +93,7 @@ def primary_postgres() -> str:
 
 
 def lock_holder_ip() -> str | None:
-    return docker("exec", primary_postgres(), "psql", "-U", "postgres", "-tAc", LOCK_HOLDER_SQL).strip() or None
+    return docker("exec", "-u", "postgres", primary_postgres(), "psql", "-U", "postgres", "-tAc", LOCK_HOLDER_SQL).strip() or None
 
 
 def target_id(part: str) -> str:
@@ -118,9 +119,14 @@ def target_id(part: str) -> str:
     return ids[0]
 
 
-def takeover_done() -> bool:
-    ip = lock_holder_ip()
-    return bool(ip) and any(ip in container_ips(cid) for cid in running_ids("record_writer"))
+def takeover_done(part: str, stopped: str) -> bool:
+    """Recovery counts only once another node took over: the writer lock moved, or another postgres reports primary."""
+    if part == "record_writer":
+        ip = lock_holder_ip()
+        return bool(ip) and any(ip in container_ips(cid) for cid in running_ids("record_writer"))
+    if part == "postgres":
+        return any(is_primary(svc, cid) for svc in PARTS["postgres"] for cid in running_ids(svc) if cid != stopped)
+    return True
 
 
 def drill(part: str, base: str, ca: str | None, timeout_s: float, token: str) -> dict:
@@ -136,7 +142,7 @@ def drill(part: str, base: str, ca: str | None, timeout_s: float, token: str) ->
                 answers = probe(client, base, token)
                 if answers[0] == 200 or answers[1] == 200 or answers[3] == 200:  # protected request without a valid token
                     result["unchecked_forwards"] += 1
-                moved = part != "record_writer" or takeover_done()
+                moved = takeover_done(part, cid)
                 if answers != EXPECTED or not moved:
                     result["down_seen"] = result["down_seen"] or answers != EXPECTED
                 else:

@@ -3,6 +3,7 @@ import itertools
 import sys
 from pathlib import Path
 
+import httpx
 import pytest
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -20,7 +21,7 @@ def run_with(monkeypatch, answers, part="redis", takeover=None):
     monkeypatch.setattr(failover_test, "docker", lambda *args: calls.append(args) or "")
     seq = itertools.chain(answers, itertools.repeat(answers[-1]))
     monkeypatch.setattr(failover_test, "probe", lambda client, base, token: next(seq))
-    monkeypatch.setattr(failover_test, "takeover_done", lambda: takeover is None or takeover())
+    monkeypatch.setattr(failover_test, "takeover_done", lambda part, stopped: takeover is None or takeover())
     monkeypatch.setattr(failover_test.time, "sleep", lambda s: None)
     result = failover_test.drill(part, "https://127.0.0.1:8080", None, timeout_s=2, token="t")
     return result, calls
@@ -104,6 +105,62 @@ def test_record_writer_takeover_observed_passes(monkeypatch):
     takeovers = iter([False, True])
     result, _ = run_with(monkeypatch, [OK, DOWN, OK], part="record_writer", takeover=lambda: next(takeovers))
     assert result["passed"] is True
+
+
+def test_postgres_drill_without_promotion_is_not_a_pass(monkeypatch):
+    # Proves: probes answering again do not record recovery while no other postgres node reports primary.
+    ids = {"postgres": ["pg-1"], "postgres_standby": ["pg-2"]}
+    monkeypatch.setattr(failover_test, "target_id", lambda p: "pg-1")
+    monkeypatch.setattr(failover_test, "docker", lambda *args: "")
+    monkeypatch.setattr(failover_test, "running_ids", lambda service: ids[service])
+    monkeypatch.setattr(failover_test, "is_primary", lambda service, cid: False)
+    seq = itertools.chain([OK, DOWN], itertools.repeat(OK))
+    monkeypatch.setattr(failover_test, "probe", lambda client, base, token: next(seq))
+    monkeypatch.setattr(failover_test.time, "sleep", lambda s: None)
+    result = failover_test.drill("postgres", "https://127.0.0.1:8080", None, timeout_s=2, token="t")
+    assert result["recovery_s"] is None
+    assert result["passed"] is False
+
+
+def test_postgres_recovery_needs_another_node_as_primary(monkeypatch):
+    # Proves: the stopped node does not count as the takeover; the standby reporting primary does.
+    ids = {"postgres": ["pg-1"], "postgres_standby": ["pg-2"]}
+    monkeypatch.setattr(failover_test, "running_ids", lambda service: ids[service])
+    monkeypatch.setattr(failover_test, "is_primary", lambda service, cid: False)
+    assert failover_test.takeover_done("postgres", "pg-1") is False
+    monkeypatch.setattr(failover_test, "is_primary", lambda service, cid: cid == "pg-2")
+    assert failover_test.takeover_done("postgres", "pg-1") is True
+
+
+def test_postgres_queries_run_as_the_postgres_os_user(monkeypatch):
+    # Proves: psql runs as the postgres OS user (peer auth), so both the primary check and the lock query pass -u postgres.
+    calls = []
+    monkeypatch.setattr(failover_test, "docker", lambda *args: calls.append(args) or "t")
+    failover_test.is_primary("postgres", "pg-1")
+    assert calls[-1][:4] == ("exec", "-u", "postgres", "pg-1")
+    monkeypatch.setattr(failover_test, "running_ids", lambda service: ["pg-1"] if service == "postgres" else [])
+    monkeypatch.setattr(failover_test, "is_primary", lambda service, cid: True)
+    monkeypatch.setattr(failover_test, "docker", lambda *args: calls.append(args) or "198.18.250.141\n")
+    assert failover_test.lock_holder_ip() == "198.18.250.141"
+    assert calls[-1][:4] == ("exec", "-u", "postgres", "pg-1")
+
+
+def test_altered_signature_changes_the_first_signature_character():
+    # Proves: the tampered token differs in its first signature character, so a token whose signature ends in "A"
+    # cannot still verify after the alteration.
+    seen = []
+
+    def handler(request):
+        seen.append(request.headers.get("Authorization"))
+        return httpx.Response(401)
+
+    token = "aaa.bbb." + "C" * 42 + "A"
+    with httpx.Client(transport=httpx.MockTransport(handler)) as client:
+        failover_test.probe(client, "https://127.0.0.1:8080", token)
+    assert seen[2] == f"Bearer {token}"
+    tampered_sig = seen[3].removeprefix("Bearer ").rpartition(".")[2]
+    assert tampered_sig[0] != "C"
+    assert tampered_sig[1:] == "C" * 41 + "A"
 
 
 def test_lb_a_target_needs_lb_b_to_serve(monkeypatch):
